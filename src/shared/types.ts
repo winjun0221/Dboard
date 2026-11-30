@@ -11,8 +11,8 @@ export const dialectOf = (k: DriverKind): Dialect => (k === 'mariadb' ? 'mysql' 
 /** off: 암호화 안 함 · require: 암호화(인증서 확인 안 함) · verify: 암호화 + 인증서 확인 */
 export type SslMode = 'off' | 'require' | 'verify'
 
-export interface SshConfig {
-  enabled: boolean
+/** SSH 서버 하나 (접속 정보의 SSH 서버, 경유 서버) */
+export interface SshHop {
   host: string
   port: number
   user: string
@@ -20,6 +20,39 @@ export interface SshConfig {
   /** 개인 키 파일 경로 (auth = key) */
   keyFile: string
 }
+
+/** 경유 서버: 비밀 값을 이 id로 저장한다 (순서를 바꿔도 비밀번호가 따라감) */
+export interface SshJump extends SshHop {
+  id: string
+}
+
+export interface SshConfig extends SshHop {
+  enabled: boolean
+  /** 먼저 거칠 경유 서버들 (이 PC에서 가까운 것부터). 마지막에 위의 SSH 서버를 거쳐 DB로 간다 — ssh -J와 같음 */
+  jumps?: SshJump[]
+}
+
+/** 프록시: 첫 서버(SSH를 쓰면 첫 SSH 서버, 아니면 DB)까지 이것을 거친다 */
+export interface ProxyConfig {
+  type: 'none' | 'socks5' | 'http'
+  host: string
+  port: number
+  /** 비우면 인증 없음 (비밀번호는 비밀 값 proxyPassword) */
+  user: string
+}
+
+/** SSL 인증서 파일 (전체 경로, 비우면 안 씀). 키 암호·지갑 암호는 비밀 값 sslPassphrase */
+export interface SslFiles {
+  /** 서버 인증서를 확인할 CA */
+  ca: string
+  /** 클라이언트 인증서·키 (서버가 인증서 로그인을 요구할 때) */
+  cert: string
+  key: string
+  /** Oracle: ewallet.pem이 든 지갑 폴더 */
+  wallet: string
+}
+
+export const MAX_SSH_JUMPS = 8
 
 export interface ConnectionConfig {
   /** 새로 만들 때는 '' */
@@ -47,19 +80,26 @@ export interface ConnectionConfig {
   readOnly?: boolean
   /** 탐색기에서 묶어 보여 줄 폴더 ('' = 없음) */
   folder?: string
+  proxy?: ProxyConfig
+  sslFiles?: SslFiles
+  /** 연결할 때마다 먼저 실행할 SQL (SET 문 등, 여러 문장 가능) */
+  initSql?: string
+  /** 연결 유지: 쉬는 연결에 이 간격(초)마다 가벼운 쿼리를 보낸다 (0·없음 = 안 함) */
+  keepAlive?: number
 }
 
+/** 경유 서버의 비밀 값 이름 (경유 서버 id별) */
+export type JumpSecretName = `jumpPassword:${string}` | `jumpPassphrase:${string}`
+export type SecretName = 'password' | 'sshPassword' | 'sshPassphrase' | 'proxyPassword' | 'sslPassphrase' | JumpSecretName
+export const FIXED_SECRETS = ['password', 'sshPassword', 'sshPassphrase', 'proxyPassword', 'sslPassphrase'] as const
+export const isSecretName = (k: string): k is SecretName => (FIXED_SECRETS as readonly string[]).includes(k) || /^jump(Password|Passphrase):[\w-]{1,64}$/.test(k)
+
 /** 화면이 보내는 비밀 값. 없는 칸(undefined)은 저장된 값을 그대로 쓴다. 화면으로는 절대 돌려주지 않는다 */
-export interface SecretsInput {
-  password?: string
-  sshPassword?: string
-  sshPassphrase?: string
-}
-export type SecretName = keyof SecretsInput
+export type SecretsInput = Partial<Record<SecretName, string>>
 
 /** 화면에 보여 주는 접속 정보 (비밀 값 대신 저장돼 있는지만) */
 export interface ConnectionInfo extends ConnectionConfig {
-  saved: Record<SecretName, boolean>
+  saved: Partial<Record<SecretName, boolean>>
 }
 
 /** need: 물어봐야 하는 비밀 값. newHostKey: 처음 본 SSH 호스트 키를 기억했으면 그 지문 */
@@ -287,8 +327,8 @@ export type RowChange =
 export type CsvDelimiter = ',' | ';' | '\t' | '|'
 export const CSV_DELIMITERS: readonly CsvDelimiter[] = [',', ';', '\t', '|']
 
-export type ExportFormat = 'csv' | 'json' | 'md' | 'xlsx' | 'sql'
-export const EXPORT_FORMATS: readonly ExportFormat[] = ['csv', 'xlsx', 'json', 'md', 'sql']
+export type ExportFormat = 'csv' | 'json' | 'md' | 'xlsx' | 'sql' | 'html' | 'xml' | 'txt'
+export const EXPORT_FORMATS: readonly ExportFormat[] = ['csv', 'xlsx', 'json', 'md', 'html', 'xml', 'txt', 'sql']
 
 /** 내보내기 설정 (CSV 말고 다른 형식도: format) */
 export interface CsvWriteOptions {
@@ -487,6 +527,74 @@ export type UserAction =
 // ───────── 세션 관리자 ─────────
 
 /** 서버에 붙어 있는 연결 하나 */
+/** 잠금 대기: 기다리는 세션과 그 세션을 막는 세션 (id는 세션 관리자의 id와 같다) */
+export interface LockWait {
+  waiting: string
+  waitingUser: string
+  waitingQuery: string
+  blocking: string
+  blockingUser: string
+  /** 막는 세션의 지금(또는 마지막) 쿼리 */
+  blockingQuery: string
+  /** 기다린 초 (모르면 null) */
+  seconds: number | null
+  /** 잠금 종류 (서버가 주는 글자) */
+  lock: string
+  /** 잠긴 대상 (표 이름 등, 모르면 '') */
+  object: string
+}
+
+/** 데이터 비교의 차이 한 행 (보기용 — 긴 값은 앞부분만) */
+export interface DataDiffRow {
+  kind: 'insert' | 'update' | 'delete'
+  /** 원본 값 (열 순서 = DataCompareResult.columns). 지울 행은 null */
+  source: Cell[] | null
+  /** 대상 값. 넣을 행은 null */
+  target: Cell[] | null
+  /** 값이 다른 열 번호 (고칠 행) */
+  changed: number[]
+}
+
+export interface DataCompareResult {
+  /** 메인이 기억한 비교 결과 (적용·SQL 만들기에 씀) */
+  token: string
+  /** 비교한 열 (원본 이름 · 앞의 keyCount개가 행을 맞춘 키) */
+  columns: string[]
+  targetColumns: string[]
+  keyCount: number
+  sourceRows: number
+  targetRows: number
+  same: number
+  /** 원본에만 (대상에 넣을 행) */
+  inserts: number
+  /** 값이 다름 (대상을 고칠 행) */
+  updates: number
+  /** 대상에만 (대상에서 지울 행) */
+  deletes: number
+  sample: DataDiffRow[]
+  /** 한쪽에만 있거나 계산 열이라 비교하지 않은 열 */
+  ignored: { source: string[]; target: string[] }
+  /** 차이가 너무 많아 적용·SQL은 못 함 */
+  tooMany: boolean
+  identity: boolean
+}
+
+export interface DataCompareApply {
+  insert: boolean
+  update: boolean
+  delete: boolean
+}
+
+/** 유지 보수 하나의 결과 */
+export interface MaintResult {
+  op: string
+  sql: string[]
+  ms: number
+  /** 결과 표 (CHECK TABLE 등) */
+  results: StatementResult[]
+  error: string | null
+}
+
 export interface ServerSession {
   id: string
   user: string
@@ -587,6 +695,8 @@ export interface Api {
   engineStatus(): Promise<EngineStatus>
   installEngine(): Promise<void>
   pickKeyFile(): Promise<string | null>
+  /** SSL 인증서·키 파일 또는 Oracle 지갑 폴더 */
+  pickCertFile(kind: 'file' | 'folder'): Promise<string | null>
   forgetHostKey(host: string, port: number): Promise<void>
 
   // 탐색기
@@ -623,10 +733,23 @@ export interface Api {
   /** 세션 관리자: 서버의 연결 목록, 쿼리 취소(queryOnly) 또는 연결 끊기 */
   serverSessions(connId: string): Promise<ServerSession[]>
   killSession(connId: string, sessionId: string, queryOnly: boolean): Promise<void>
+  /** 잠금 대기 목록 (features.locks) */
+  lockWaits(connId: string): Promise<LockWait[]>
   /** 표 설계 화면용: 열·기본 키·인덱스·외래 키 */
   tableDesign(connId: string, ref: TableRef): Promise<TableDesign>
   /** 구조를 바꾸는 문장들을 차례로 실행 (표 설계·이름 바꾸기·지우기). 오류가 나면 멈추고 되돌리기 시도 */
   runDdl(connId: string, db: string, schema: string, statements: string[]): Promise<void>
+  /** 데이터 비교: 두 표의 행을 키로 맞대기 (key·columns는 원본 열 이름, 비우면 기본 키·같은 이름 열 전부). tabKey로 취소 */
+  compareData(srcConn: string, src: TableRef, dstConn: string, dst: TableRef, o: { key: string[]; columns: string[] }, tabKey: string): Promise<DataCompareResult>
+  /** 비교 결과를 대상에 적용 (한 트랜잭션) */
+  applyDataCompare(token: string, o: DataCompareApply, tabKey: string): Promise<{ inserted: number; updated: number; deleted: number }>
+  /** 대상에 실행할 SQL (편집기로 열기 — 너무 크면 파일로 저장하라고 오류) */
+  dataCompareSql(token: string, o: DataCompareApply): Promise<string>
+  /** SQL을 파일로 저장 (저장한 경로, 취소하면 null) */
+  saveDataCompareSql(token: string, o: DataCompareApply): Promise<string | null>
+  dropDataCompare(token: string): Promise<void>
+  /** 표 유지 보수 (shared/maintenance.ts의 id들, 차례로 — 오류가 나면 거기서 멈춤). tabKey로 취소 */
+  runMaintenance(connId: string, tabKey: string, ref: TableRef, ops: string[]): Promise<MaintResult[]>
 
   // SQL 편집기 (탭마다 DB 연결 하나: tabKey는 화면이 정한 탭 이름)
   /** manual = 수동 커밋 (커밋·롤백 전까지 트랜잭션 안) */
@@ -685,8 +808,8 @@ export interface Api {
 
 export const API_METHODS = [
   'listConnections', 'saveConnection', 'deleteConnection', 'duplicateConnection', 'moveConnection', 'setConnectionFolder', 'exportConnections', 'importConnections', 'testConnection', 'connect',
-  'disconnect', 'connectedIds', 'pickDbFile', 'engineStatus', 'installEngine', 'pickKeyFile', 'forgetHostKey',
-  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'erModel', 'saveImage', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl',
+  'disconnect', 'connectedIds', 'pickDbFile', 'engineStatus', 'installEngine', 'pickKeyFile', 'pickCertFile', 'forgetHostKey',
+  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
   'runSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
   'tableData', 'countRows', 'applyChanges',
   'saveCsv', 'exportQueryCsv', 'exportTableCsv', 'pickCsv', 'previewCsv', 'importCsv', 'exportDump', 'pickSqlFile', 'runSqlFile',
@@ -719,9 +842,13 @@ export function newConnection(driver: DriverKind = 'postgres'): ConnectionConfig
     savePassword: true,
     ssl: driver === 'mssql' ? 'require' : 'off',
     showSystem: false,
-    ssh: { enabled: false, host: '', port: 22, user: '', auth: 'password', keyFile: '' },
+    ssh: { enabled: false, host: '', port: 22, user: '', auth: 'password', keyFile: '', jumps: [] },
     production: false,
     readOnly: false,
     folder: '',
+    proxy: { type: 'none', host: '', port: 1080, user: '' },
+    sslFiles: { ca: '', cert: '', key: '', wallet: '' },
+    initSql: '',
+    keepAlive: 0,
   }
 }

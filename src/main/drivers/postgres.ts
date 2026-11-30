@@ -5,7 +5,7 @@ import { quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, ResultColumn, StatementResult, TableRef } from '../../shared/types'
 import { toCell, toParam } from '../values'
-import { bool, elapsed, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 
 /**
  * 값 변환: 참·거짓과 작은 정수·실수만 JS 값으로, 나머지(날짜·bigint·numeric·json·배열 등)는 DB가 준 글자 그대로.
@@ -63,7 +63,7 @@ function clientOf(o: OpenOptions): pg.Client {
     user: c.user,
     password: o.password,
     database: o.database || 'postgres',
-    ssl: c.ssl === 'off' ? false : { rejectUnauthorized: c.ssl === 'verify' },
+    ssl: c.ssl === 'off' ? false : { rejectUnauthorized: c.ssl === 'verify', ...readSslFiles(o), ...(tlsServerName(o) ? { servername: tlsServerName(o) } : {}) },
     connectionTimeoutMillis: 15_000,
     application_name: 'DBoard',
     types: { getTypeParser } as never,
@@ -419,6 +419,20 @@ export const postgresDriver: DriverModule = {
       counters: { transactions: Number(x[3]), rowsRead: Number(x[4]), rowsWritten: Number(x[5]) },
       info: { uptime: str(x[8]), dbSize: str(x[9]) },
     }
+  },
+
+  locks: async (s) => {
+    const r = await s.query(
+      `SELECT w.pid::text, COALESCE(w.usename, ''), COALESCE(w.query, ''), b.pid::text, COALESCE(b.usename, ''), COALESCE(b.query, ''),
+         EXTRACT(EPOCH FROM (now() - COALESCE(w.state_change, w.query_start)))::int,
+         COALESCE((SELECT string_agg(DISTINCT l.locktype || ' ' || l.mode, ', ') FROM pg_locks l WHERE l.pid = w.pid AND NOT l.granted), COALESCE(w.wait_event_type || ' ' || w.wait_event, '')),
+         COALESCE((SELECT string_agg(DISTINCT n.nspname || '.' || c.relname, ', ') FROM pg_locks l JOIN pg_class c ON c.oid = l.relation JOIN pg_namespace n ON n.oid = c.relnamespace WHERE l.pid = w.pid AND NOT l.granted), '')
+       FROM pg_stat_activity w
+       CROSS JOIN LATERAL unnest(pg_blocking_pids(w.pid)) AS bp(pid)
+       JOIN pg_stat_activity b ON b.pid = bp.pid
+       ORDER BY 7 DESC NULLS LAST, 1`,
+    )
+    return r.rows.map((x) => ({ waiting: str(x[0]), waitingUser: str(x[1]), waitingQuery: str(x[2]), blocking: str(x[3]), blockingUser: str(x[4]), blockingQuery: str(x[5]), seconds: x[6] === null || x[6] === undefined ? null : Number(x[6]), lock: str(x[7]).trim(), object: str(x[8]) }))
   },
 
   sessions: {

@@ -45,6 +45,9 @@ export interface GridProps {
   onSort?(column: string, add: boolean): void
   canEdit?(r: number, c: number): boolean
   onEdit?(r: number, c: number, v: Cell): void
+  /** 값을 목록에서 고를 수 있는 열 (외래 키): Alt+↓·편집 칸의 ▾ → onLookup */
+  lookup?(c: number): boolean
+  onLookup?(r: number, c: number): void
   onMenu?(e: MouseEvent, sel: Sel): void
   /** 고른 범위가 바뀔 때 (고른 칸 계산·세로 보기) */
   onSelect?(sel: Sel | null): void
@@ -207,7 +210,10 @@ export function Grid(p: GridProps) {
     const page = Math.max(1, Math.floor((viewH - HEAD_H) / ROW_H) - 1)
     let handled = true
     switch (e.key) {
-      case 'ArrowDown': moveTo(mod ? rowCount - 1 : r + 1, c, e.shiftKey); break
+      case 'ArrowDown':
+        if (e.altKey && focusCell && p.lookup?.(c) && p.canEdit?.(r, c)) p.onLookup?.(r, c)
+        else moveTo(mod ? rowCount - 1 : r + 1, c, e.shiftKey)
+        break
       case 'ArrowUp': moveTo(mod ? 0 : r - 1, c, e.shiftKey); break
       case 'ArrowRight': moveTo(r, mod ? columns.length - 1 : c + 1, e.shiftKey); break
       case 'ArrowLeft': moveTo(r, mod ? 0 : c - 1, e.shiftKey); break
@@ -488,12 +494,29 @@ export function Grid(p: GridProps) {
             onChange={(e) => setEditing({ ...editing, value: e.target.value, dirty: true })}
             onBlur={() => commit(null)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') { e.preventDefault(); commit('down') }
+              if (e.key === 'ArrowDown' && e.altKey && p.lookup?.(editing.c)) { e.preventDefault(); const { r, c } = editing; setEditing(null); p.onLookup?.(r, c) }
+              else if (e.key === 'Enter') { e.preventDefault(); commit('down') }
               else if (e.key === 'Tab') { e.preventDefault(); commit('right') }
               else if (e.key === 'Escape') { e.preventDefault(); setEditing(null); box.current?.focus() }
               e.stopPropagation()
             }}
           />
+        )}
+        {editing && p.lookup?.(editing.c) && (
+          <button
+            type="button"
+            className="g-lookup"
+            title={t('참조 표에서 값 고르기 (Alt+↓)')}
+            aria-label={t('참조 표에서 값 고르기')}
+            style={{ left: lefts[editing.c] + Math.max(widths[editing.c], 160) - ROW_H, top: HEAD_H + editing.r * ROW_H, width: ROW_H, height: ROW_H }}
+            onMouseDown={(e) => {
+              // 편집 칸의 onBlur(저장)보다 먼저: 고치던 글은 버리고 목록으로
+              e.preventDefault()
+              const { r, c } = editing
+              setEditing(null)
+              p.onLookup?.(r, c)
+            }}
+          >▾</button>
         )}
       </div>
       {rowCount === 0 && <div className="g-empty">{p.empty ?? t('행이 없어요')}</div>}

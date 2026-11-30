@@ -35,8 +35,6 @@
   "같은 열을 두 번 골랐어요: {name}": "The same column was chosen twice: {name}",
   "{from}~{to}번째 행을 넣다가 실패해서 하나도 넣지 않았어요.\n{error}": "Inserting rows {from}–{to} failed, so nothing was imported.\n{error}",
   "이 PC에서는 비밀번호를 안전하게 저장할 수 없어요. \"비밀번호 저장\"을 끄고 연결할 때마다 입력해 주세요.": "Passwords can't be stored securely on this PC. Turn off \"Save password\" and enter it when connecting.",
-  "SSH 서버의 호스트 키가 처음과 달라요. 서버를 바꾼 게 아니라면 연결하지 마세요.\n저장된 키: {known}\n받은 키: {got}": "The SSH server's host key has changed. Don't connect unless you replaced the server.\nRemembered key: {known}\nReceived key: {got}",
-  "SSH 연결 실패: {error}": "SSH connection failed: {error}",
   "SSH 개인 키 파일을 읽지 못했어요: {file}": "Couldn't read the SSH private key file: {file}",
   "개발 버전에서는 자동 업데이트를 하지 않아요 (설치 파일로 설치한 앱에서 동작해요)": "Auto-update is off in development builds (it works in the installed app)",
   "포터블 exe는 자동 업데이트가 안 돼요. 설치 파일로 설치해 주세요": "The portable exe can't auto-update. Use the installer instead",

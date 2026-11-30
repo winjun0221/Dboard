@@ -9,7 +9,7 @@ import { firstKeyword, mask } from '../../shared/sql'
 import type { Cell, ColumnInfo, DbObject, IndexInfo, ResultColumn, StatementResult, TableRef } from '../../shared/types'
 import { chUnwrap } from '../../shared/alter'
 import { toCell } from '../values'
-import { bool, elapsed, groupColumns, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 
 const q = (n: string) => quoteIdent('clickhouse', n)
 const FORMAT = 'JSONCompactEachRowWithNamesAndTypes'
@@ -43,6 +43,13 @@ const chError = (e: unknown): Error => {
   return new Error(err.type ? `${err.message.trim()}\n(${err.type})` : err.message)
 }
 
+function httpsAgent(o: OpenOptions) {
+  const files = readSslFiles(o)
+  const servername = tlsServerName(o)
+  if (o.config.ssl !== 'require' && !files.ca && !files.cert && !servername) return {}
+  return { http_agent: new https.Agent({ rejectUnauthorized: o.config.ssl === 'verify', keepAlive: true, ...files, ...(servername ? { servername } : {}) }), set_basic_auth_header: true }
+}
+
 function clientOf(o: OpenOptions, database: string, sessionId: string): ClickHouseClient {
   const c = o.config
   const secure = c.ssl !== 'off'
@@ -56,8 +63,8 @@ function clientOf(o: OpenOptions, database: string, sessionId: string): ClickHou
     request_timeout: 24 * 3600_000,
     log: { level: ClickHouseLogLevel.OFF },
     clickhouse_settings: { ...BASE_SETTINGS, ...(c.readOnly === true ? { readonly: '2' } : {}) },
-    // 인증서를 확인하지 않는 암호화(require)
-    ...(secure && c.ssl === 'require' ? { http_agent: new https.Agent({ rejectUnauthorized: false, keepAlive: true }), set_basic_auth_header: true } : {}),
+    // 인증서를 확인하지 않는 암호화(require) · CA·클라이언트 인증서 · 터널이면 인증서 이름은 원래 호스트로
+    ...(secure ? httpsAgent(o) : {}),
   })
 }
 

@@ -6,7 +6,7 @@ import { t, tk } from '../i18n'
 import { fmtNum } from '../format'
 
 const KEY = 'dboard.csv.write'
-const FORMAT_LABEL: Record<ExportFormat, string> = { csv: 'CSV', xlsx: tk('엑셀'), json: 'JSON', md: 'Markdown', sql: tk('SQL (INSERT)') }
+const FORMAT_LABEL: Record<ExportFormat, string> = { csv: 'CSV', xlsx: tk('엑셀'), json: 'JSON', md: 'Markdown', html: 'HTML', xml: 'XML', txt: tk('글 (TXT)'), sql: tk('SQL (INSERT)') }
 
 function load(dialect: Dialect, table: string): CsvWriteOptions {
   const def: CsvWriteOptions = { format: 'csv', table, dialect, delimiter: ',', header: true, bom: true, nullText: '' }
@@ -70,7 +70,7 @@ export function ExportDialog({ title, rows, rerun, table = '', dialect = 'sqlite
           </Field>
         </div>
       )}
-      {o.format === 'md' && (
+      {(o.format === 'md' || o.format === 'html' || o.format === 'txt') && (
         <Field label={t('NULL은')}>
           <input value={o.nullText} onChange={(e) => set({ nullText: e.target.value })} placeholder={t('빈칸')} style={{ width: 120 }} />
         </Field>

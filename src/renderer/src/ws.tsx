@@ -163,7 +163,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
           }
           const info = connections.find((c) => c.id === id)
           const answer = await new Promise<SecretsInput | null>((resolve) => {
-            ui.open((close) => <PasswordDialog name={info?.name ?? ''} need={r.need} onClose={() => { resolve(null); close() }} onSubmit={(v) => { resolve(v); close() }} />)
+            ui.open((close) => <PasswordDialog name={info?.name ?? ''} need={r.need} config={info} onClose={() => { resolve(null); close() }} onSubmit={(v) => { resolve(v); close() }} />)
           })
           if (!answer) return false
           prompt = { ...(prompt ?? {}), ...answer }

@@ -121,7 +121,7 @@ const CH_KIND: Record<string, Kind> = {
   enum8: 'varchar', enum16: 'varchar', json: 'json', ipv4: 'varchar', ipv6: 'varchar',
 }
 
-function kindOf(from: Dialect, type: string): { kind: Kind; args: string } {
+export function kindOf(from: Dialect, type: string): { kind: Kind; args: string } {
   let x = low(type.trim()).replace(/\s+/g, ' ')
   if (from === 'clickhouse') {
     // Nullable(…)·LowCardinality(…)는 벗기고

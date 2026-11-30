@@ -1,4 +1,4 @@
-// 결과·표 내보내기: CSV · 엑셀(xlsx) · JSON · Markdown · SQL(INSERT). 큰 결과도 조금씩 파일에 쓴다.
+// 결과·표 내보내기: CSV · 엑셀(xlsx) · JSON · Markdown · HTML · XML · 글(TXT) · SQL(INSERT). 큰 결과도 조금씩 파일에 쓴다.
 // 엑셀은 큰 라이브러리 없이 fflate로 zip(xlsx)을 바로 만든다 (글자는 inlineStr, 첫 줄 굵게·고정).
 import fs from 'node:fs'
 import { Zip, ZipDeflate, strToU8 } from 'fflate'
@@ -13,7 +13,42 @@ export type RowSource = (onColumns: (names: string[]) => void, onRows: (rows: Ce
 const XLSX_MAX_ROWS = 1_048_576
 const XLSX_MAX_TEXT = 32_767
 
-export const EXTENSIONS: Record<CsvWriteOptions['format'], string> = { csv: 'csv', xlsx: 'xlsx', json: 'json', md: 'md', sql: 'sql' }
+export const EXTENSIONS: Record<CsvWriteOptions['format'], string> = { csv: 'csv', xlsx: 'xlsx', json: 'json', md: 'md', sql: 'sql', html: 'html', xml: 'xml', txt: 'txt' }
+
+const htmlText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+const HTML_HEAD = (title: string) => `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>${htmlText(title)}</title>
+<style>
+body { font: 13px/1.45 system-ui, "Segoe UI", "Malgun Gothic", sans-serif; margin: 16px; color: #1c2028; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid #dde0e6; padding: 4px 8px; text-align: left; vertical-align: top; white-space: pre-wrap; }
+th { background: #f4f5f7; position: sticky; top: 0; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.null { color: #9aa1ad; font-style: italic; }
+</style>
+</head>
+<body>
+<table>
+`
+
+/** 고정 폭 글자에서 보이는 폭 (한글·한자·전각 = 2칸) */
+export function textWidth(s: string): number {
+  let w = 0
+  for (const ch of s) {
+    const c = ch.codePointAt(0)!
+    w += (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x20000 && c <= 0x3fffd) ? 2 : 1
+  }
+  return w
+}
+/** 글(TXT) 표: 칸 폭은 머리글과 처음 묶음에서 (40칸까지 — 더 긴 값은 그대로 써서 그 줄만 밀린다) */
+const TXT_MAX_WIDTH = 40
+const padText = (s: string, w: number, right: boolean) => {
+  const gap = ' '.repeat(Math.max(0, w - textWidth(s)))
+  return right ? gap + s : s + gap
+}
 
 /** 디스크가 따라오게 쓰기 (drain 기다림) */
 function fileWriter(file: string) {
@@ -154,8 +189,16 @@ export async function writeExport(file: string, o: CsvWriteOptions, run: RowSour
       } else if (o.format === 'md') {
         const esc = (s: string) => s.replace(/\|/g, '\\|')
         header = out.write(`| ${cols.map(esc).join(' | ')} |\n| ${cols.map(() => '---').join(' | ')} |\n`)
+      } else if (o.format === 'html') {
+        header = out.write(HTML_HEAD(o.table.trim() || 'DBoard') + (o.header ? `<thead><tr>${cols.map((c) => `<th>${htmlText(c)}</th>`).join('')}</tr></thead>\n` : '') + '<tbody>\n')
+      } else if (o.format === 'xml') {
+        header = out.write(`<?xml version="1.0" encoding="UTF-8"?>\n<export${o.table.trim() ? ` table="${xmlText(o.table.trim()).replace(/"/g, '&quot;')}"` : ''}>\n`)
       }
     }
+    // 글(TXT): 첫 묶음을 보고 칸 폭을 정한 뒤 머리글을 쓴다
+    let widths: number[] | null = null
+    const txtCell = (v: Cell) => (v === null ? o.nullText : String(binText(v))).replace(/\r?\n/g, '↵').replace(/\t/g, ' ')
+    const isNum = (v: Cell) => typeof v === 'number' || (typeof v === 'string' && SAFE_NUMBER.test(v))
     const table = o.table.trim() || 'result'
     const target = table.split('.').map((x) => quoteIdent(o.dialect, x)).join('.')
     const n = await run(start, async (rows) => {
@@ -173,6 +216,20 @@ export async function writeExport(file: string, o: CsvWriteOptions, run: RowSour
       } else if (o.format === 'md') {
         const cell = (v: Cell) => (v === null ? o.nullText : String(binText(v))).replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>')
         text = rows.map((r) => `| ${r.map(cell).join(' | ')} |`).join('\n') + '\n'
+      } else if (o.format === 'html') {
+        const td = (v: Cell) => (v === null ? `<td class="null">${htmlText(o.nullText || 'NULL')}</td>` : `<td${typeof v === 'number' ? ' class="num"' : ''}>${htmlText(String(binText(v)))}</td>`)
+        text = rows.map((r) => `<tr>${r.map(td).join('')}</tr>`).join('\n') + '\n'
+      } else if (o.format === 'xml') {
+        const attr = (s: string) => xmlText(s).replace(/"/g, '&quot;')
+        text = rows.map((r) => '  <row>\n' + r.map((v, i) => (v === null ? `    <value column="${attr(names[i])}" null="true"/>` : `    <value column="${attr(names[i])}">${xmlText(String(binText(v)))}</value>`)).join('\n') + '\n  </row>').join('\n') + '\n'
+      } else if (o.format === 'txt') {
+        const cells = rows.map((r) => r.map(txtCell))
+        if (!widths) {
+          widths = names.map((n, i) => Math.min(TXT_MAX_WIDTH, Math.max(o.header ? textWidth(n) : 1, ...cells.map((r) => textWidth(r[i] ?? '')))))
+          if (o.header) text += names.map((n, i) => padText(n, widths![i], false)).join(' | ').trimEnd() + '\n' + widths.map((w) => '-'.repeat(w)).join('-+-') + '\n'
+        }
+        const right = rows[0]?.map(isNum) ?? []
+        text += cells.map((r, k) => r.map((v, i) => padText(v, widths![i], rows[k][i] !== null && (right[i] || isNum(rows[k][i])))).join(' | ').trimEnd()).join('\n') + '\n'
       } else {
         const cols = names.map((x) => quoteIdent(o.dialect, x)).join(', ')
         text = rows.map((r) => `INSERT INTO ${target} (${cols}) VALUES (${r.map((v) => literal(o.dialect, v)).join(', ')});`).join('\n') + '\n'
@@ -181,6 +238,10 @@ export async function writeExport(file: string, o: CsvWriteOptions, run: RowSour
     })
     await header
     if (o.format === 'json') await out.write(first ? ']\n' : '\n]\n')
+    if (o.format === 'html') await out.write('</tbody>\n</table>\n</body>\n</html>\n')
+    if (o.format === 'xml') await out.write('</export>\n')
+    // 행이 하나도 없으면 글(TXT)도 머리글만
+    if (o.format === 'txt' && !widths && o.header) await out.write(names.join(' | ') + '\n')
     await out.end()
     return n
   } catch (e) {

@@ -78,3 +78,6 @@ services:
   sshd:
     build: ./sshd
     ports: ["127.0.0.1:22221:22"]
+  # 여러 단계 SSH 시험: 이 PC → sshd → sshd2(밖으로 안 열림, sshd를 거쳐야만 닿음) → postgres
+  sshd2:
+    build: ./sshd

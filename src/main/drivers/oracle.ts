@@ -290,7 +290,17 @@ export const oracleDriver: DriverModule = {
   async open(o) {
     let conn: oracledb.Connection
     try {
-      conn = await oracledb.getConnection({ user: o.config.user, password: o.password, connectString: connectString(o), connectTimeout: 15 })
+      const wallet = o.config.ssl !== 'off' ? o.config.sslFiles?.wallet?.trim() : ''
+      conn = await oracledb.getConnection({
+        user: o.config.user,
+        password: o.password,
+        connectString: connectString(o),
+        connectTimeout: 15,
+        // 지갑(ewallet.pem) 폴더: CA·클라이언트 인증서
+        ...(wallet ? { walletLocation: wallet, walletPassword: o.sslPassphrase || undefined } : {}),
+        // 터널이면 서버 인증서 이름이 127.0.0.1과 맞지 않는다 · require는 이름을 확인하지 않음
+        ...(o.config.ssl !== 'off' && (o.tunneled || o.config.ssl === 'require') ? { sslServerDNMatch: false } : {}),
+      })
     } catch (e) {
       throw oraError(e)
     }
@@ -505,6 +515,19 @@ END;`)
       counters: { queries: Number(x[3]), transactions: Number(x[4]), rowsRead: Number(x[5]) },
       info: { uptime: str(x[6]) },
     }
+  },
+
+  locks: async (s) => {
+    const r = await s.query(
+      `SELECT w.sid || ',' || w.serial#, w.username, (SELECT q.sql_text FROM v$sql q WHERE q.sql_id = w.sql_id AND ROWNUM = 1),
+         b.sid || ',' || b.serial#, b.username, (SELECT q.sql_text FROM v$sql q WHERE q.sql_id = NVL(b.sql_id, b.prev_sql_id) AND ROWNUM = 1),
+         ROUND(w.wait_time_micro / 1000000), w.event,
+         (SELECT o.owner || '.' || o.object_name FROM all_objects o WHERE o.object_id = w.row_wait_obj#)
+       FROM v$session w JOIN v$session b ON b.sid = w.blocking_session
+       WHERE w.blocking_session IS NOT NULL
+       ORDER BY 7 DESC`,
+    )
+    return r.rows.map((x) => ({ waiting: str(x[0]), waitingUser: str(x[1]), waitingQuery: str(x[2]), blocking: str(x[3]), blockingUser: str(x[4]), blockingQuery: str(x[5]), seconds: x[6] === null || x[6] === undefined ? null : Number(x[6]), lock: str(x[7]).trim(), object: str(x[8]) }))
   },
 
   sessions: {

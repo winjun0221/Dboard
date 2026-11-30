@@ -24,18 +24,20 @@ export interface Features {
   autoIncrement: boolean
   /** 표 설계의 인덱스 (ClickHouse는 다른 개념이라 설계 화면에서 다루지 않음) */
   designIndexes: boolean
+  /** 잠금 대기 보기 (세션 관리자의 "잠금 대기" 탭) */
+  locks: boolean
 }
 
-const BASE: Features = { transactions: true, transactionalDdl: true, editRows: true, rowid: '', foreignKeys: true, server: true, cancelQuery: true, renameView: true, schemaPicker: false, autoIncrement: true, designIndexes: true }
+const BASE: Features = { transactions: true, transactionalDdl: true, editRows: true, rowid: '', foreignKeys: true, server: true, cancelQuery: true, renameView: true, schemaPicker: false, autoIncrement: true, designIndexes: true, locks: true }
 
 export const FEATURES: Record<Dialect, Features> = {
-  sqlite: { ...BASE, rowid: '_rowid_', server: false, renameView: false },
+  sqlite: { ...BASE, rowid: '_rowid_', server: false, renameView: false, locks: false },
   mysql: { ...BASE, transactionalDdl: false },
   postgres: { ...BASE, schemaPicker: true },
   mssql: { ...BASE, cancelQuery: false },
   oracle: { ...BASE, transactionalDdl: false, rowid: 'ROWID', schemaPicker: true },
-  clickhouse: { ...BASE, transactions: false, transactionalDdl: false, editRows: false, foreignKeys: false, autoIncrement: false, designIndexes: false },
-  duckdb: { ...BASE, rowid: 'rowid', server: false, schemaPicker: true, autoIncrement: false },
+  clickhouse: { ...BASE, transactions: false, transactionalDdl: false, editRows: false, foreignKeys: false, autoIncrement: false, designIndexes: false, locks: false },
+  duckdb: { ...BASE, rowid: 'rowid', server: false, schemaPicker: true, autoIncrement: false, locks: false },
 }
 
 export const features = (d: Dialect): Features => FEATURES[d]

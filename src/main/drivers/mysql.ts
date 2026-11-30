@@ -5,7 +5,7 @@ import { quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, ResultColumn, StatementResult } from '../../shared/types'
 import { toCell, toParam } from '../values'
-import { bool, elapsed, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, readSslFiles, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 
 const TYPE_NAMES: Record<number, string> = {
   0: 'decimal', 1: 'tinyint', 2: 'smallint', 3: 'int', 4: 'float', 5: 'double', 6: 'null', 7: 'timestamp', 8: 'bigint', 9: 'mediumint',
@@ -33,7 +33,7 @@ function optionsOf(o: OpenOptions): ConnectionOptions {
     user: c.user,
     password: o.password,
     database: o.database || undefined,
-    ssl: c.ssl === 'off' ? undefined : { rejectUnauthorized: c.ssl === 'verify' },
+    ssl: c.ssl === 'off' ? undefined : { rejectUnauthorized: c.ssl === 'verify', ...readSslFiles(o) },
     // 날짜는 DB 글자 그대로, 큰 정수·소수는 정확도를 잃지 않게 글자로
     dateStrings: true,
     supportBigNumbers: true,
@@ -290,6 +290,33 @@ export const mysqlDriver: DriverModule = {
       counters: { queries: v.questions ?? 0, transactions: (v.com_commit ?? 0) + (v.com_rollback ?? 0), rowsRead: v.innodb_rows_read ?? 0, bytesIn: v.bytes_received ?? 0, bytesOut: v.bytes_sent ?? 0, slowQueries: v.slow_queries ?? 0 },
       info: { uptime: String(v.uptime ?? '') },
     }
+  },
+
+  locks: async (s) => {
+    const tail = `LEFT JOIN information_schema.PROCESSLIST rp ON rp.ID = r.trx_mysql_thread_id
+       LEFT JOIN information_schema.PROCESSLIST bp ON bp.ID = b.trx_mysql_thread_id
+       ORDER BY 7 DESC`
+    const head = `SELECT CAST(r.trx_mysql_thread_id AS CHAR), COALESCE(rp.USER, ''), COALESCE(r.trx_query, ''), CAST(b.trx_mysql_thread_id AS CHAR), COALESCE(bp.USER, ''), COALESCE(b.trx_query, bp.INFO, ''),
+         TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW())`
+    let r: Rows
+    try {
+      // MySQL 8: performance_schema.data_lock_waits
+      r = await s.query(`${head}, CONCAT(COALESCE(dl.LOCK_TYPE, ''), ' ', COALESCE(dl.LOCK_MODE, '')), COALESCE(CONCAT_WS('.', dl.OBJECT_SCHEMA, dl.OBJECT_NAME), '')
+       FROM performance_schema.data_lock_waits w
+       JOIN information_schema.INNODB_TRX r ON r.trx_id = w.REQUESTING_ENGINE_TRANSACTION_ID
+       JOIN information_schema.INNODB_TRX b ON b.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID
+       LEFT JOIN performance_schema.data_locks dl ON dl.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID
+       ${tail}`)
+    } catch {
+      // MariaDB·MySQL 5.7: information_schema.INNODB_LOCK_WAITS
+      r = await s.query(`${head}, CONCAT(COALESCE(l.lock_type, ''), ' ', COALESCE(l.lock_mode, '')), COALESCE(l.lock_table, '')
+       FROM information_schema.INNODB_LOCK_WAITS w
+       JOIN information_schema.INNODB_TRX r ON r.trx_id = w.requesting_trx_id
+       JOIN information_schema.INNODB_TRX b ON b.trx_id = w.blocking_trx_id
+       LEFT JOIN information_schema.INNODB_LOCKS l ON l.lock_id = w.requested_lock_id
+       ${tail}`)
+    }
+    return r.rows.map((x) => ({ waiting: str(x[0]), waitingUser: str(x[1]), waitingQuery: str(x[2]), blocking: str(x[3]), blockingUser: str(x[4]), blockingQuery: str(x[5]), seconds: x[6] === null || x[6] === undefined ? null : Number(x[6]), lock: str(x[7]).trim(), object: str(x[8]) }))
   },
 
   sessions: {

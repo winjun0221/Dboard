@@ -862,6 +862,114 @@ try {
     await win.keyboard.press('Escape')
   }
 
+  // ── 4-1: 외래 키 값 고르기 · 유지 보수 · 데이터 비교 · 내보내기 HTML/XML/TXT · 접속 창(경유 서버·고급) ──
+  {
+    // 외래 키 값 고르기: orders.customer_id 칸에서 Alt+↓ → 찾기 → Enter → 칸 값이 바뀜 (저장하지 않고 되돌림)
+    await win.locator('.tab', { hasText: 'orders' }).click()
+    const op = win.locator('.tab-pane:visible')
+    await op.locator('.filter-box input').fill('id = 5')
+    await op.locator('.filter-box input').press('Enter')
+    await until(async () => (await op.locator('.data-foot').innerText()).startsWith('1행'))
+    const fkCell = op.locator('.g-row').first().locator('.g-cell').nth(1)
+    await fkCell.click()
+    await win.keyboard.press('Alt+ArrowDown')
+    check('fk picker opens (Alt+Down)', await until(async () => (await win.locator('.dialog.fk-picker .fk-list tbody tr').count()) > 0))
+    await shot(win, '41-fk-picker.png')
+    await win.locator('.dialog.fk-picker input[aria-label="찾기"]').fill('Brian')
+    check('fk picker search', await until(async () => (await win.locator('.dialog.fk-picker .fk-list tbody tr').count()) === 1))
+    await win.locator('.dialog.fk-picker input[aria-label="찾기"]').press('Enter')
+    const brian = String(sql("SELECT id FROM customers WHERE name = 'Brian Lee'")[0].id)
+    check('fk picker sets the cell', await until(async () => (await fkCell.innerText()).trim() === brian && /edited/.test(await fkCell.getAttribute('class'))), await fkCell.innerText())
+    await fkCell.click({ button: 'right' })
+    check('fk picker in cell menu', (await win.locator('.ctx-menu .menu-item', { hasText: '참조 표에서 값 고르기' }).count()) === 1)
+    await win.locator('.ctx-menu .menu-item', { hasText: '이 행 되돌리기' }).click()
+    check('fk edit reverted', await until(async () => !/edited/.test(await fkCell.getAttribute('class'))))
+    await op.locator('.filter-box input').fill('')
+    await op.locator('.filter-box input').press('Enter')
+
+    // 내보내기: HTML · XML · 글(TXT)
+    await win.locator('.tab', { hasText: 'customers' }).click()
+    const cp = win.locator('.tab-pane:visible')
+    const custN = sql('SELECT COUNT(*) AS n FROM customers')[0].n
+    for (const [label, ext, ok] of [
+      ['HTML', 'html', (s) => s.startsWith('<!DOCTYPE html>') && (s.match(/<tr>/g) ?? []).length === custN + 1],
+      ['XML', 'xml', (s) => s.startsWith('<?xml') && (s.match(/<row>/g) ?? []).length === custN],
+      ['글 (TXT)', 'txt', (s) => /^id +\| name/.test(s) && s.trim().split(/\r?\n/).length === custN + 2],
+    ]) {
+      const f = path.join(out, 'customers-export.' + ext)
+      await nextDialog('save', f)
+      await cp.locator('.data-bar button', { hasText: '내보내기' }).click()
+      await win.locator('.dialog .seg button', { hasText: label }).click()
+      await submit()
+      check(`export ${ext}`, await until(() => fs.existsSync(f) && ok(fs.readFileSync(f, 'utf8'))), fs.existsSync(f) ? fs.readFileSync(f, 'utf8').slice(0, 80) : 'no file')
+    }
+
+    // 유지 보수: 통계 갱신 + 검사 → 결과 표에 ok
+    await menu(win.locator('.tree-row', { hasText: /^orders$/ }).first(), '유지 보수…')
+    await win.waitForSelector('.dialog.maint-dialog')
+    await win.locator('.dialog.maint-dialog .check', { hasText: 'integrity_check' }).click()
+    check('maintenance: sql preview', /ANALYZE "main"\."orders";[\s\S]*integrity_check\("orders"\)/.test(await win.locator('.dialog .maint-sql').innerText()))
+    await submit()
+    check('maintenance: ran with results', await until(async () => (await win.locator('.dialog .maint-result.ok').count()) === 2 && (await win.locator('.dialog .maint-result td', { hasText: /^ok$/ }).count()) === 1))
+    await shot(win, '42-maintenance.png')
+    await win.keyboard.press('Escape')
+
+    // 데이터 비교: customers ↔ customers_copy (1행 지움·1행 바꿈·1행 더함) → 적용 → 다시 비교하면 차이 없음
+    const dbx = new DatabaseSync(dbFile)
+    dbx.exec("DROP TABLE IF EXISTS customers_copy; CREATE TABLE customers_copy AS SELECT * FROM customers; DELETE FROM customers_copy WHERE id = 1; UPDATE customers_copy SET name = 'changed' WHERE id = 2; INSERT INTO customers_copy (id, name) VALUES (999, 'extra')")
+    dbx.close()
+    await menu(win.locator('.tree-row', { hasText: /^customers$/ }).first(), '데이터 비교…')
+    await win.waitForSelector('.dialog.dcmp-dialog')
+    await win.locator('.dialog.dcmp-dialog .field', { hasText: '대상 표' }).locator('input').fill('customers_copy')
+    await submit()
+    const summary = win.locator('.dialog .dcmp-summary')
+    check('data compare: counts', await until(async () => /같음 \d+/.test(await summary.innerText()) && (await summary.innerText()).includes('원본에만 1') && (await summary.innerText()).includes('다름 1') && (await summary.innerText()).includes('대상에만 1'), 15000), await summary.innerText().catch(() => ''))
+    await win.locator('.dialog .seg button', { hasText: '다름' }).click()
+    check('data compare: changed cell shown', await until(async () => (await win.locator('.dialog .dcmp-rows td.changed .was', { hasText: 'changed' }).count()) === 1))
+    await shot(win, '43-data-compare.png')
+    await win.locator('.dialog .dcmp-summary .check', { hasText: '대상에만' }).click()
+    await win.locator('.dialog .dcmp-dialog .dialog-foot button[type=submit], .dialog.dcmp-dialog button[type=submit]').last().click()
+    await win.waitForSelector('.confirm-text')
+    await submit()
+    check('data compare: applied and no differences left', await until(async () => (await summary.innerText().catch(() => '')).includes('원본에만 0') && (await summary.innerText()).includes('다름 0') && (await summary.innerText()).includes('대상에만 0'), 15000), await summary.innerText().catch(() => ''))
+    check('data compare: target matches source', sql('SELECT COUNT(*) AS n FROM customers_copy')[0].n === custN && sql("SELECT name FROM customers_copy WHERE id = 2")[0].name !== 'changed')
+    await win.keyboard.press('Escape')
+
+    // 접속 창: 경유 서버 · 프록시 · 연결 후 SQL · 연결 유지 (저장만)
+    await win.locator('.side-tools button[title="새 연결"]').click()
+    await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
+    const cd = win.locator('.dialog')
+    await cd.locator('.field', { hasText: /^이름/ }).locator('input').fill('chain-test')
+    await cd.locator('.field', { hasText: '호스트' }).locator('input').fill('db.internal')
+    await cd.locator('.seg button', { hasText: 'SSH 터널' }).click()
+    await cd.locator('.check', { hasText: 'SSH 터널로 연결' }).click()
+    await cd.locator('button', { hasText: '경유 서버 추가' }).click()
+    await cd.locator('.hop-box', { hasText: '경유 서버 1' }).locator('.field', { hasText: 'SSH 호스트' }).locator('input').fill('bastion.example')
+    await cd.locator('.hop-box', { hasText: '경유 서버 1' }).locator('.field', { hasText: 'SSH 사용자' }).locator('input').fill('jump')
+    await cd.locator('.hop-box.main .field', { hasText: 'SSH 호스트' }).locator('input').fill('inner.example')
+    await cd.locator('.hop-box.main .field', { hasText: 'SSH 사용자' }).locator('input').fill('app')
+    check('ssh chain path shown', (await cd.locator('.chain').innerText()).replace(/\s+/g, ' ') === '이 PC → bastion.example → inner.example → DB db.internal:5432', await cd.locator('.chain').innerText())
+    check('ssh tab shows hop count', (await cd.locator('.seg button', { hasText: 'SSH 터널 (2단계)' }).count()) === 1)
+    await shot(win, '44-ssh-jumps.png')
+    await cd.locator('.seg button', { hasText: '고급' }).click()
+    await cd.locator('.field', { hasText: '종류' }).locator('select').selectOption('socks5')
+    await cd.locator('.field', { hasText: '프록시 호스트' }).locator('input').fill('proxy.local')
+    await cd.locator('textarea.init-sql').fill("SET TIME ZONE 'UTC';")
+    await cd.locator('.field', { hasText: '연결 유지' }).locator('select').selectOption('60')
+    check('advanced tab label shows proxy', (await cd.locator('.seg button', { hasText: '고급 (프록시)' }).count()) === 1)
+    await shot(win, '45-advanced.png')
+    await submit()
+    await win.waitForSelector('.tree-row.conn-row:has-text("chain-test")')
+    const ct = JSON.parse(fs.readFileSync(path.join(userData, 'connections.json'), 'utf8')).connections.find((x) => x.name === 'chain-test')
+    check('jumps, proxy, init SQL, keep-alive saved', ct?.ssh.jumps?.length === 1 && ct.ssh.jumps[0].host === 'bastion.example' && ct.ssh.host === 'inner.example' && ct.proxy?.type === 'socks5' && ct.proxy.host === 'proxy.local' && ct.initSql === "SET TIME ZONE 'UTC';" && ct.keepAlive === 60, JSON.stringify(ct?.ssh))
+    await menu(win.locator('.tree-row.conn-row', { hasText: 'chain-test' }), '고치기')
+    check('jumps reload in the dialog', await until(async () => (await win.locator('.dialog .seg button', { hasText: 'SSH 터널 (2단계)' }).count()) === 1))
+    await win.keyboard.press('Escape')
+    await menu(win.locator('.tree-row.conn-row', { hasText: 'chain-test' }), '지우기')
+    await submit()
+    await until(async () => (await win.locator('.tree-row.conn-row', { hasText: 'chain-test' }).count()) === 0)
+  }
+
   // ── DuckDB: 처음 연결할 때 엔진 받기(지문 확인) → 표 만들기 → 데이터 고치기 ──
   await win.locator('.side-tools button[title="새 연결"]').click()
   await win.locator('.driver-card', { hasText: 'DuckDB' }).click()
@@ -904,7 +1012,8 @@ try {
   await win.waitForSelector('.preview-sql .cm-content')
   check('duckdb: save preview uses $ placeholders inlined', (await win.locator('.preview-sql .cm-content').innerText()).includes(`UPDATE "e2e"."main"."fruit" SET "name" = '배2' WHERE "id" = 2`))
   await submit()
-  check('duckdb: saved', await until(async () => (await fruit.locator('.g-row').nth(1).locator('.g-cell').nth(1).innerText()) === '배2'))
+  // 저장이 끝날 때까지 (저장 단추의 남은 변경 수가 없어질 때) — 그 전에 닫으면 "저장하지 않은 변경"을 묻는다
+  check('duckdb: saved', await until(async () => (await fruit.locator('.g-row').nth(1).locator('.g-cell').nth(1).innerText()) === '배2' && (await fruit.locator('button', { hasText: '저장 (' }).count()) === 0 && (await win.locator('.dialog').count()) === 0))
   await win.keyboard.press('Control+w')
 
   // ── 운영 DB · 읽기 전용 접속 ──
@@ -1071,6 +1180,42 @@ async function servers(win, submit) {
   check('[SSH] ssh password encrypted at rest', !!saved && Object.values(saved.secrets).every((v) => v !== 'dboard_test' && /^[A-Za-z0-9+/=]{20,}$/.test(v)) && !!saved.secrets.sshPassword)
   const hosts = JSON.parse(fs.readFileSync(path.join(userData, 'known_hosts.json'), 'utf8'))
   check('[SSH] host key remembered', /^SHA256:/.test(hosts['127.0.0.1:22221'] ?? ''))
+
+  // 4-1: 여러 단계 SSH — 이 PC → sshd(127.0.0.1:22221) → sshd2(밖으로 안 열림) → postgres:5432
+  await win.locator('.side-tools button[title="새 연결"]').click()
+  await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
+  const d2 = win.locator('.dialog')
+  await d2.locator('.field', { hasText: /^이름/ }).locator('input').fill('pg-2hop')
+  await d2.locator('.field', { hasText: '호스트' }).locator('input').fill('postgres')
+  await d2.locator('.field', { hasText: '포트' }).locator('input').fill('5432')
+  await d2.locator('.field', { hasText: /^DB/ }).locator('input').fill('dboard_test')
+  await d2.locator('input[type=password]').fill('dboard_test')
+  await d2.locator('.seg button', { hasText: 'SSH 터널' }).click()
+  await d2.locator('.check', { hasText: 'SSH 터널로 연결' }).click()
+  await d2.locator('button', { hasText: '경유 서버 추가' }).click()
+  const hop1 = d2.locator('.hop-box', { hasText: '경유 서버 1' })
+  await hop1.locator('.field', { hasText: 'SSH 호스트' }).locator('input').fill('127.0.0.1')
+  await hop1.locator('.field', { hasText: '포트' }).locator('input').fill('22221')
+  await hop1.locator('.field', { hasText: 'SSH 사용자' }).locator('input').fill('dboard')
+  await hop1.locator('.field', { hasText: 'SSH 비밀번호' }).locator('input').fill('dboard_test')
+  const last = d2.locator('.hop-box.main')
+  await last.locator('.field', { hasText: 'SSH 호스트' }).locator('input').fill('sshd2')
+  await last.locator('.field', { hasText: 'SSH 사용자' }).locator('input').fill('dboard')
+  await last.locator('.field', { hasText: 'SSH 비밀번호' }).locator('input').fill('dboard_test')
+  await d2.locator('button', { hasText: '연결 시험' }).click()
+  check('[SSH 2 hops] connection test', await until(async () => (await win.locator('.test-ok').count()) > 0, 30000), await win.locator('.test-ok, .test-fail').first().innerText().catch(() => ''))
+  await submit()
+  await win.locator('.tree-row.conn-row', { hasText: 'pg-2hop' }).click()
+  check('[SSH 2 hops] tree through both servers', await until(async () => (await win.locator('.tree-row[data-key^="d:"]', { hasText: 'dboard_test' }).count()) > 1, 30000))
+  const kh = JSON.parse(fs.readFileSync(path.join(userData, 'known_hosts.json'), 'utf8'))
+  check('[SSH 2 hops] inner host key remembered', /^SHA256:/.test(kh['sshd2:22'] ?? ''))
+  const s2 = JSON.parse(fs.readFileSync(path.join(userData, 'connections.json'), 'utf8')).connections.find((x) => x.name === 'pg-2hop')
+  check('[SSH 2 hops] jump password encrypted at rest', !!s2 && Object.entries(s2.secrets).some(([k, v]) => k.startsWith('jumpPassword:') && v !== 'dboard_test' && /^[A-Za-z0-9+/=]{20,}$/.test(v)))
+
+  // 4-1: 세션 관리자의 잠금 대기 탭
+  await menu2(win, win.locator('.tree-row.conn-row', { hasText: 'pg17' }), '잠금 대기…')
+  check('[PostgreSQL] lock waits tab', await until(async () => (await win.locator('.dialog .locks-table').count()) === 1 && (await win.locator('.dialog .seg button[aria-selected="true"]', { hasText: '잠금 대기' }).count()) === 1))
+  await win.keyboard.press('Escape')
 }
 
 async function menu2(win, target, item) {

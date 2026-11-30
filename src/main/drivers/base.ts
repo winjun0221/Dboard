@@ -1,12 +1,14 @@
 // 드라이버 공통 틀: DB 연결 하나(Session)와 DB 종류별 모듈(DriverModule — 연결 열기 + 시스템 표 읽기)
 // 새 DB 종류를 붙이려면 이 두 가지를 구현하고 drivers/index.ts에 등록한다.
+import fs from 'node:fs'
+import net from 'node:net'
 import { beginSql } from '../../shared/dialect'
 import { buildInsertMany } from '../../shared/edit'
 import { features } from '../../shared/features'
 import { t } from '../../shared/i18n'
 import { firstKeyword, mask } from '../../shared/sql'
 import type {
-  DbUser,
+  DbUser, LockWait,
   Cell, ColumnInfo, ConnectionConfig, DatabaseList, DbObject, DesignForeignKey, DesignIndex, Dialect, ExtraKind, ExtraObject, FkAction, SearchHit, ServerSession, ServerStats, ForeignKeyInfo, IndexInfo, ObjectKind, ResultColumn, StatementResult, TableDesign, TableRef,
 } from '../../shared/types'
 
@@ -25,6 +27,45 @@ export interface OpenOptions {
   password: string
   /** '' = 기본 DB */
   database: string
+  /** SSL 개인 키 암호 · Oracle 지갑 암호 */
+  sslPassphrase?: string
+  /** SSH·프록시 터널을 거침 (endpoint가 127.0.0.1 — 인증서 이름은 config.host로 확인) */
+  tunneled?: boolean
+}
+
+/** 접속 정보의 SSL 인증서 파일 읽기 (비운 칸은 없음) */
+export function readSslFiles(o: OpenOptions): { ca?: Buffer; cert?: Buffer; key?: Buffer; passphrase?: string } {
+  const f = o.config.sslFiles
+  if (!f || o.config.ssl === 'off') return {}
+  const read = (file: string) => {
+    if (!file.trim()) return undefined
+    try {
+      return fs.readFileSync(file.trim())
+    } catch {
+      throw new Error(t('SSL 인증서 파일을 읽지 못했어요: {file}', { file }))
+    }
+  }
+  const out = { ca: read(f.ca), cert: read(f.cert), key: read(f.key), passphrase: o.sslPassphrase || undefined }
+  if (!!out.cert !== !!out.key) throw new Error(t('클라이언트 인증서와 개인 키는 둘 다 골라야 해요'))
+  return out
+}
+
+/** TLS에서 인증서 이름을 맞춰 볼 이름 (터널이면 127.0.0.1이 아니라 원래 호스트) */
+export function tlsServerName(o: OpenOptions): string | undefined {
+  const h = o.config.host
+  return o.tunneled && h && !net.isIP(h) ? h : undefined
+}
+
+const LOST_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED', 'ECONNABORTED', 'ENOTCONN', 'EHOSTUNREACH', 'PROTOCOL_CONNECTION_LOST', 'ESOCKET', 'ECLOSE', 'ERR_STREAM_DESTROYED'])
+const LOST_TEXT = /Connection terminated|connection is closed|Connection lost|connection in closed state|socket hang up|Client has encountered a connection error|NJS-500|NJS-501|NJS-003|DPI-1010|DPI-1080|ORA-03113|ORA-03114|ORA-03135|ORA-02396|ORA-01012/i
+
+/** 연결이 끊겨서 난 오류인지 (그 연결은 버리고 다음에 새로 연다) */
+export function isConnectionLost(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false
+  const x = e as { code?: unknown; message?: unknown; fatal?: unknown }
+  if (typeof x.code === 'string' && LOST_CODES.has(x.code)) return true
+  if (x.fatal === true) return true
+  return typeof x.message === 'string' && LOST_TEXT.test(x.message)
 }
 
 export interface Rows {
@@ -49,6 +90,8 @@ export abstract class Session {
   /** 연결이 끊겼으면 true (다음에 새로 연다) */
   dead = false
   private chain: Promise<unknown> = Promise.resolve()
+  /** 실행 중이거나 차례를 기다리는 작업 수 (연결 유지 쿼리는 쉬는 연결에만) */
+  private queued = 0
   /** 수동 커밋 (편집기 연결만). MySQL autocommit=0, SQL Server IMPLICIT_TRANSACTIONS, PostgreSQL·SQLite는 우리가 BEGIN */
   private manual = false
   /** PostgreSQL·SQLite·DuckDB: 우리가 연 트랜잭션이 열려 있는지 */
@@ -57,9 +100,24 @@ export abstract class Session {
   protected inTransaction = false
 
   protected lock<T>(fn: () => Promise<T>): Promise<T> {
-    const r = this.chain.then(fn, fn)
+    this.queued++
+    const run = async () => {
+      try {
+        return await fn()
+      } catch (e) {
+        if (isConnectionLost(e)) this.dead = true
+        throw e
+      } finally {
+        this.queued--
+      }
+    }
+    const r = this.chain.then(run, run)
     this.chain = r.catch(() => undefined)
     return r
+  }
+
+  get busy() {
+    return this.queued > 0
   }
 
   /** 문장 하나(SQL Server는 배치 하나) 실행. 결과 표는 maxRows까지 */
@@ -238,6 +296,8 @@ export interface DriverModule {
   }
   /** 서버 상태 (SQLite는 null) */
   stats: null | ((s: Session) => Promise<Omit<ServerStats, 'at'>>)
+  /** 잠금 대기 (features.locks인 DB만) */
+  locks?: (s: Session) => Promise<LockWait[]>
   /** 세션 관리자 (SQLite는 없음: null) */
   sessions: null | {
     list(s: Session): Promise<ServerSession[]>

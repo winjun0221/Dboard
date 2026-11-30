@@ -1,14 +1,14 @@
-// 세션 관리자: 서버에 붙은 연결 목록(사용자·DB·상태·걸린 시간·쿼리), 쿼리 취소·연결 끊기. 대화 상자라 useWs 금지: 접속은 props로
+// 세션 관리자: 서버에 붙은 연결 목록(사용자·DB·상태·걸린 시간·쿼리), 쿼리 취소·연결 끊기 + 잠금 대기(누가 누구를 막는지). 대화 상자라 useWs 금지: 접속은 props로
 import { features } from '../../../shared/features'
 import { dialectOf } from '../../../shared/types'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, CircleSlash, LoaderCircle, Plug, RefreshCw, Search, Unplug, X } from 'lucide-react'
-import type { ConnectionInfo, ServerSession } from '../../../shared/types'
+import { Activity, ArrowRight, CircleSlash, LoaderCircle, Lock, Plug, RefreshCw, Search, Unplug, X } from 'lucide-react'
+import type { ConnectionInfo, LockWait, ServerSession } from '../../../shared/types'
 import { api, errorText } from '../api'
 import { useUi } from '../ui'
 import { t } from '../i18n'
-import { Check, Dialog } from '../components/Dialog'
+import { Check, Dialog, Tabs } from '../components/Dialog'
 
 function duration(s: number | null): string {
   if (s === null || s < 0) return ''
@@ -17,14 +17,20 @@ function duration(s: number | null): string {
   return t('{h}시간 {m}분', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) })
 }
 
+const needleOf = (f: string) => f.trim().toLowerCase()
+
 const busy = (x: ServerSession) => /^(active|running|runnable|suspended|query|execute)/i.test(x.state)
 
-export function SessionsDialog({ conn, onClose }: { conn: ConnectionInfo; onClose: () => void }) {
+export function SessionsDialog({ conn, onClose, start = 'sessions' }: { conn: ConnectionInfo; onClose: () => void; start?: 'sessions' | 'locks' }) {
   const ui = useUi()
+  const canLocks = features(dialectOf(conn.driver)).locks
+  const [tab, setTab] = useState<'sessions' | 'locks'>(canLocks ? start : 'sessions')
   const [auto, setAuto] = useState(true)
   const [activeOnly, setActiveOnly] = useState(false)
   const [filter, setFilter] = useState('')
-  const q = useQuery({ queryKey: ['sessions', conn.id], queryFn: () => api.serverSessions(conn.id), refetchInterval: auto ? 3000 : false, staleTime: 0 })
+  const q = useQuery({ queryKey: ['sessions', conn.id], queryFn: () => api.serverSessions(conn.id), refetchInterval: auto ? 3000 : false, staleTime: 0, enabled: tab === 'sessions' })
+  // 잠금 대기는 탭을 보지 않아도 개수를 보여 주려고 늘 읽는다
+  const locks = useQuery({ queryKey: ['locks', conn.id], queryFn: () => api.lockWaits(conn.id), refetchInterval: auto ? 3000 : false, staleTime: 0, enabled: canLocks })
   const canCancelQuery = features(dialectOf(conn.driver)).cancelQuery
 
   const kill = async (x: ServerSession, queryOnly: boolean) => {
@@ -44,25 +50,78 @@ export function SessionsDialog({ conn, onClose }: { conn: ConnectionInfo; onClos
       ui.notify(errorText(e), 'error')
     }
     void q.refetch()
+    void locks.refetch()
   }
 
-  const needle = filter.trim().toLowerCase()
+  const killBlocker = (x: LockWait) => kill({ id: x.blocking, user: x.blockingUser, db: '', host: '', app: '', state: '', seconds: null, query: x.blockingQuery, own: false }, false)
+  const lockList = (locks.data ?? []).filter((x) => !needleOf(filter) || [x.waiting, x.waitingUser, x.waitingQuery, x.blocking, x.blockingUser, x.blockingQuery, x.lock, x.object].some((v) => v.toLowerCase().includes(needleOf(filter))))
+  // 사슬의 맨 앞(남에게 막히지 않고 막기만 하는) 세션
+  const roots = new Set((locks.data ?? []).map((x) => x.blocking).filter((b) => !(locks.data ?? []).some((x) => x.waiting === b)))
+
+  const needle = needleOf(filter)
   const list = (q.data ?? []).filter((x) => (!activeOnly || busy(x)) && (!needle || [x.id, x.user, x.db, x.host, x.app, x.state, x.query].some((v) => v.toLowerCase().includes(needle))))
 
   return (
     <Dialog title={t('세션 관리자 — {name}', { name: conn.name })} icon={Activity} width={1100} onClose={onClose} className="sessions-dialog">
+      {canLocks && (
+        <Tabs value={tab} onChange={setTab} tabs={[
+          { value: 'sessions', label: t('세션'), icon: Activity },
+          { value: 'locks', label: locks.data?.length ? t('잠금 대기 ({n})', { n: locks.data.length }) : t('잠금 대기'), icon: Lock },
+        ]} />
+      )}
       <div className="toolbar sessions-bar">
-        <button type="button" className="tbtn" onClick={() => void q.refetch()}>{q.isFetching ? <LoaderCircle className="spin" /> : <RefreshCw />}{t('새로고침')}</button>
+        <button type="button" className="tbtn" onClick={() => void (tab === 'sessions' ? q : locks).refetch()}>{(tab === 'sessions' ? q : locks).isFetching ? <LoaderCircle className="spin" /> : <RefreshCw />}{t('새로고침')}</button>
         <Check checked={auto} onChange={setAuto}>{t('3초마다 새로고침')}</Check>
-        <Check checked={activeOnly} onChange={setActiveOnly}>{t('실행 중인 것만')}</Check>
+        {tab === 'sessions' && <Check checked={activeOnly} onChange={setActiveOnly}>{t('실행 중인 것만')}</Check>}
         <span className="spacer" />
         <label className="filter-box small">
           <Search />
           <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t('사용자·DB·쿼리 찾기')} spellCheck={false} />
           {filter && <button type="button" className="icon-btn small" onClick={() => setFilter('')} aria-label={t('지우기')}><X /></button>}
         </label>
-        <span className="muted small">{t('{n}개', { n: list.length })}</span>
+        <span className="muted small">{t('{n}개', { n: tab === 'sessions' ? list.length : lockList.length })}</span>
       </div>
+      {tab === 'locks' ? (
+        <>
+          {locks.error && <div className="banner error inline">{errorText(locks.error)}</div>}
+          <div className="sessions-list">
+            <table className="info-table locks-table">
+              <thead>
+                <tr>
+                  <th>{t('기다리는 세션')}</th>
+                  <th>{t('기다리는 쿼리')}</th>
+                  <th />
+                  <th>{t('막는 세션')}</th>
+                  <th>{t('막는 세션의 쿼리')}</th>
+                  <th>{t('잠금')}</th>
+                  <th>{t('대상')}</th>
+                  <th>{t('기다린 시간')}</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {lockList.map((x, i) => (
+                  <tr key={`${x.waiting}-${x.blocking}-${i}`}>
+                    <td className="mono nowrap">{x.waiting} <span className="muted">{x.waitingUser}</span></td>
+                    <td className="mono query-cell" title={x.waitingQuery}>{x.waitingQuery}</td>
+                    <td className="muted"><ArrowRight className="small-icon" aria-label={t('막힘')} /></td>
+                    <td className="mono nowrap">{x.blocking} <span className="muted">{x.blockingUser}</span>{roots.has(x.blocking) && <span className="tag warn" title={t('다른 세션에 막히지 않고 막기만 하는 세션 (사슬의 맨 앞)')}>{t('맨 앞')}</span>}</td>
+                    <td className="mono query-cell" title={x.blockingQuery}>{x.blockingQuery || <span className="muted">{t('(쉬는 중 — 트랜잭션을 열어 둔 채)')}</span>}</td>
+                    <td className="nowrap">{x.lock}</td>
+                    <td className="mono">{x.object}</td>
+                    <td className="mono nowrap">{duration(x.seconds)}</td>
+                    <td className="nowrap">
+                      <button type="button" className="icon-btn small danger" title={t('막는 세션 끊기')} aria-label={t('막는 세션 {id} 끊기', { id: x.blocking })} onClick={() => void killBlocker(x)}><Unplug /></button>
+                    </td>
+                  </tr>
+                ))}
+                {locks.data && lockList.length === 0 && <tr><td colSpan={9} className="muted"><Lock className="small-icon" /> {t('잠금을 기다리는 세션이 없어요')}</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : (
+        <>
       {q.error && <div className="banner error inline">{errorText(q.error)}</div>}
       <div className="sessions-list">
         <table className="info-table">
@@ -100,6 +159,8 @@ export function SessionsDialog({ conn, onClose }: { conn: ConnectionInfo; onClos
           </tbody>
         </table>
       </div>
+        </>
+      )}
     </Dialog>
   )
 }

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { t } from '../shared/i18n'
 import {
   CSV_DELIMITERS, DRIVER_KINDS, EXPORT_FORMATS, type Cell, type ConnectionConfig, type CsvReadOptions, type CsvWriteOptions, type DataQuery, type ImportOptions,
-  type DumpObject, type DumpOptions, type RowChange, type SecretsInput, type SortKey, type TableRef, type UserAction, isFileDriver } from '../shared/types'
+  type DumpObject, type DumpOptions, type RowChange, type SecretsInput, type SortKey, type TableRef, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS } from '../shared/types'
 
 export function checkDumpOptions(v: unknown): DumpOptions {
   const o = checkObject(v)
@@ -141,7 +141,7 @@ export function checkCsvWrite(v: unknown): CsvWriteOptions {
   return {
     format: checkOneOf(o.format ?? 'csv', EXPORT_FORMATS),
     table: checkText(o.table ?? '', 512),
-    dialect: checkOneOf(o.dialect ?? 'sqlite', ['sqlite', 'mysql', 'postgres', 'mssql'] as const),
+    dialect: checkOneOf(o.dialect ?? 'sqlite', ['sqlite', 'mysql', 'postgres', 'mssql', 'oracle', 'clickhouse', 'duckdb'] as const),
     delimiter: checkOneOf(o.delimiter ?? ',', CSV_DELIMITERS),
     header: o.header !== false,
     bom: o.bom !== false,
@@ -168,7 +168,12 @@ export function checkImport(v: unknown): ImportOptions {
 export function checkSecrets(v: unknown): SecretsInput {
   const o = v === null || v === undefined ? {} : checkObject(v)
   const out: SecretsInput = {}
-  for (const k of ['password', 'sshPassword', 'sshPassphrase'] as const) if (o[k] !== undefined) out[k] = checkText(o[k], 4096)
+  const keys = Object.keys(o)
+  if (keys.length > 64) throw new Error(t('잘못된 요청'))
+  for (const k of keys) {
+    if (!isSecretName(k)) throw new Error(t('잘못된 요청'))
+    if (o[k] !== undefined) out[k] = checkText(o[k], 4096)
+  }
   return out
 }
 
@@ -197,6 +202,29 @@ export function checkConfig(v: unknown): ConnectionConfig {
   if (isFileDriver(driver) && file && !path.isAbsolute(file)) throw new Error(t('DB 파일은 전체 경로로 적어 주세요'))
   const keyFile = checkText(ssh.keyFile ?? '', 4096).trim()
   const port = (x: unknown, d: number) => (typeof x === 'number' && Number.isInteger(x) && x > 0 && x < 65536 ? x : d)
+  const hop = (h: Record<string, unknown>) => ({
+    host: checkText(h.host ?? '', 255).trim(),
+    port: port(h.port, 22),
+    user: checkText(h.user ?? '', 255),
+    auth: checkOneOf(h.auth ?? 'password', ['password', 'key'] as const),
+    keyFile: checkText(h.keyFile ?? '', 4096).trim(),
+  })
+  if (ssh.jumps !== undefined && (!Array.isArray(ssh.jumps) || ssh.jumps.length > MAX_SSH_JUMPS)) throw new Error(t('경유 서버는 {n}개까지예요', { n: MAX_SSH_JUMPS }))
+  const jumps = ((ssh.jumps ?? []) as unknown[]).map((j) => {
+    const x = checkObject(j)
+    const id = checkText(x.id ?? '', 64)
+    if (!/^[\w-]{1,64}$/.test(id)) throw new Error(t('잘못된 요청'))
+    return { id, ...hop(x) }
+  })
+  if (new Set(jumps.map((j) => j.id)).size !== jumps.length) throw new Error(t('잘못된 요청'))
+  const proxy = checkObject(o.proxy ?? {})
+  const ssl = checkObject(o.sslFiles ?? {})
+  const sslFile = (x: unknown) => {
+    const f = checkText(x ?? '', 4096).trim()
+    if (f && !path.isAbsolute(f)) throw new Error(t('SSL 인증서 파일은 전체 경로로 적어 주세요'))
+    return f
+  }
+  const keepAlive = typeof o.keepAlive === 'number' && Number.isInteger(o.keepAlive) && o.keepAlive >= 0 ? Math.min(o.keepAlive, 3600) : 0
   const color = checkText(o.color ?? '', 7)
   return {
     id: o.id ? checkId(o.id) : '',
@@ -221,7 +249,17 @@ export function checkConfig(v: unknown): ConnectionConfig {
       user: checkText(ssh.user ?? '', 255),
       auth: checkOneOf(ssh.auth ?? 'password', ['password', 'key'] as const),
       keyFile,
+      jumps,
     },
+    proxy: {
+      type: checkOneOf(proxy.type ?? 'none', ['none', 'socks5', 'http'] as const),
+      host: checkText(proxy.host ?? '', 255).trim(),
+      port: port(proxy.port, 1080),
+      user: checkText(proxy.user ?? '', 255),
+    },
+    sslFiles: { ca: sslFile(ssl.ca), cert: sslFile(ssl.cert), key: sslFile(ssl.key), wallet: sslFile(ssl.wallet) },
+    initSql: checkText(o.initSql ?? '', 100_000),
+    keepAlive,
   }
 }
 
@@ -237,5 +275,10 @@ export function validateForConnect(c: ConnectionConfig) {
   if (c.ssh.enabled) {
     if (!c.ssh.host || !c.ssh.user) throw new Error(t('SSH 호스트와 사용자를 적어 주세요'))
     if (c.ssh.auth === 'key' && !c.ssh.keyFile) throw new Error(t('SSH 개인 키 파일을 골라 주세요'))
+    ;(c.ssh.jumps ?? []).forEach((j, i) => {
+      if (!j.host || !j.user) throw new Error(t('경유 서버 {n}의 호스트와 사용자를 적어 주세요', { n: i + 1 }))
+      if (j.auth === 'key' && !j.keyFile) throw new Error(t('경유 서버 {n}의 개인 키 파일을 골라 주세요', { n: i + 1 }))
+    })
   }
+  if (c.proxy && c.proxy.type !== 'none' && (!c.proxy.host || !c.proxy.port)) throw new Error(t('프록시 호스트와 포트를 적어 주세요'))
 }

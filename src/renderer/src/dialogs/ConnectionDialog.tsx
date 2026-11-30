@@ -1,8 +1,8 @@
 // 접속 정보 만들기·고치기: 종류 고르기 → 일반(호스트·사용자·비밀번호·SSL) / SSH 터널 → 연결 시험 → 저장
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { CircleCheck, CircleAlert, FilePlus2, FolderOpen, HardDriveDownload, LoaderCircle, Plug, ShieldCheck } from 'lucide-react'
-import { DEFAULT_PORTS, DRIVER_KINDS, isFileDriver, newConnection, type ConnectionConfig, type ConnectionInfo, type DriverKind, type SecretsInput, type SslMode } from '../../../shared/types'
+import { ArrowDown, ArrowUp, CircleCheck, CircleAlert, FilePlus2, FolderOpen, HardDriveDownload, LoaderCircle, Plug, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+import { DEFAULT_PORTS, DRIVER_KINDS, isFileDriver, MAX_SSH_JUMPS, newConnection, type ConnectionConfig, type ConnectionInfo, type DriverKind, type ProxyConfig, type SecretsInput, type SshHop, type SshJump, type SslFiles, type SslMode } from '../../../shared/types'
 import { EngineDialog, ensureDuckdbEngine } from './EngineDialog'
 import { Check, Dialog, Field, Tabs } from '../components/Dialog'
 import { DriverBadge } from '../components/DriverBadge'
@@ -12,6 +12,81 @@ import { useUi } from '../ui'
 import { t } from '../i18n'
 
 const COLORS = ['', '#3d6fd8', '#1f9d55', '#e48e00', '#d9443f', '#8a5cf6', '#0e9fd8', '#64748b']
+const KEEP_ALIVE = [0, 30, 60, 120, 300, 600]
+const INIT_EXAMPLE: Record<DriverKind, string> = {
+  sqlite: 'PRAGMA foreign_keys = ON;',
+  mysql: "SET time_zone = '+09:00';",
+  mariadb: "SET time_zone = '+09:00';",
+  postgres: "SET TIME ZONE 'Asia/Seoul';",
+  mssql: 'SET LOCK_TIMEOUT 10000;',
+  oracle: "ALTER SESSION SET TIME_ZONE = 'Asia/Seoul';",
+  clickhouse: 'SET max_threads = 4;',
+  duckdb: 'SET threads = 4;',
+}
+
+/** 경로 칸 + 찾아보기 */
+function PathInput({ value, onChange, onPick }: { value: string; onChange: (v: string) => void; onPick: () => void }) {
+  return (
+    <div className="row-input">
+      <input value={value} onChange={(e) => onChange(e.target.value)} className="mono" />
+      <button type="button" className="btn" onClick={onPick}><FolderOpen />{t('찾아보기')}</button>
+    </div>
+  )
+}
+
+/** SSH 서버 하나의 칸들 (경유 서버·마지막 SSH 서버 같은 모양) */
+function HopFields({ hop, onChange, password, passphrase, savedPassword, savedPassphrase, onSecret }: {
+  hop: SshHop
+  onChange: (patch: Partial<SshHop>) => void
+  password: string | undefined
+  passphrase: string | undefined
+  savedPassword: boolean
+  savedPassphrase: boolean
+  onSecret: (k: 'password' | 'passphrase', v: string) => void
+}) {
+  const ph = (has: boolean) => (has ? t('저장된 비밀번호 그대로') : '')
+  const pickKey = async () => {
+    const f = await api.pickKeyFile()
+    if (f) onChange({ keyFile: f })
+  }
+  return (
+    <>
+      <div className="two fit">
+        <Field label={t('SSH 호스트')}>
+          <input value={hop.host} onChange={(e) => onChange({ host: e.target.value })} />
+        </Field>
+        <Field label={t('포트')}>
+          <input type="number" value={hop.port || ''} onChange={(e) => onChange({ port: Number(e.target.value) || 22 })} style={{ width: 110 }} />
+        </Field>
+      </div>
+      <div className="two">
+        <Field label={t('SSH 사용자')}>
+          <input value={hop.user} onChange={(e) => onChange({ user: e.target.value })} autoComplete="off" />
+        </Field>
+        <Field label={t('인증 방식')}>
+          <select value={hop.auth} onChange={(e) => onChange({ auth: e.target.value as 'password' | 'key' })}>
+            <option value="password">{t('비밀번호')}</option>
+            <option value="key">{t('개인 키 파일')}</option>
+          </select>
+        </Field>
+      </div>
+      {hop.auth === 'password' ? (
+        <Field label={t('SSH 비밀번호')}>
+          <input type="password" value={password ?? ''} placeholder={ph(savedPassword)} onChange={(e) => onSecret('password', e.target.value)} autoComplete="new-password" />
+        </Field>
+      ) : (
+        <>
+          <Field label={t('개인 키 파일')}>
+            <PathInput value={hop.keyFile} onChange={(v) => onChange({ keyFile: v })} onPick={pickKey} />
+          </Field>
+          <Field label={t('키 암호 (걸려 있으면)')}>
+            <input type="password" value={passphrase ?? ''} placeholder={ph(savedPassphrase)} onChange={(e) => onSecret('passphrase', e.target.value)} autoComplete="new-password" />
+          </Field>
+        </>
+      )}
+    </>
+  )
+}
 
 export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initial?: ConnectionInfo; driver?: DriverKind; onClose: () => void; onSaved: (c: ConnectionInfo) => void }) {
   const ui = useUi()
@@ -22,11 +97,32 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
     return config
   })
   const [secrets, setSecrets] = useState<SecretsInput>({})
-  const [tab, setTab] = useState<'general' | 'ssh'>('general')
+  const [tab, setTab] = useState<'general' | 'ssh' | 'advanced'>('general')
   const [test, setTest] = useState<{ state: 'idle' | 'busy' | 'ok' | 'fail'; text: string }>({ state: 'idle', text: '' })
-  const saved = initial?.saved ?? { password: false, sshPassword: false, sshPassphrase: false }
+  const saved: ConnectionInfo['saved'] = initial?.saved ?? {}
   const set = (patch: Partial<ConnectionConfig>) => setC((x) => ({ ...x, ...patch }))
   const setSsh = (patch: Partial<ConnectionConfig['ssh']>) => setC((x) => ({ ...x, ssh: { ...x.ssh, ...patch } }))
+  const jumps = c.ssh.jumps ?? []
+  const setJumps = (next: SshJump[]) => setSsh({ jumps: next })
+  const setJump = (i: number, patch: Partial<SshJump>) => setJumps(jumps.map((j, k) => (k === i ? { ...j, ...patch } : j)))
+  const addJump = () => setJumps([...jumps, { id: crypto.randomUUID(), host: '', port: 22, user: c.ssh.user, auth: 'password', keyFile: '' }])
+  const removeJump = (i: number) => setJumps(jumps.filter((_, k) => k !== i))
+  const moveJump = (i: number, d: number) => {
+    const next = [...jumps]
+    const [x] = next.splice(i, 1)
+    next.splice(i + d, 0, x)
+    setJumps(next)
+  }
+  const proxy: ProxyConfig = c.proxy ?? { type: 'none', host: '', port: 1080, user: '' }
+  const setProxy = (patch: Partial<ProxyConfig>) => set({ proxy: { ...proxy, ...patch } })
+  const sslFiles: SslFiles = c.sslFiles ?? { ca: '', cert: '', key: '', wallet: '' }
+  const setSslFiles = (patch: Partial<SslFiles>) => set({ sslFiles: { ...sslFiles, ...patch } })
+  const pickCert = async (kind: 'file' | 'folder', field: keyof SslFiles) => {
+    const f = await api.pickCertFile(kind)
+    if (f) setSslFiles({ [field]: f })
+  }
+  const hopName = (h: { host: string; port: number }) => (h.host ? `${h.host}${h.port && h.port !== 22 ? ':' + h.port : ''}` : '?')
+  const chain = [t('이 PC'), ...(proxy.type !== 'none' ? [t('프록시 {host}', { host: proxy.host || '?' })] : []), ...jumps.map(hopName), hopName(c.ssh), `DB ${c.host || 'localhost'}:${c.port || ''}`].join('  →  ')
   const isFile = isFileDriver(c.driver)
   // DuckDB 엔진은 처음 쓸 때 받는다 → 접속 창에 있는지 보여 준다
   const engine = useQuery({ queryKey: ['engine-status'], queryFn: () => api.engineStatus(), enabled: c.driver === 'duckdb' })
@@ -43,7 +139,7 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
       host: isFileDriver(d) ? x.host : x.host || 'localhost',
       ssl: x.ssl === newConnection(x.driver).ssl ? fresh.ssl : x.ssl,
     }))
-    if (isFileDriver(d)) setTab('general')
+    if (isFileDriver(d) && tab === 'ssh') setTab('general')
   }
 
   const autoName = () => {
@@ -81,11 +177,6 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
     } catch (e) {
       ui.notify(errorText(e), 'error')
     }
-  }
-
-  const pickKey = async () => {
-    const f = await api.pickKeyFile()
-    if (f) setSsh({ keyFile: f })
   }
 
   const forgetKey = async () => {
@@ -128,7 +219,7 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
           ? t('Oracle 12.1 이상에 바로 연결해요 (Instant Client 필요 없음).')
           : t('TiDB 등 MySQL 호환 DB는 MySQL로, CockroachDB·TimescaleDB 등 PostgreSQL 호환 DB는 PostgreSQL로, Azure SQL은 SQL Server로 연결하세요.')}</p>
 
-      {!isFile && <Tabs value={tab} onChange={setTab} tabs={[{ value: 'general', label: t('일반') }, { value: 'ssh', label: c.ssh.enabled ? t('SSH 터널 (사용)') : t('SSH 터널') }]} />}
+      <Tabs value={tab} onChange={setTab} tabs={isFile ? [{ value: 'general', label: t('일반') }, { value: 'advanced', label: t('고급') }] : [{ value: 'general', label: t('일반') }, { value: 'ssh', label: c.ssh.enabled ? (jumps.length ? t('SSH 터널 ({n}단계)', { n: jumps.length + 1 }) : t('SSH 터널 (사용)')) : t('SSH 터널') }, { value: 'advanced', label: proxy.type !== 'none' ? t('고급 (프록시)') : t('고급') }]} />
 
       {tab === 'general' && (
         <div className="form-grid">
@@ -180,7 +271,7 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
                   <input value={c.user} onChange={(e) => set({ user: e.target.value })} autoComplete="off" />
                 </Field>
                 <Field label={t('비밀번호')}>
-                  <input type="password" value={secrets.password ?? ''} placeholder={pwPlaceholder(saved.password)} onChange={(e) => setSecrets({ ...secrets, password: e.target.value })} autoComplete="new-password" />
+                  <input type="password" value={secrets.password ?? ''} placeholder={pwPlaceholder(!!saved.password)} onChange={(e) => setSecrets({ ...secrets, password: e.target.value })} autoComplete="new-password" />
                 </Field>
               </div>
               <Check checked={c.savePassword} onChange={(v) => set({ savePassword: v })}>
@@ -211,43 +302,120 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
         <div className="form-grid">
           <Check checked={c.ssh.enabled} onChange={(v) => setSsh({ enabled: v })}>{t('SSH 터널로 연결 (DB 서버 앞의 SSH 서버를 거쳐 감)')}</Check>
           <fieldset disabled={!c.ssh.enabled} className="plain">
-            <div className="two fit">
-              <Field label={t('SSH 호스트')}>
-                <input value={c.ssh.host} onChange={(e) => setSsh({ host: e.target.value })} />
-              </Field>
-              <Field label={t('포트')}>
-                <input type="number" value={c.ssh.port || ''} onChange={(e) => setSsh({ port: Number(e.target.value) || 22 })} style={{ width: 110 }} />
-              </Field>
-            </div>
-            <Field label={t('SSH 사용자')}>
-              <input value={c.ssh.user} onChange={(e) => setSsh({ user: e.target.value })} autoComplete="off" />
-            </Field>
-            <Field label={t('인증 방식')}>
-              <select value={c.ssh.auth} onChange={(e) => setSsh({ auth: e.target.value as 'password' | 'key' })}>
-                <option value="password">{t('비밀번호')}</option>
-                <option value="key">{t('개인 키 파일')}</option>
-              </select>
-            </Field>
-            {c.ssh.auth === 'password' ? (
-              <Field label={t('SSH 비밀번호')}>
-                <input type="password" value={secrets.sshPassword ?? ''} placeholder={pwPlaceholder(saved.sshPassword)} onChange={(e) => setSecrets({ ...secrets, sshPassword: e.target.value })} autoComplete="new-password" />
-              </Field>
-            ) : (
-              <>
-                <Field label={t('개인 키 파일')}>
-                  <div className="row-input">
-                    <input value={c.ssh.keyFile} onChange={(e) => setSsh({ keyFile: e.target.value })} className="mono" />
-                    <button type="button" className="btn" onClick={pickKey}><FolderOpen />{t('찾아보기')}</button>
-                  </div>
-                </Field>
-                <Field label={t('키 암호 (걸려 있으면)')}>
-                  <input type="password" value={secrets.sshPassphrase ?? ''} placeholder={pwPlaceholder(saved.sshPassphrase)} onChange={(e) => setSecrets({ ...secrets, sshPassphrase: e.target.value })} autoComplete="new-password" />
-                </Field>
-              </>
+            <p className="chain small mono" aria-label={t('연결 경로')}>{chain}</p>
+            {jumps.map((j, i) => (
+              <div key={j.id} className="hop-box" aria-label={t('경유 서버 {n}', { n: i + 1 })}>
+                <div className="hop-head">
+                  <b>{t('경유 서버 {n}', { n: i + 1 })}</b>
+                  <span className="grow" />
+                  <button type="button" className="tbtn" title={t('위로')} aria-label={t('위로')} disabled={i === 0} onClick={() => moveJump(i, -1)}><ArrowUp /></button>
+                  <button type="button" className="tbtn" title={t('아래로')} aria-label={t('아래로')} disabled={i === jumps.length - 1} onClick={() => moveJump(i, 1)}><ArrowDown /></button>
+                  <button type="button" className="tbtn" title={t('빼기')} aria-label={t('경유 서버 {n} 빼기', { n: i + 1 })} onClick={() => removeJump(i)}><Trash2 /></button>
+                </div>
+                <HopFields
+                  hop={j}
+                  onChange={(patch) => setJump(i, patch)}
+                  password={secrets[`jumpPassword:${j.id}`]}
+                  passphrase={secrets[`jumpPassphrase:${j.id}`]}
+                  savedPassword={!!saved[`jumpPassword:${j.id}`]}
+                  savedPassphrase={!!saved[`jumpPassphrase:${j.id}`]}
+                  onSecret={(k, v) => setSecrets({ ...secrets, [k === 'password' ? `jumpPassword:${j.id}` : `jumpPassphrase:${j.id}`]: v })}
+                />
+              </div>
+            ))}
+            {jumps.length < MAX_SSH_JUMPS && (
+              <button type="button" className="btn add-hop" onClick={addJump}><Plus />{t('경유 서버 추가')}</button>
             )}
-            <p className="muted small">{t('DB 호스트·포트는 SSH 서버에서 본 주소로 적으세요 (보통 localhost). 처음 연결할 때 서버의 호스트 키를 기억하고, 바뀌면 연결하지 않아요.')}</p>
+            <div className="hop-box main">
+              <div className="hop-head"><b>{jumps.length ? t('SSH 서버 (마지막 — DB에 닿는 서버)') : t('SSH 서버')}</b></div>
+              <HopFields
+                hop={c.ssh}
+                onChange={setSsh}
+                password={secrets.sshPassword}
+                passphrase={secrets.sshPassphrase}
+                savedPassword={!!saved.sshPassword}
+                savedPassphrase={!!saved.sshPassphrase}
+                onSecret={(k, v) => setSecrets({ ...secrets, [k === 'password' ? 'sshPassword' : 'sshPassphrase']: v })}
+              />
+            </div>
+            <p className="muted small">{t('경유 서버는 이 PC에서 가까운 것부터 차례로 거쳐요 (ssh -J와 같음). 각 서버의 주소는 앞 서버에서 본 주소로, DB 호스트·포트는 마지막 SSH 서버에서 본 주소로 적으세요 (보통 localhost). 서버마다 처음 연결할 때 호스트 키를 기억하고, 바뀌면 연결하지 않아요.')}</p>
             {c.ssh.host && <button type="button" className="link" onClick={forgetKey}>{t('기억한 호스트 키 지우기')}</button>}
           </fieldset>
+        </div>
+      )}
+
+      {tab === 'advanced' && (
+        <div className="form-grid">
+          {!isFile && (
+            <>
+              <div className="section-title">{t('프록시')}</div>
+              <Field label={t('종류')}>
+                <select value={proxy.type} onChange={(e) => setProxy({ type: e.target.value as ProxyConfig['type'], port: proxy.port || (e.target.value === 'http' ? 8080 : 1080) })}>
+                  <option value="none">{t('쓰지 않음')}</option>
+                  <option value="socks5">SOCKS5</option>
+                  <option value="http">{t('HTTP (CONNECT)')}</option>
+                </select>
+              </Field>
+              {proxy.type !== 'none' && (
+                <>
+                  <div className="two fit">
+                    <Field label={t('프록시 호스트')}>
+                      <input value={proxy.host} onChange={(e) => setProxy({ host: e.target.value })} />
+                    </Field>
+                    <Field label={t('포트')}>
+                      <input type="number" value={proxy.port || ''} onChange={(e) => setProxy({ port: Number(e.target.value) || 0 })} style={{ width: 110 }} />
+                    </Field>
+                  </div>
+                  <div className="two">
+                    <Field label={t('프록시 사용자')} hint={t('비우면 인증 없음')}>
+                      <input value={proxy.user} onChange={(e) => setProxy({ user: e.target.value })} autoComplete="off" />
+                    </Field>
+                    <Field label={t('프록시 비밀번호')}>
+                      <input type="password" value={secrets.proxyPassword ?? ''} placeholder={pwPlaceholder(!!saved.proxyPassword)} disabled={!proxy.user} onChange={(e) => setSecrets({ ...secrets, proxyPassword: e.target.value })} autoComplete="new-password" />
+                    </Field>
+                  </div>
+                  <p className="muted small">{c.ssh.enabled ? t('첫 SSH 서버까지 프록시를 거쳐요.') : t('DB 서버까지 프록시를 거쳐요.')}</p>
+                </>
+              )}
+
+              <div className="section-title">{t('SSL 인증서 파일')}</div>
+              {c.ssl === 'off' && <p className="muted small">{t('일반 탭에서 SSL을 켜면 쓸 수 있어요.')}</p>}
+              <fieldset disabled={c.ssl === 'off'} className="plain">
+                {c.driver === 'oracle' ? (
+                  <Field label={t('지갑 폴더 (ewallet.pem)')} hint={t('CA·클라이언트 인증서가 든 Oracle 지갑. 비우면 시스템 인증서로 확인해요.')}>
+                    <PathInput value={sslFiles.wallet} onChange={(v) => setSslFiles({ wallet: v })} onPick={() => pickCert('folder', 'wallet')} />
+                  </Field>
+                ) : (
+                  <>
+                    <Field label={t('CA 인증서')} hint={t('서버 인증서를 확인할 CA (비우면 시스템 인증서). "켬 + 인증서 확인"일 때 써요.')}>
+                      <PathInput value={sslFiles.ca} onChange={(v) => setSslFiles({ ca: v })} onPick={() => pickCert('file', 'ca')} />
+                    </Field>
+                    <Field label={t('클라이언트 인증서')} hint={t('서버가 인증서 로그인을 요구할 때만')}>
+                      <PathInput value={sslFiles.cert} onChange={(v) => setSslFiles({ cert: v })} onPick={() => pickCert('file', 'cert')} />
+                    </Field>
+                    <Field label={t('클라이언트 개인 키')}>
+                      <PathInput value={sslFiles.key} onChange={(v) => setSslFiles({ key: v })} onPick={() => pickCert('file', 'key')} />
+                    </Field>
+                  </>
+                )}
+                <Field label={c.driver === 'oracle' ? t('지갑 암호 (걸려 있으면)') : t('키 암호 (걸려 있으면)')}>
+                  <input type="password" value={secrets.sslPassphrase ?? ''} placeholder={pwPlaceholder(!!saved.sslPassphrase)} disabled={c.driver === 'oracle' ? !sslFiles.wallet : !sslFiles.key} onChange={(e) => setSecrets({ ...secrets, sslPassphrase: e.target.value })} autoComplete="new-password" />
+                </Field>
+              </fieldset>
+            </>
+          )}
+
+          <div className="section-title">{t('연결')}</div>
+          <Field label={t('연결 후 실행할 SQL')} hint={t('연결을 열 때마다 먼저 실행해요 (SET 문 등, 여러 문장 가능). 실패하면 연결하지 않아요.')}>
+            <textarea className="mono init-sql" rows={3} value={c.initSql ?? ''} onChange={(e) => set({ initSql: e.target.value })} spellCheck={false} placeholder={INIT_EXAMPLE[c.driver]} />
+          </Field>
+          {!isFile && (
+            <Field label={t('연결 유지')} hint={t('쉬는 연결에 이 간격마다 가벼운 쿼리를 보내 방화벽·서버가 끊지 않게 해요. 끊긴 연결은 다음에 쓸 때 저절로 다시 연결해요.')}>
+              <select value={c.keepAlive ?? 0} onChange={(e) => set({ keepAlive: Number(e.target.value) })}>
+                {KEEP_ALIVE.map((sec) => <option key={sec} value={sec}>{sec === 0 ? t('안 함') : sec < 60 ? t('{n}초마다', { n: sec }) : t('{n}분마다', { n: sec / 60 })}</option>)}
+              </select>
+            </Field>
+          )}
         </div>
       )}
     </Dialog>

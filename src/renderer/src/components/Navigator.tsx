@@ -1,7 +1,7 @@
 // 왼쪽 탐색기: 접속 → DB → (스키마) → 표·뷰 묶음 → 표 → 열·인덱스. 펼칠 때 읽고, 새로고침 전까지 기억
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import {
-  ChevronRight, ChevronsDownUp, Columns3, Copy, Database, DatabaseBackup, Eraser, Eye, FilePlay, ScrollText, FileCode2, FilePlus2, Folder, FolderTree, KeyRound, ListTree, LoaderCircle, Pencil, PencilRuler, PenLine, Plug, Plus, RefreshCw, Search, SquareTerminal, Table2, Trash2, Unplug, Upload, X, Download, Workflow, SquareFunction, Zap, ListOrdered, CalendarClock, Activity, FolderInput, FolderMinus, Network, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users, Package } from 'lucide-react'
+  ChevronRight, ChevronsDownUp, Columns3, Copy, Database, DatabaseBackup, Eraser, Eye, FilePlay, ScrollText, FileCode2, FilePlus2, Folder, FolderTree, KeyRound, ListTree, LoaderCircle, Pencil, PencilRuler, PenLine, Plug, Plus, RefreshCw, Search, SquareTerminal, Table2, Trash2, Unplug, Upload, X, Download, Workflow, SquareFunction, Zap, ListOrdered, CalendarClock, Activity, FolderInput, FolderMinus, Network, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users, Package, Lock, Wrench } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { dropExtraSql, objectSql, type ObjectAction } from '../../../shared/alter'
 import { quoteIdent, selectTop } from '../../../shared/dialect'
@@ -19,6 +19,8 @@ import { RunFileDialog } from '../dialogs/RunFileDialog'
 import { DdlDialog } from '../dialogs/DdlDialog'
 import { RenameDialog } from '../dialogs/RenameDialog'
 import { SessionsDialog } from '../dialogs/SessionsDialog'
+import { MaintenanceDialog } from '../dialogs/MaintenanceDialog'
+import { DataCompareDialog } from '../dialogs/DataCompareDialog'
 import { CompareDialog } from '../dialogs/CompareDialog'
 import { TransferDialog } from '../dialogs/TransferDialog'
 import { SearchDialog } from '../dialogs/SearchDialog'
@@ -55,6 +57,10 @@ function useCompareTransfer() {
     )),
     transfer: (c: ConnectionInfo, db: string, schema: string, only?: string) => ui.open((close) => (
       <TransferDialog conn={c} db={db} schema={schema} only={only} connections={ws.connections} ensureConnected={ws.ensureConnected} onClose={close} />
+    )),
+    dataCompare: (c: ConnectionInfo, ref: TableRef) => ui.open((close) => (
+      <DataCompareDialog conn={c} source={ref} connections={ws.connections} ensureConnected={ws.ensureConnected} onClose={close}
+        openEditor={(connId, d, s, text) => { close(); ws.openEditor(connId, { db: d, schema: s, text }) }} />
     )),
   }
 }
@@ -416,6 +422,7 @@ function ConnNode({ c, folders, ctx }: { c: ConnectionInfo; folders: string[]; c
     server && { label: t('서버 상태…'), icon: Gauge, onClick: () => void tools.stats(c) },
     server && { label: t('사용자·권한…'), icon: Users, onClick: () => { const def = defaultContext(c); void tools.users(c, def.db, def.schema) } },
     server && { label: t('세션 관리자…'), icon: Activity, onClick: async () => { if (await ws.ensureConnected(c.id)) ui.open((close) => <SessionsDialog conn={c} onClose={close} />) } },
+    features(dialectOf(c.driver)).locks && { label: t('잠금 대기…'), icon: Lock, onClick: async () => { if (await ws.ensureConnected(c.id)) ui.open((close) => <SessionsDialog conn={c} start="locks" onClose={close} />) } },
     'sep',
     { label: t('고치기'), icon: Pencil, onClick: () => ws.editConnection(c) },
     { label: t('복제'), icon: Copy, onClick: async () => { await api.duplicateConnection(c.id); void qc.invalidateQueries({ queryKey: ['connections'] }) } },
@@ -654,6 +661,8 @@ function ObjectNode({ c, ref2, obj, depth, ctx }: { c: ConnectionInfo; ref2: Tab
       !isView && { label: t('표 설계'), icon: PencilRuler, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'design') },
       !isView && { label: t('ER 다이어그램 (관련 표)'), icon: Network, onClick: () => ws.openEr(c.id, ref2.db, ref2.schema, obj.name) },
       !isView && { label: t('데이터 옮기기…'), icon: ArrowRightLeft, onClick: () => ct.transfer(c, ref2.db, ref2.schema, obj.name) },
+      !isView && { label: t('데이터 비교…'), icon: GitCompareArrows, onClick: async () => { if (await ws.ensureConnected(c.id)) ct.dataCompare(c, ref2) } },
+      !isView && { label: t('유지 보수…'), icon: Wrench, onClick: async () => { if (await ws.ensureConnected(c.id)) ui.open((close) => <MaintenanceDialog conn={c} target={{ ...ref2, table: obj.name }} onClose={close} />) } },
       'sep',
       { label: t('SELECT 문으로 새 편집기'), icon: SquareTerminal, onClick: () => ws.openEditor(c.id, { db: ref2.db, schema: ref2.schema, text: selectSql() }) },
       !isView && { label: t('가져오기 (CSV·엑셀·JSON)…'), icon: Upload, onClick: () => ui.open((close) => <ImportDialog connId={c.id} target={ref2} onClose={close} onDone={() => void qc.invalidateQueries({ queryKey: ['table-data', c.id] })} />) },

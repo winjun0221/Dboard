@@ -23,6 +23,7 @@ import { ImportDialog } from '../dialogs/ImportDialog'
 import { PreviewDialog } from '../dialogs/PreviewDialog'
 import { ValueDialog } from '../dialogs/ValueDialog'
 import { DumpDialog } from '../dialogs/DumpDialog'
+import { FkPickerDialog } from '../dialogs/FkPickerDialog'
 
 interface Pending {
   /** 원래 행 → 열 → 새 값 */
@@ -243,6 +244,25 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
     }
   }
 
+  /** 이 열을 쓰는 외래 키 (값 고르기) */
+  const fkFor = (c: number) => {
+    const name = columns[c]?.name
+    return name ? fks.data?.find((f) => f.columns.includes(name)) : undefined
+  }
+  const openFkPicker = (r: number, c: number) => {
+    const fk = fkFor(c)
+    if (!fk || readOnly) return
+    const at = (name: string) => columns.findIndex((x) => x.name === name)
+    const current = fk.columns.map((fc) => (at(fc) >= 0 ? cellAt(r, at(fc)) : null))
+    ui.open((close) => (
+      <FkPickerDialog connId={connId} d={d} fk={fk} current={current} onClose={() => { close(); grid.current?.focus() }} onPick={(vals) => {
+        close()
+        fk.columns.forEach((fc, i) => { if (at(fc) >= 0) setValue(r, at(fc), vals[i]) })
+        grid.current?.focus()
+      }} />
+    ))
+  }
+
   /** 외래 키 칸 → 참조하는 표를 그 값으로 걸러서 열기 */
   const followFk = (r: number, c: number) => {
     const name = columns[c]?.name
@@ -447,6 +467,8 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
           widthKey={`${connId}:${target.db}:${target.schema}:${target.table}`}
           canEdit={(r) => !readOnly && !deleted.has(r)}
           onEdit={setValue}
+          lookup={(c) => !!fkFor(c)}
+          onLookup={openFkPicker}
           onKey={(e, sel) => {
             const mod = e.ctrlKey || e.metaKey
             if (mod && (e.key === 'z' || e.key === 'Z')) { doUndo(); return true }
@@ -464,6 +486,7 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
               { label: t('열 이름과 함께 복사'), hint: 'Ctrl+Shift+C', onClick: () => grid.current?.copy(true) },
               one && col && sel.r0 < base.length && { label: t('이 값으로 거르기'), icon: Filter, onClick: () => applyFilter(v === null ? `${quoteIdent(d, col.name)} IS NULL` : `${quoteIdent(d, col.name)} = ${literal(d, v)}`) },
               ...(one && sel.r0 < base.length ? followFk(sel.r0, sel.c0).map((f) => ({ label: f.label, icon: Link2, onClick: f.run })) : []),
+              one && !readOnly && !deleted.has(sel.r0) && !!fkFor(sel.c0) && { label: t('참조 표에서 값 고르기…'), icon: Link2, hint: 'Alt+↓', onClick: () => openFkPicker(sel.r0, sel.c0) },
               one && { label: readOnly ? t('값 보기…') : t('값 보기·고치기…'), icon: Pencil, onClick: () => editValue(sel.r0, sel.c0) },
               sel.r0 < base.length && 'sep',
               sel.r0 < base.length && { label: t('INSERT 문으로 복사'), icon: FileCode2, onClick: () => copyAsSql(rows, 'insert') },

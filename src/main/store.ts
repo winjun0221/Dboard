@@ -4,7 +4,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { t } from '../shared/i18n'
-import { isFileDriver, type ConnectionConfig, type ConnectionInfo, type HistoryEntry, type SecretName, type SecretsInput } from '../shared/types'
+import { isFileDriver, isSecretName, type ConnectionConfig, type ConnectionInfo, type HistoryEntry, type SecretName, type SecretsInput } from '../shared/types'
 import type { HostKeys } from './tunnel'
 
 export interface Crypto {
@@ -17,7 +17,6 @@ interface Stored extends ConnectionConfig {
   secrets: Partial<Record<SecretName, string>>
 }
 
-const SECRET_NAMES: SecretName[] = ['password', 'sshPassword', 'sshPassphrase']
 const MAX_HISTORY = 1000
 
 export class Store {
@@ -56,7 +55,9 @@ export class Store {
 
   private info(s: Stored): ConnectionInfo {
     const { secrets, ...config } = s
-    return { ...config, saved: { password: !!secrets?.password, sshPassword: !!secrets?.sshPassword, sshPassphrase: !!secrets?.sshPassphrase } }
+    const saved: Partial<Record<SecretName, boolean>> = { password: false, sshPassword: false, sshPassphrase: false }
+    for (const [k, v] of Object.entries(secrets ?? {})) if (isSecretName(k) && v) saved[k] = true
+    return { ...config, saved }
   }
 
   list(): ConnectionInfo[] {
@@ -80,9 +81,8 @@ export class Store {
     const s = this.readAll().find((c) => c.id === id)
     const out: Partial<Record<SecretName, string>> = {}
     if (!s?.secrets) return out
-    for (const k of SECRET_NAMES) {
-      const enc = s.secrets[k]
-      if (!enc) continue
+    for (const [k, enc] of Object.entries(s.secrets)) {
+      if (!isSecretName(k) || !enc) continue
       try {
         out[k] = this.crypto.decrypt(enc)
       } catch {
@@ -98,9 +98,8 @@ export class Store {
     const old = list.find((c) => c.id === id)
     const secrets: Partial<Record<SecretName, string>> = config.savePassword ? { ...(old?.secrets ?? {}) } : {}
     if (config.savePassword) {
-      for (const k of SECRET_NAMES) {
-        const v = input[k]
-        if (v === undefined) continue
+      for (const [k, v] of Object.entries(input)) {
+        if (!isSecretName(k) || v === undefined) continue
         if (v === '') delete secrets[k]
         else {
           if (!this.crypto.available()) throw new Error(t('이 PC에서는 비밀번호를 안전하게 저장할 수 없어요. "비밀번호 저장"을 끄고 연결할 때마다 입력해 주세요.'))
@@ -112,6 +111,14 @@ export class Store {
     if (!config.ssh.enabled || config.ssh.auth !== 'password') delete secrets.sshPassword
     if (!config.ssh.enabled || config.ssh.auth !== 'key') delete secrets.sshPassphrase
     if (isFileDriver(config.driver)) delete secrets.password
+    // 없어진 경유 서버·바뀐 인증 방식의 비밀 값, 안 쓰는 프록시·SSL 비밀 값
+    const jumps = new Map((config.ssh.enabled ? (config.ssh.jumps ?? []) : []).map((j) => [j.id, j.auth]))
+    for (const k of Object.keys(secrets) as SecretName[]) {
+      const m = /^jump(Password|Passphrase):(.+)$/.exec(k)
+      if (m && jumps.get(m[2]) !== (m[1] === 'Password' ? 'password' : 'key')) delete secrets[k]
+    }
+    if (!config.proxy || config.proxy.type === 'none' || !config.proxy.user) delete secrets.proxyPassword
+    if (config.ssl === 'off' || (!config.sslFiles?.key && !config.sslFiles?.wallet)) delete secrets.sslPassphrase
     const stored: Stored = { ...config, id, secrets }
     const next = old ? list.map((c) => (c.id === id ? stored : c)) : [...list, stored]
     this.writeAll(next)

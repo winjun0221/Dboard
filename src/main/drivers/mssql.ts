@@ -5,7 +5,7 @@ import { t } from '../../shared/i18n'
 import { firstKeyword, splitSql } from '../../shared/sql'
 import type { Cell, ColumnInfo, DbObject, ResultColumn, SearchHit, StatementResult, TableRef } from '../../shared/types'
 import { formatUtc, toCell, toParam } from '../values'
-import { bool, elapsed, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 
 type Meta = { colName: string; type: { name: string }; dataLength?: number; precision?: number; scale?: number }
 type ColValue = { value: unknown; metadata: Meta }
@@ -65,6 +65,16 @@ function mssqlError(e: unknown): Error {
   return out
 }
 
+/** CA·클라이언트 인증서 파일, 터널이면 인증서 이름은 원래 호스트로 */
+function sslOptions(o: OpenOptions) {
+  const files = readSslFiles(o)
+  const name = tlsServerName(o)
+  return {
+    ...(files.ca || files.cert ? { cryptoCredentialsDetails: files } : {}),
+    ...(name ? { serverName: name } : {}),
+  }
+}
+
 function connect(o: OpenOptions): Promise<Connection> {
   const c = o.config
   return new Promise((resolve, reject) => {
@@ -76,6 +86,7 @@ function connect(o: OpenOptions): Promise<Connection> {
         database: o.database || undefined,
         encrypt: c.ssl !== 'off',
         trustServerCertificate: c.ssl !== 'verify',
+        ...sslOptions(o),
         rowCollectionOnRequestCompletion: false,
         useColumnNames: false,
         useUTC: true,
@@ -481,6 +492,22 @@ export const mssqlDriver: DriverModule = {
       counters: { queries: pick('Batch Requests/sec'), transactions: pick('Transactions/sec', '_Total'), lockWaitEvents: pick('Lock Waits/sec', '_Total') },
       info: { uptime: str(up.rows[0]?.[0]) },
     }
+  },
+
+  locks: async (s) => {
+    const r = await s.query(
+      `SELECT CAST(r.session_id AS varchar(10)), ws.login_name, COALESCE(wt.text, N''), CAST(r.blocking_session_id AS varchar(10)), COALESCE(bs.login_name, N''), COALESCE(bt.text, N''),
+         r.wait_time / 1000, r.wait_type, COALESCE(r.wait_resource, N'')
+       FROM sys.dm_exec_requests r
+       JOIN sys.dm_exec_sessions ws ON ws.session_id = r.session_id
+       LEFT JOIN sys.dm_exec_sessions bs ON bs.session_id = r.blocking_session_id
+       LEFT JOIN sys.dm_exec_connections bc ON bc.session_id = r.blocking_session_id
+       OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) wt
+       OUTER APPLY sys.dm_exec_sql_text(bc.most_recent_sql_handle) bt
+       WHERE r.blocking_session_id > 0
+       ORDER BY r.wait_time DESC`,
+    )
+    return r.rows.map((x) => ({ waiting: str(x[0]), waitingUser: str(x[1]), waitingQuery: str(x[2]), blocking: str(x[3]), blockingUser: str(x[4]), blockingQuery: str(x[5]), seconds: x[6] === null || x[6] === undefined ? null : Number(x[6]), lock: str(x[7]).trim(), object: str(x[8]) }))
   },
 
   sessions: {

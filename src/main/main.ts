@@ -4,12 +4,15 @@ import { configureEngines, engineStatus, installDuckdb } from './engines'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { resolveLang, setLang, t } from '../shared/i18n'
 import { features } from '../shared/features'
 import { isReadOnlyQuery } from '../shared/sql'
 import { decodeText, detectEncoding } from '../shared/csv'
-import { API_METHODS, dialectOf, EXTRA_KINDS, isFileDriver, type Api, type AppSettings, type ScriptEntry, type SqlFile, type ConnectionConfig, type SecretName, type SecretsInput } from '../shared/types'
+import { API_METHODS, dialectOf, EXTRA_KINDS, isFileDriver, type Api, type AppSettings, type ScriptEntry, type SqlFile, type ConnectionConfig, type SecretName, type SecretsInput, type MaintResult, type StatementResult } from '../shared/types'
+import { maintenanceOps, maintenanceSql } from '../shared/maintenance'
+import { applyDiff, compareData, diffSql, type DataDiff } from './datacompare'
 import { Manager, type Resolved } from './conn'
 import { setSqliteWorkerCode } from './drivers/sqlite'
 import {
@@ -137,6 +140,16 @@ function zoomStep(dir: 1 | -1) {
 
 // ───────── 접속 ─────────
 
+/** PEM 개인 키가 암호로 잠겨 있는지 */
+function pemEncrypted(file: string): boolean {
+  if (!file) return false
+  try {
+    return /ENCRYPTED/.test(fs.readFileSync(file, 'latin1').slice(0, 4096))
+  } catch {
+    return false
+  }
+}
+
 /** 저장된 비밀 값 + 이번에 물어본 값. 모자라면 need에 이름 */
 function resolve(config: ConnectionConfig, saved: Partial<Record<SecretName, string>>, prompt: SecretsInput, strict: boolean): Resolved | { need: SecretName[] } {
   const need: SecretName[] = []
@@ -147,13 +160,26 @@ function resolve(config: ConnectionConfig, saved: Partial<Record<SecretName, str
     if (strict) need.push(k)
     return ''
   }
-  const ssh = config.ssh.enabled && !isFileDriver(config.driver)
+  const file = isFileDriver(config.driver)
+  const ssh = config.ssh.enabled && !file
+  // 키 파일에 암호가 걸려 있을 때만 묻는다
+  const phrase = (k: SecretName, keyFile: string) => (prompt[k] !== undefined || saved[k] !== undefined || keyNeedsPassphrase(keyFile) ? pick(k, true) : '')
+  const proxy = !file && config.proxy && config.proxy.type !== 'none' && config.proxy.host ? config.proxy : null
+  const ssl = !file && config.ssl !== 'off' ? config.sslFiles : undefined
+  const sslKey = ssl?.wallet || ssl?.key || ''
   const r: Resolved = {
     config,
-    password: pick('password', !isFileDriver(config.driver)),
+    password: pick('password', !file),
+    // 경유 서버는 이 PC에서 가까운 것부터 묻는다
+    jumpSecrets: (ssh ? (config.ssh.jumps ?? []) : []).map((j) => ({
+      password: pick(`jumpPassword:${j.id}`, j.auth === 'password'),
+      passphrase: j.auth === 'key' ? phrase(`jumpPassphrase:${j.id}`, j.keyFile) : '',
+    })),
     sshPassword: pick('sshPassword', ssh && config.ssh.auth === 'password'),
-    // 키 파일에 암호가 걸려 있을 때만 묻는다
-    sshPassphrase: ssh && config.ssh.auth === 'key' && (prompt.sshPassphrase !== undefined || saved.sshPassphrase !== undefined || keyNeedsPassphrase(config.ssh.keyFile)) ? pick('sshPassphrase', true) : '',
+    sshPassphrase: ssh && config.ssh.auth === 'key' ? phrase('sshPassphrase', config.ssh.keyFile) : '',
+    proxyPassword: pick('proxyPassword', !!proxy?.user),
+    // 지갑 암호·키 암호: 저장했거나 이번에 넣었을 때, 또는 키 파일이 암호로 잠겨 있을 때
+    sslPassphrase: sslKey && (prompt.sslPassphrase !== undefined || saved.sslPassphrase !== undefined || pemEncrypted(ssl?.wallet ? path.join(ssl.wallet, 'ewallet.pem') : (ssl?.key ?? ''))) ? pick('sslPassphrase', true) : '',
   }
   return need.length ? { need } : r
 }
@@ -179,6 +205,9 @@ const EXPORT_FILTERS: Record<string, Electron.FileFilter[]> = {
   json: [{ name: 'JSON', extensions: ['json'] }],
   md: [{ name: 'Markdown', extensions: ['md'] }],
   sql: [{ name: 'SQL', extensions: ['sql'] }],
+  html: [{ name: 'HTML', extensions: ['html', 'htm'] }],
+  xml: [{ name: 'XML', extensions: ['xml'] }],
+  txt: [{ name: t('글 (TXT)'), extensions: ['txt'] }],
 }
 /** 내보내기 파일 고르기 (형식에 맞는 확장자) */
 const saveExport = (title: string, name: string, o: { format: keyof typeof EXTENSIONS }) => saveAs(title, `${name}.${EXTENSIONS[o.format]}`, EXPORT_FILTERS[o.format])
@@ -261,6 +290,8 @@ function listScriptFiles(): ScriptEntry[] {
 /** 진행 중인 데이터 옮기기와 취소 요청 (tabKey) */
 const transfers = new Set<string>()
 const transferCancels = new Set<string>()
+/** 데이터 비교 결과 (적용·SQL 만들기에 쓴다, token별) */
+const dataDiffs = new Map<string, { diff: DataDiff; connId: string }>()
 
 // ───────── IPC ─────────
 
@@ -369,6 +400,15 @@ const handlers: Handlers = {
     const r = await dialog.showOpenDialog(win!, { title: t('SSH 개인 키 고르기'), defaultPath: fs.existsSync(dir) ? dir : os.homedir(), properties: ['openFile', 'showHiddenFiles'] })
     return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
   },
+  pickCertFile: async (kind) => {
+    const folder = checkOneOf(kind, ['file', 'folder'] as const) === 'folder'
+    const r = await dialog.showOpenDialog(win!, {
+      title: folder ? t('지갑 폴더 고르기 (ewallet.pem)') : t('인증서·키 파일 고르기'),
+      properties: folder ? ['openDirectory'] : ['openFile', 'showHiddenFiles'],
+      ...(folder ? {} : { filters: [{ name: t('인증서·키 (PEM)'), extensions: ['pem', 'crt', 'cer', 'key'] }, { name: t('모든 파일'), extensions: ['*'] }] }),
+    })
+    return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
+  },
   forgetHostKey: async (host, port) => hostKeys.forget(`${checkText(host, 255)}:${checkInt(port, 1, 65535)}`),
 
   // 탐색기
@@ -455,6 +495,87 @@ const handlers: Handlers = {
       await manager.closeEditor(key)
       await manager.closeEditor(key + '-src')
     }
+  },
+  compareData: async (a, aref, b, bref, o, tabKey) => {
+    const ca = checkConnId(a)
+    const cb = checkConnId(b)
+    const ra = checkRef(aref)
+    const rb = checkRef(bref)
+    if (ca === cb && ra.db === rb.db && ra.schema === rb.schema && ra.table === rb.table) throw new Error(t('원본과 대상이 같아요'))
+    const ob = checkObject(o)
+    const names = (v: unknown) => {
+      if (v === undefined) return []
+      if (!Array.isArray(v) || v.length > 5000) throw new Error(t('잘못된 요청'))
+      return v.map(checkName).filter(Boolean)
+    }
+    const la = manager.get(ca)
+    const lb = manager.get(cb)
+    const key = checkTabKey(tabKey)
+    transfers.add(key)
+    transferCancels.delete(key)
+    try {
+      const ss = await manager.editorSession(ca, key + '-src', ra.db || la.defaultDb, ra.schema)
+      const ds = await manager.editorSession(cb, key, rb.db || lb.defaultDb, rb.schema)
+      const { result, diff } = await compareData({ mod: la.mod, s: ss, ref: ra }, { mod: lb.mod, s: ds, ref: rb }, { key: names(ob.key), columns: names(ob.columns), sample: 100 }, () => transferCancels.has(key))
+      const token = crypto.randomUUID()
+      dataDiffs.set(token, { diff, connId: cb })
+      // 오래된 비교 결과는 버린다 (메모리)
+      while (dataDiffs.size > 4) dataDiffs.delete(dataDiffs.keys().next().value!)
+      return { ...result, token }
+    } finally {
+      transfers.delete(key)
+      transferCancels.delete(key)
+      await manager.closeEditor(key)
+      await manager.closeEditor(key + '-src')
+    }
+  },
+  applyDataCompare: async (token, o, tabKey) => {
+    const x = dataDiffs.get(checkText(token, 64))
+    if (!x) throw new Error(t('비교 결과가 없어요. 다시 비교해 주세요.'))
+    checkWritable(x.connId, t('데이터를 바꿀'))
+    const key = checkTabKey(tabKey)
+    const ob = checkObject(o)
+    const opts = { insert: ob.insert === true, update: ob.update === true, delete: ob.delete === true }
+    const live = manager.get(x.connId)
+    transfers.add(key)
+    transferCancels.delete(key)
+    const t0 = performance.now()
+    const base = { at: Date.now(), connId: x.connId, connName: live.config.name, db: x.diff.dst.ref.db || live.defaultDb, sql: t('-- 데이터 비교 적용: {table}', { table: x.diff.dst.ref.table }) }
+    try {
+      const s = await manager.editorSession(x.connId, key, x.diff.dst.ref.db || live.defaultDb, x.diff.dst.ref.schema)
+      const r = await applyDiff(x.diff, s, opts, () => transferCancels.has(key))
+      store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: r.inserted + r.updated + r.deleted, error: null })
+      dataDiffs.delete(checkText(token, 64))
+      return r
+    } catch (e) {
+      store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: e instanceof Error ? e.message : String(e) })
+      throw e
+    } finally {
+      transfers.delete(key)
+      transferCancels.delete(key)
+      await manager.closeEditor(key)
+    }
+  },
+  dataCompareSql: async (token, o) => {
+    const x = dataDiffs.get(checkText(token, 64))
+    if (!x) throw new Error(t('비교 결과가 없어요. 다시 비교해 주세요.'))
+    const ob = checkObject(o)
+    const sql = diffSql(x.diff, { insert: ob.insert === true, update: ob.update === true, delete: ob.delete === true })
+    if (sql.length > 4_000_000) throw new Error(t('SQL이 너무 커서 편집기로 열 수 없어요. 파일로 저장해 주세요.'))
+    return sql
+  },
+  saveDataCompareSql: async (token, o) => {
+    const x = dataDiffs.get(checkText(token, 64))
+    if (!x) throw new Error(t('비교 결과가 없어요. 다시 비교해 주세요.'))
+    const ob = checkObject(o)
+    const sql = diffSql(x.diff, { insert: ob.insert === true, update: ob.update === true, delete: ob.delete === true })
+    const file = await saveAs(t('SQL로 저장'), `${x.diff.dst.ref.table}_sync.sql`, [{ name: 'SQL', extensions: ['sql'] }])
+    if (!file) return null
+    fs.writeFileSync(file, sql)
+    return file
+  },
+  dropDataCompare: async (token) => {
+    dataDiffs.delete(checkText(token, 64))
   },
   searchNames: async (id, text, allDbs, db) => {
     const cid = checkConnId(id)
@@ -543,6 +664,11 @@ const handlers: Handlers = {
     if (!live.mod.sessions) throw new Error(t('SQLite에는 서버 세션이 없어요'))
     return live.mod.sessions.list(await live.metaSession())
   },
+  lockWaits: async (id) => {
+    const live = manager.get(checkConnId(id))
+    if (!live.mod.locks) throw new Error(t('이 DB는 잠금 대기를 볼 수 없어요'))
+    return live.mod.locks(await live.metaSession())
+  },
   killSession: async (id, sid, queryOnly) => {
     const live = manager.get(checkConnId(id))
     if (!live.mod.sessions) throw new Error(t('SQLite에는 서버 세션이 없어요'))
@@ -584,6 +710,45 @@ const handlers: Handlers = {
     } finally {
       await manager.closeEditor(key)
     }
+  },
+
+  runMaintenance: async (id, tabKey, ref, ops) => {
+    const cid = checkConnId(id)
+    const key = checkTabKey(tabKey)
+    const r = checkRef(ref)
+    const live = manager.get(cid)
+    const d = live.mod.dialect
+    const all = maintenanceOps(d)
+    if (!Array.isArray(ops) || ops.length === 0 || ops.length > all.length) throw new Error(t('잘못된 요청'))
+    const picked = ops.map((x) => {
+      const op = all.find((o) => o.id === x)
+      if (!op) throw new Error(t('잘못된 요청'))
+      return op
+    })
+    if (picked.some((o) => o.changes)) checkWritable(cid, t('유지 보수를 실행할'))
+    // 따로 연결 (편집기 탭의 트랜잭션과 섞이지 않게 · PostgreSQL VACUUM은 트랜잭션 밖에서만 된다)
+    const s = await manager.editorSession(cid, key, r.db, r.schema)
+    const out: MaintResult[] = []
+    try {
+      for (const op of picked) {
+        const sql = maintenanceSql(d, r, op.id)
+        const t0 = performance.now()
+        const results: StatementResult[] = []
+        let error: string | null = null
+        try {
+          for (const x of sql) results.push(...(await s.run(x, 1000)))
+        } catch (e) {
+          error = e instanceof Error ? e.message : String(e)
+        }
+        const ms = Math.round(performance.now() - t0)
+        out.push({ op: op.id, sql, ms, results, error })
+        store.addHistory({ at: Date.now(), connId: cid, connName: live.config.name, db: r.db || live.defaultDb, sql: sql.join(';\n') + ';', ms, rows: null, error })
+        if (error) break
+      }
+    } finally {
+      await manager.closeEditor(key)
+    }
+    return out
   },
 
   // SQL 편집기

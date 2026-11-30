@@ -35,7 +35,6 @@
   "개인 키 파일": "Private key file",
   "SSH 비밀번호": "SSH password",
   "키 암호 (걸려 있으면)": "Key passphrase (if any)",
-  "DB 호스트·포트는 SSH 서버에서 본 주소로 적으세요 (보통 localhost). 처음 연결할 때 서버의 호스트 키를 기억하고, 바뀌면 연결하지 않아요.": "Enter the database host and port as seen from the SSH server (usually localhost). The server's host key is remembered on first connect, and the connection is refused if it changes.",
   "기억한 호스트 키 지우기": "Forget remembered host key",
   "저장할 곳 고르기…": "Choose where to save…",
   "쿼리를 다시 실행해서 전부": "Re-run the query and export everything",
