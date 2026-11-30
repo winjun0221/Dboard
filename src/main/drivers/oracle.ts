@@ -2,7 +2,7 @@
 // 문장 끝의 ;는 빼고 보낸다(PL/SQL 블록만 END;까지). 트랜잭션은 저절로 열리고, 자동 커밋은 우리가 문장마다 정한다.
 import oracledb from 'oracledb'
 import { designSql } from '../../shared/alter'
-import { quoteIdent } from '../../shared/dialect'
+import { literal, quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
 import { isPlsql } from '../../shared/sql'
 import type { Cell, ColumnInfo, DbObject, DesignIndex, IndexInfo, ResultColumn, SearchKind, StatementResult, TableDesign, TableRef } from '../../shared/types'
@@ -345,11 +345,11 @@ export const oracleDriver: DriverModule = {
        UNION ALL
        SELECT v.view_name, 'view', c.comments FROM all_views v LEFT JOIN all_tab_comments c ON c.owner = v.owner AND c.table_name = v.view_name WHERE v.owner = :2
        UNION ALL
-       SELECT m.mview_name, 'view', NULL FROM all_mviews m WHERE m.owner = :3
+       SELECT m.mview_name, 'mview', NULL FROM all_mviews m WHERE m.owner = :3
        ORDER BY 1`,
       [schema, schema, schema],
     )
-    return r.rows.map((x): DbObject => ({ name: str(x[0]), kind: str(x[1]) === 'view' ? 'view' : 'table', comment: str(x[2]) }))
+    return r.rows.map((x): DbObject => ({ name: str(x[0]), kind: str(x[1]) === 'table' ? 'table' : 'view', comment: str(x[2]), ...(str(x[1]) === 'mview' ? { materialized: true } : {}) }))
   },
 
   columns: oraColumns,
@@ -517,6 +517,33 @@ END;`)
     }
   },
 
+  partitions: async (s, ref) => {
+    const head = await s.query(
+      `SELECT p.partitioning_type, (SELECT LISTAGG(k.column_name, ', ') WITHIN GROUP (ORDER BY k.column_position) FROM all_part_key_columns k WHERE k.owner = p.owner AND k.name = p.table_name AND k.object_type = 'TABLE')
+       FROM all_part_tables p WHERE p.owner = :1 AND p.table_name = :2`,
+      [ref.schema, ref.table],
+    )
+    if (!head.rows.length) return { method: '', parts: [] }
+    const r = await s.query('SELECT partition_name, high_value, num_rows FROM all_tab_partitions WHERE table_owner = :1 AND table_name = :2 ORDER BY partition_position', [ref.schema, ref.table])
+    return {
+      method: `${str(head.rows[0][0])} (${str(head.rows[0][1])})`,
+      parts: r.rows.map((x) => ({ name: str(x[0]), bound: x[1] === null ? '' : str(x[1]), rows: x[2] === null ? null : Number(x[2]) })),
+    }
+  },
+
+  tablespaces: async (s) => {
+    // 크기는 dba_data_files를 볼 수 있을 때만
+    const r = await s.query(`SELECT tablespace_name, contents, status FROM user_tablespaces ORDER BY tablespace_name`)
+    const size = new Map<string, number>()
+    try {
+      const f = await s.query('SELECT tablespace_name, SUM(bytes) FROM dba_data_files GROUP BY tablespace_name')
+      for (const x of f.rows) size.set(str(x[0]), Number(x[1]))
+    } catch {
+      // 권한 없음
+    }
+    return r.rows.map((x) => ({ name: str(x[0]), size: size.get(str(x[0])) ?? null, detail: [str(x[1]), str(x[2])].filter(Boolean).join(' · ') }))
+  },
+
   locks: async (s) => {
     const r = await s.query(
       `SELECT w.sid || ',' || w.serial#, w.username, (SELECT q.sql_text FROM v$sql q WHERE q.sql_id = w.sql_id AND ROWNUM = 1),
@@ -547,32 +574,45 @@ END;`)
 
   async extras(s, _db, schema) {
     const r = await s.query(
-      `SELECT object_type, object_name FROM all_objects WHERE owner = :1 AND object_type IN ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'TRIGGER', 'SEQUENCE') ORDER BY object_name`,
+      `SELECT object_type, object_name FROM all_objects WHERE owner = :1 AND object_type IN ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'TRIGGER', 'SEQUENCE', 'TYPE', 'SYNONYM', 'DATABASE LINK') ORDER BY object_name`,
       [schema],
     )
     const tr = await s.query('SELECT trigger_name, table_name FROM all_triggers WHERE owner = :1', [schema])
     const tables = new Map(tr.rows.map((x) => [str(x[0]), str(x[1])]))
-    const kinds = { PROCEDURE: 'procedure', FUNCTION: 'function', PACKAGE: 'package', TRIGGER: 'trigger', SEQUENCE: 'sequence' } as const
+    const kinds = { PROCEDURE: 'procedure', FUNCTION: 'function', PACKAGE: 'package', TRIGGER: 'trigger', SEQUENCE: 'sequence', TYPE: 'type', SYNONYM: 'synonym', 'DATABASE LINK': 'dblink' } as const
     return r.rows
       .filter((x) => !(str(x[0]) === 'SEQUENCE' && /^ISEQ\$\$_/.test(str(x[1])))) // IDENTITY 열이 만든 시퀀스
       .map((x) => ({ kind: kinds[str(x[0]) as keyof typeof kinds], name: str(x[1]), id: str(x[1]), table: tables.get(str(x[1])) ?? '', args: '' }))
   },
 
   async source(s, _db, schema, kind, id) {
+    if (kind === 'synonym') {
+      const r = await s.query('SELECT table_owner, table_name, db_link FROM all_synonyms WHERE owner = :1 AND synonym_name = :2', [schema, id])
+      const x = r.rows[0]
+      if (!x) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
+      return `CREATE OR REPLACE SYNONYM ${q(schema)}.${q(id)} FOR ${x[0] !== null ? q(str(x[0])) + '.' : ''}${q(str(x[1]))}${x[2] !== null ? '@' + str(x[2]) : ''};`
+    }
+    if (kind === 'dblink') {
+      const r = await s.query('SELECT username, host FROM all_db_links WHERE owner = :1 AND db_link = :2', [schema, id])
+      const x = r.rows[0]
+      if (!x) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
+      const user = x[0] !== null ? ` CONNECT TO ${q(str(x[0]))} IDENTIFIED BY "********"` : ''
+      return `-- ${t('비밀번호는 읽을 수 없어서 ********로 적었어요')}\nCREATE DATABASE LINK ${q(id)}${user} USING ${literal('oracle', str(x[1]))};`
+    }
     if (kind === 'sequence') {
       const r = await s.query('SELECT min_value, max_value, increment_by, cycle_flag, cache_size, last_number FROM all_sequences WHERE sequence_owner = :1 AND sequence_name = :2', [schema, id])
       const x = r.rows[0]
       if (!x) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
       return `CREATE SEQUENCE ${q(schema)}.${q(id)} START WITH ${str(x[5])} INCREMENT BY ${str(x[2])} MINVALUE ${str(x[0])} MAXVALUE ${str(x[1])} ${Number(x[4]) > 0 ? 'CACHE ' + str(x[4]) : 'NOCACHE'} ${str(x[3]) === 'Y' ? 'CYCLE' : 'NOCYCLE'};`
     }
-    const types = kind === 'package' ? ['PACKAGE', 'PACKAGE BODY'] : [kind.toUpperCase()]
+    const types = kind === 'package' ? ['PACKAGE', 'PACKAGE BODY'] : kind === 'type' ? ['TYPE', 'TYPE BODY'] : [kind.toUpperCase()]
     const parts: string[] = []
     for (const type of types) {
       const r = await s.query('SELECT text FROM all_source WHERE owner = :1 AND name = :2 AND type = :3 ORDER BY line', [schema, id, type])
       if (!r.rows.length) continue
       const text = r.rows.map((x) => str(x[0])).join('').trim()
       // all_source는 "PROCEDURE p …"부터 → 이름에 스키마를 붙여 CREATE OR REPLACE로
-      parts.push('CREATE OR REPLACE ' + text.replace(/^(\s*(?:PACKAGE\s+BODY|PACKAGE|PROCEDURE|FUNCTION|TRIGGER)\s+)("?[\w$#]+"?)/i, (_m, head: string, name: string) => `${head}${q(schema)}.${name.startsWith('"') ? name : q(name.toUpperCase())}`) + '\n/')
+      parts.push('CREATE OR REPLACE ' + text.replace(/^(\s*(?:PACKAGE\s+BODY|PACKAGE|TYPE\s+BODY|TYPE|PROCEDURE|FUNCTION|TRIGGER)\s+)("?[\w$#]+"?)/i, (_m, head: string, name: string) => `${head}${q(schema)}.${name.startsWith('"') ? name : q(name.toUpperCase())}`) + '\n/')
     }
     if (!parts.length) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
     return parts.join('\n\n')

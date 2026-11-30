@@ -4,7 +4,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { t } from '../shared/i18n'
-import { isFileDriver, isSecretName, type ConnectionConfig, type ConnectionInfo, type HistoryEntry, type SecretName, type SecretsInput } from '../shared/types'
+import { isFileDriver, isSecretName, type ConnectionConfig, type ConnectionInfo, type HistoryEntry, type SavedTask, type SecretName, type SecretsInput } from '../shared/types'
 import type { HostKeys } from './tunnel'
 
 export interface Crypto {
@@ -138,6 +138,26 @@ export class Store {
     list.splice(i + 1, 0, copy)
     this.writeAll(list)
     return this.info(copy)
+  }
+
+  // ───────── 저장한 작업 ─────────
+
+  tasks(): SavedTask[] {
+    const v = this.readJson<{ tasks?: SavedTask[] }>('tasks.json', {})
+    return Array.isArray(v.tasks) ? v.tasks.filter((x) => x && typeof x.id === 'string') : []
+  }
+
+  saveTask(task: SavedTask): SavedTask {
+    const list = this.tasks()
+    const id = task.id || crypto.randomUUID()
+    const old = list.find((x) => x.id === id)
+    const next: SavedTask = { ...task, id, lastRun: task.lastRun ?? old?.lastRun }
+    this.writeJson('tasks.json', { version: 1, tasks: old ? list.map((x) => (x.id === id ? next : x)) : [...list, next] })
+    return next
+  }
+
+  deleteTask(id: string) {
+    this.writeJson('tasks.json', { version: 1, tasks: this.tasks().filter((x) => x.id !== id) })
   }
 
   /** 접속을 폴더로 묶기 (비밀 값·순서는 그대로) */

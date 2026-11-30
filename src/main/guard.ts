@@ -2,9 +2,10 @@
 // 이름(DB·표·열)은 SQL에 넣을 때 따옴표로 감싸므로 여기서는 모양(글자 수, NUL)만 본다.
 import path from 'node:path'
 import { t } from '../shared/i18n'
+import { GEN_KINDS, type ColumnGen, type FakeSpec } from '../shared/fakedata'
 import {
   CSV_DELIMITERS, DRIVER_KINDS, EXPORT_FORMATS, type Cell, type ConnectionConfig, type CsvReadOptions, type CsvWriteOptions, type DataQuery, type ImportOptions,
-  type DumpObject, type DumpOptions, type RowChange, type SecretsInput, type SortKey, type TableRef, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS } from '../shared/types'
+  type DumpObject, type DumpOptions, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS } from '../shared/types'
 
 export function checkDumpOptions(v: unknown): DumpOptions {
   const o = checkObject(v)
@@ -165,6 +166,72 @@ export function checkImport(v: unknown): ImportOptions {
   return { ...checkCsvRead(o), mapping: o.mapping.map((m) => (m === null ? null : checkName(m) || null)), emptyAsNull: o.emptyAsNull !== false }
 }
 
+export function checkFakeSpec(v: unknown): FakeSpec {
+  const o = checkObject(v)
+  if (!Array.isArray(o.columns) || o.columns.length === 0 || o.columns.length > 2000) throw new Error(t('잘못된 요청'))
+  return {
+    rows: checkInt(o.rows, 1, 1_000_000),
+    seed: checkInt(o.seed ?? 1, 0, 2 ** 31 - 1),
+    locale: checkOneOf(o.locale ?? 'ko', ['ko', 'en'] as const),
+    columns: o.columns.map((x): ColumnGen => {
+      const c = checkObject(x)
+      return {
+        column: checkName(c.column),
+        kind: checkOneOf(c.kind, GEN_KINDS),
+        min: checkText(c.min ?? '', 100),
+        max: checkText(c.max ?? '', 100),
+        scale: checkInt(c.scale ?? 0, 0, 10),
+        text: checkText(c.text ?? '', 10_000),
+        nullPct: checkInt(c.nullPct ?? 0, 0, 100),
+        unique: c.unique === true,
+        maxLen: checkInt(c.maxLen ?? 0, 0, 1_000_000),
+      }
+    }),
+  }
+}
+
+/** 작업이 쓸 파일: 전체 경로, 확장자는 형식에 맞게 */
+function checkTaskFile(v: unknown, exts: string[]): string {
+  const f = checkText(v, 4096).trim()
+  if (!f || !path.isAbsolute(f) || !exts.includes(path.extname(f).slice(1).toLowerCase())) throw new Error(t('저장할 파일을 다시 골라 주세요'))
+  return f
+}
+
+export function checkTask(v: unknown): SavedTask {
+  const o = checkObject(v)
+  const kind = checkOneOf(o.kind, TASK_KINDS)
+  const base: SavedTask = { id: o.id ? checkId(o.id) : '', name: checkText(o.name ?? '', 200).trim() || kind, kind }
+  const names = (x: unknown, max = 5000) => {
+    if (!Array.isArray(x) || x.length > max) throw new Error(t('잘못된 요청'))
+    return x.map(checkName)
+  }
+  if (kind === 'export') {
+    const e = checkObject(o.export)
+    const options = checkCsvWrite(e.options)
+    return { ...base, export: { connId: checkId(e.connId), ref: checkRef(e.ref), filter: checkText(e.filter ?? '', 100_000), order: checkSort(e.order ?? []), options, file: checkTaskFile(e.file, [options.format === 'csv' ? 'csv' : options.format, 'txt', 'csv']) } }
+  }
+  if (kind === 'dump') {
+    const e = checkObject(o.dump)
+    return { ...base, dump: { connId: checkId(e.connId), db: checkName(e.db ?? ''), schema: checkName(e.schema ?? ''), objects: checkDumpObjects(e.objects), options: checkDumpOptions(e.options), file: checkTaskFile(e.file, ['sql']) } }
+  }
+  if (kind === 'transfer') {
+    const e = checkObject(o.transfer)
+    const op = checkObject(e.options)
+    return {
+      ...base,
+      transfer: {
+        srcConn: checkId(e.srcConn), srcDb: checkName(e.srcDb ?? ''), srcSchema: checkName(e.srcSchema ?? ''),
+        dstConn: checkId(e.dstConn), dstDb: checkName(e.dstDb ?? ''), dstSchema: checkName(e.dstSchema ?? ''),
+        tables: names(e.tables),
+        options: { create: op.create === true, truncate: op.truncate === true, batch: checkInt(op.batch ?? 500, 1, 5000), stopOnError: op.stopOnError === true },
+      },
+    }
+  }
+  const e = checkObject(o.compare)
+  const ap = checkObject(e.apply ?? {})
+  return { ...base, compare: { srcConn: checkId(e.srcConn), src: checkRef(e.src), dstConn: checkId(e.dstConn), dst: checkRef(e.dst), key: names(e.key ?? [], 100), apply: { insert: ap.insert === true, update: ap.update === true, delete: ap.delete === true } } }
+}
+
 export function checkSecrets(v: unknown): SecretsInput {
   const o = v === null || v === undefined ? {} : checkObject(v)
   const out: SecretsInput = {}
@@ -206,7 +273,7 @@ export function checkConfig(v: unknown): ConnectionConfig {
     host: checkText(h.host ?? '', 255).trim(),
     port: port(h.port, 22),
     user: checkText(h.user ?? '', 255),
-    auth: checkOneOf(h.auth ?? 'password', ['password', 'key'] as const),
+    auth: checkOneOf(h.auth ?? 'password', ['password', 'key', 'agent'] as const),
     keyFile: checkText(h.keyFile ?? '', 4096).trim(),
   })
   if (ssh.jumps !== undefined && (!Array.isArray(ssh.jumps) || ssh.jumps.length > MAX_SSH_JUMPS)) throw new Error(t('경유 서버는 {n}개까지예요', { n: MAX_SSH_JUMPS }))
@@ -247,7 +314,7 @@ export function checkConfig(v: unknown): ConnectionConfig {
       host: checkText(ssh.host ?? '', 255).trim(),
       port: port(ssh.port, 22),
       user: checkText(ssh.user ?? '', 255),
-      auth: checkOneOf(ssh.auth ?? 'password', ['password', 'key'] as const),
+      auth: checkOneOf(ssh.auth ?? 'password', ['password', 'key', 'agent'] as const),
       keyFile,
       jumps,
     },

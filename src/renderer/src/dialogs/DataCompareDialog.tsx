@@ -2,7 +2,8 @@
 // 대상에 적용(한 트랜잭션)하거나 SQL로 만든다. 대화 상자라 useWs 금지: 접속·함수는 props로
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, FileCode2, GitCompareArrows, LoaderCircle, Save, Square } from 'lucide-react'
+import { ArrowRight, FileCode2, GitCompareArrows, ListChecks, LoaderCircle, Save, Square } from 'lucide-react'
+import { saveTaskFlow } from '../components/TasksPanel'
 import { dialectOf, isBin, type Cell, type ConnectionInfo, type DataCompareApply, type DataCompareResult, type DataDiffRow, type TableRef } from '../../../shared/types'
 import { features } from '../../../shared/features'
 import { api, errorText } from '../api'
@@ -127,6 +128,7 @@ export function DataCompareDialog({ conn, source, connections, ensureConnected, 
       footer={
         <div className="dcmp-foot">
           {busy && <button type="button" className="btn" onClick={() => void api.cancelSql(tabKey)}><Square />{t('멈추기')}</button>}
+          {!busy && <button type="button" className="btn" disabled={!dst.table} title={t('이 비교(와 적용 설정)를 작업으로 저장해 옆 칸 "작업" 탭에서 다시 실행')} onClick={() => void saveTaskFlow(ui, { kind: 'compare', compare: { srcConn: conn.id, src: source, dstConn: target.connId, dst, key: key ?? [], apply: opts } }, t('{table} 데이터 비교', { table: source.table }))}><ListChecks />{t('작업으로 저장')}</button>}
           {res && !busy && (
             <>
               <button type="button" className="btn" onClick={() => void compare()}><GitCompareArrows />{t('다시 비교')}</button>

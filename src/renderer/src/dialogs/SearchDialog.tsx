@@ -1,6 +1,6 @@
 // 전체 검색: 이름(표·뷰·열·프로시저 등, 지금 DB 또는 모든 DB)과 데이터(스키마의 표마다 글 열에 그 값이 든 행 수). 대화 상자라 useWs 금지
 import { useState, type ReactNode } from 'react'
-import { Columns3, Database, Eye, FileSearch, ListOrdered, LoaderCircle, Package, Search, Square, SquareFunction, Table2, Workflow, Zap } from 'lucide-react'
+import { Columns3, Database, Eye, FileSearch, Globe, Link2, ListOrdered, LoaderCircle, Package, Puzzle, Shapes, Search, Square, SquareFunction, Table2, Workflow, Zap } from 'lucide-react'
 import { likeCond, literal, quoteIdent } from '../../../shared/dialect'
 import { dialectOf, type ConnectionInfo, type DataHit, type ObjectKind, type SearchHit, type TableRef } from '../../../shared/types'
 import { api, errorText } from '../api'
@@ -9,7 +9,7 @@ import { t } from '../i18n'
 import { fmtNum, randomKey } from '../format'
 import { Check, Dialog } from '../components/Dialog'
 
-const ICON = { table: Table2, view: Eye, column: Columns3, procedure: Workflow, function: SquareFunction, package: Package, trigger: Zap, sequence: ListOrdered, event: Zap } as const
+const ICON = { table: Table2, view: Eye, column: Columns3, procedure: Workflow, function: SquareFunction, package: Package, trigger: Zap, sequence: ListOrdered, event: Zap, type: Shapes, domain: Shapes, synonym: Link2, dblink: Globe, extension: Puzzle } as const
 
 export function SearchDialog({ conn, db, schema, ensureConnected, openTable, openEditor, onClose }: {
   conn: ConnectionInfo

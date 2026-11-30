@@ -292,6 +292,31 @@ export const mysqlDriver: DriverModule = {
     }
   },
 
+  partitions: async (s, ref) => {
+    const r = await s.query(
+      `SELECT PARTITION_NAME, COALESCE(PARTITION_DESCRIPTION, ''), TABLE_ROWS, PARTITION_METHOD, COALESCE(PARTITION_EXPRESSION, '')
+       FROM information_schema.PARTITIONS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL ORDER BY PARTITION_ORDINAL_POSITION`,
+      [ref.db, ref.table],
+    )
+    if (!r.rows.length) return { method: '', parts: [] }
+    const method = str(r.rows[0][3])
+    const word = /RANGE/i.test(method) ? 'LESS THAN ' : /LIST/i.test(method) ? 'IN ' : ''
+    return {
+      method: `${method} (${str(r.rows[0][4])})`,
+      parts: r.rows.map((x) => ({ name: str(x[0]), bound: str(x[1]) ? `${word}(${str(x[1])})` : '', rows: x[2] === null ? null : Number(x[2]) })),
+    }
+  },
+
+  tablespaces: async (s) => {
+    // 일반(General) 테이블스페이스만 — 표마다 생기는 파일은 빼고 (MySQL 8)
+    try {
+      const r = await s.query(`SELECT NAME, FILE_SIZE, ROW_FORMAT FROM information_schema.INNODB_TABLESPACES WHERE SPACE_TYPE IN ('General', 'System') ORDER BY NAME`)
+      return r.rows.map((x) => ({ name: str(x[0]), size: x[1] === null ? null : Number(x[1]), detail: str(x[2]) }))
+    } catch {
+      return []
+    }
+  },
+
   locks: async (s) => {
     const tail = `LEFT JOIN information_schema.PROCESSLIST rp ON rp.ID = r.trx_mysql_thread_id
        LEFT JOIN information_schema.PROCESSLIST bp ON bp.ID = b.trx_mysql_thread_id
@@ -315,6 +340,19 @@ export const mysqlDriver: DriverModule = {
        JOIN information_schema.INNODB_TRX b ON b.trx_id = w.blocking_trx_id
        LEFT JOIN information_schema.INNODB_LOCKS l ON l.lock_id = w.requested_lock_id
        ${tail}`)
+    }
+    // 메타데이터 잠금 (ALTER·DROP이 열린 트랜잭션을 기다릴 때) — sys 스키마가 없으면 건너뜀
+    try {
+      const md = await s.query(
+        `SELECT CAST(w.waiting_pid AS CHAR), COALESCE(w.waiting_account, ''), COALESCE(w.waiting_query, ''), CAST(w.blocking_pid AS CHAR), COALESCE(w.blocking_account, ''), COALESCE(bp.INFO, ''),
+           w.waiting_query_secs, CONCAT('METADATA ', COALESCE(w.waiting_lock_type, '')), CONCAT_WS('.', w.object_schema, w.object_name)
+         FROM sys.schema_table_lock_waits w
+         LEFT JOIN information_schema.PROCESSLIST bp ON bp.ID = w.blocking_pid
+         WHERE w.waiting_pid <> w.blocking_pid`,
+      )
+      r = { columns: r.columns, rows: [...r.rows, ...md.rows] }
+    } catch {
+      // MariaDB 등: sys.schema_table_lock_waits 없음
     }
     return r.rows.map((x) => ({ waiting: str(x[0]), waitingUser: str(x[1]), waitingQuery: str(x[2]), blocking: str(x[3]), blockingUser: str(x[4]), blockingQuery: str(x[5]), seconds: x[6] === null || x[6] === undefined ? null : Number(x[6]), lock: str(x[7]).trim(), object: str(x[8]) }))
   },
@@ -353,7 +391,7 @@ export const mysqlDriver: DriverModule = {
   },
 
   async source(s, db, _schema, kind, id) {
-    if (kind === 'sequence' || kind === 'package') throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
+    if (kind !== 'procedure' && kind !== 'function' && kind !== 'trigger' && kind !== 'event') throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
     const word = { procedure: 'PROCEDURE', function: 'FUNCTION', trigger: 'TRIGGER', event: 'EVENT' }[kind]
     const r = await s.query(`SHOW CREATE ${word} ${quoteIdent('mysql', db)}.${quoteIdent('mysql', id)}`)
     // 원본 칸: 프로시저·함수·트리거는 세 번째, 이벤트는 네 번째. 권한이 없으면 NULL

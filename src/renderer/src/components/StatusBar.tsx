@@ -22,6 +22,7 @@ export function StatusBar() {
     if (schema) crumbs.push({ icon: FolderTree, text: schema })
     if (tab.kind === 'table') crumbs.push({ icon: tab.objKind === 'view' ? Eye : Table2, text: tab.newTable ? t('새 표') : tab.ref.table })
     else if (tab.kind === 'er') crumbs.push({ icon: Network, text: tab.focus ? t('ER: {name}', { name: tab.focus }) : 'ER' })
+    else if (tab.kind === 'qb') crumbs.push({ icon: Network, text: t('쿼리 빌더') })
     else crumbs.push({ icon: SquareTerminal, text: tab.title })
   }
 

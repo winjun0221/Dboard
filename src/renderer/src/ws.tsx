@@ -1,4 +1,5 @@
 // 작업 공간 상태: 접속 목록·연결 상태·열린 탭(편집기·표). 탭과 편집기 글은 localStorage에 기억(다시 켜도 그대로)
+import { emptyModel, newAlias, type QbModel } from '../../shared/querybuilder'
 import { defaultPlace } from '../../shared/features'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -18,8 +19,10 @@ export type EditorTab = { kind: 'editor'; id: string; connId: string; db: string
 export type TableTab = { kind: 'table'; id: string; connId: string; ref: TableRef; objKind: ObjectKind; sub: TableSub; filter?: string; filterSeq?: number; newTable?: boolean }
 /** ER 다이어그램 (focus: 그 표와 바로 이어진 표만) */
 export type ErTab = { kind: 'er'; id: string; connId: string; db: string; schema: string; focus?: string }
-export type Tab = EditorTab | TableTab | ErTab
-export type Panel = 'nav' | 'history' | 'scripts'
+/** 비주얼 쿼리 빌더 (모델을 탭에 저장) */
+export type QbTab = { kind: 'qb'; id: string; connId: string; db: string; schema: string; model?: QbModel }
+export type Tab = EditorTab | TableTab | ErTab | QbTab
+export type Panel = 'nav' | 'history' | 'scripts' | 'tasks'
 
 interface Ws {
   connections: ConnectionInfo[]
@@ -39,9 +42,11 @@ interface Ws {
   openTable(connId: string, ref: TableRef, kind: ObjectKind, sub?: TableSub, filter?: string): void
   /** ER 다이어그램 탭 (같은 DB·스키마면 그 탭으로) */
   openEr(connId: string, db: string, schema: string, focus?: string): void
+  /** 쿼리 빌더 (table이 있으면 그 표를 놓고 시작) */
+  openQb(connId: string, db: string, schema: string, table?: string): void
   /** 새 표 설계 탭 */
   openNewTable(connId: string, db: string, schema: string): void
-  updateTab(id: string, patch: Partial<EditorTab> | Partial<TableTab> | Partial<ErTab>): void
+  updateTab(id: string, patch: Partial<EditorTab> | Partial<TableTab> | Partial<ErTab> | Partial<QbTab>): void
   /** 탭 순서 바꾸기 (끌어 놓기) */
   reorder(ids: string[]): void
   editConnection(info?: ConnectionInfo, driver?: DriverKind): void
@@ -73,7 +78,7 @@ const textKey = (id: string) => 'dboard.editor.' + id
 function loadTabs(): { tabs: Tab[]; active: string | null; seq: number } {
   try {
     const v = JSON.parse(localStorage.getItem(TABS_KEY) ?? '') as { tabs: Tab[]; active: string | null; seq: number }
-    if (Array.isArray(v.tabs)) return { tabs: v.tabs.filter((x) => x && (x.kind === 'editor' || x.kind === 'table' || x.kind === 'er')), active: v.active ?? null, seq: v.seq ?? 0 }
+    if (Array.isArray(v.tabs)) return { tabs: v.tabs.filter((x) => x && (x.kind === 'editor' || x.kind === 'table' || x.kind === 'er' || x.kind === 'qb')), active: v.active ?? null, seq: v.seq ?? 0 }
   } catch {
     // 처음
   }
@@ -300,7 +305,16 @@ export function WsProvider({ children }: { children: ReactNode }) {
     setLastConnId(connId)
   }, [tabs])
 
-  const updateTab = useCallback((id: string, patch: Partial<EditorTab> | Partial<TableTab> | Partial<ErTab>) => {
+  const openQb = useCallback((connId: string, db: string, schema: string, table?: string) => {
+    const id = 'qb-' + randomKey()
+    const model = emptyModel()
+    if (table) model.tables.push({ alias: newAlias(model, table), ref: { db, schema, table }, x: 24, y: 20 })
+    setTabs((list) => [...list, { kind: 'qb', id, connId, db, schema, model }])
+    setActiveState(id)
+    setLastConnId(connId)
+  }, [])
+
+  const updateTab = useCallback((id: string, patch: Partial<EditorTab> | Partial<TableTab> | Partial<ErTab> | Partial<QbTab>) => {
     setTabs((list) => list.map((x) => (x.id === id ? ({ ...x, ...patch } as Tab) : x)))
   }, [])
 
@@ -333,8 +347,8 @@ export function WsProvider({ children }: { children: ReactNode }) {
 
   const ws = useMemo<Ws>(() => ({
     connections, conn, connected, connecting, ensureConnected, disconnect, tabs, active, setActive, closeTab, closeOthers,
-    openEditor, openScript, openTable, openNewTable, openEr, updateTab, reorder, editConnection, settings, panel, setPanel, lastConnId,
-  }), [connections, conn, connected, connecting, ensureConnected, disconnect, tabs, active, setActive, closeTab, closeOthers, openEditor, openScript, openTable, openNewTable, openEr, updateTab, reorder, editConnection, settings, panel, lastConnId])
+    openEditor, openScript, openTable, openNewTable, openEr, openQb, updateTab, reorder, editConnection, settings, panel, setPanel, lastConnId,
+  }), [connections, conn, connected, connecting, ensureConnected, disconnect, tabs, active, setActive, closeTab, closeOthers, openEditor, openScript, openTable, openNewTable, openEr, openQb, updateTab, reorder, editConnection, settings, panel, lastConnId])
 
   return <WsContext.Provider value={ws}>{children}</WsContext.Provider>
 }

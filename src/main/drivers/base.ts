@@ -8,7 +8,7 @@ import { features } from '../../shared/features'
 import { t } from '../../shared/i18n'
 import { firstKeyword, mask } from '../../shared/sql'
 import type {
-  DbUser, LockWait,
+  DbUser, LockWait, TablePartitions, TablespaceInfo,
   Cell, ColumnInfo, ConnectionConfig, DatabaseList, DbObject, DesignForeignKey, DesignIndex, Dialect, ExtraKind, ExtraObject, FkAction, SearchHit, ServerSession, ServerStats, ForeignKeyInfo, IndexInfo, ObjectKind, ResultColumn, StatementResult, TableDesign, TableRef,
 } from '../../shared/types'
 
@@ -296,6 +296,10 @@ export interface DriverModule {
   }
   /** 서버 상태 (SQLite는 null) */
   stats: null | ((s: Session) => Promise<Omit<ServerStats, 'at'>>)
+  /** 표의 파티션 (없으면 null) */
+  partitions?: (s: Session, ref: TableRef) => Promise<TablePartitions>
+  /** 테이블스페이스 (없으면 null) */
+  tablespaces?: (s: Session) => Promise<TablespaceInfo[]>
   /** 잠금 대기 (features.locks인 DB만) */
   locks?: (s: Session) => Promise<LockWait[]>
   /** 세션 관리자 (SQLite는 없음: null) */

@@ -1,7 +1,7 @@
 // 접속 정보 만들기·고치기: 종류 고르기 → 일반(호스트·사용자·비밀번호·SSL) / SSH 터널 → 연결 시험 → 저장
-import { useState } from 'react'
+import { useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, CircleCheck, CircleAlert, FilePlus2, FolderOpen, HardDriveDownload, LoaderCircle, Plug, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, FileInput, CircleCheck, CircleAlert, FilePlus2, FolderOpen, HardDriveDownload, LoaderCircle, Plug, Plus, ShieldCheck, Trash2 } from 'lucide-react'
 import { DEFAULT_PORTS, DRIVER_KINDS, isFileDriver, MAX_SSH_JUMPS, newConnection, type ConnectionConfig, type ConnectionInfo, type DriverKind, type ProxyConfig, type SecretsInput, type SshHop, type SshJump, type SslFiles, type SslMode } from '../../../shared/types'
 import { EngineDialog, ensureDuckdbEngine } from './EngineDialog'
 import { Check, Dialog, Field, Tabs } from '../components/Dialog'
@@ -64,13 +64,16 @@ function HopFields({ hop, onChange, password, passphrase, savedPassword, savedPa
           <input value={hop.user} onChange={(e) => onChange({ user: e.target.value })} autoComplete="off" />
         </Field>
         <Field label={t('인증 방식')}>
-          <select value={hop.auth} onChange={(e) => onChange({ auth: e.target.value as 'password' | 'key' })}>
+          <select value={hop.auth} onChange={(e) => onChange({ auth: e.target.value as SshHop['auth'] })}>
             <option value="password">{t('비밀번호')}</option>
             <option value="key">{t('개인 키 파일')}</option>
+            <option value="agent">{t('SSH 에이전트 (OpenSSH agent·Pageant)')}</option>
           </select>
         </Field>
       </div>
-      {hop.auth === 'password' ? (
+      {hop.auth === 'agent' ? (
+        <p className="muted small">{t('이 PC에서 돌고 있는 SSH 에이전트에 든 키로 로그인해요 (Windows OpenSSH 에이전트 서비스, 없으면 Pageant). 비밀번호를 저장하지 않아요.')}</p>
+      ) : hop.auth === 'password' ? (
         <Field label={t('SSH 비밀번호')}>
           <input type="password" value={password ?? ''} placeholder={ph(savedPassword)} onChange={(e) => onSecret('password', e.target.value)} autoComplete="new-password" />
         </Field>
@@ -120,6 +123,23 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
   const pickCert = async (kind: 'file' | 'folder', field: keyof SslFiles) => {
     const f = await api.pickCertFile(kind)
     if (f) setSslFiles({ [field]: f })
+  }
+  // ~/.ssh/config의 Host 별칭 → SSH 서버 + ProxyJump 경유 서버
+  const importSshConfig = async (e: ReactMouseEvent) => {
+    const hosts = await api.sshConfigHosts().catch(() => [])
+    if (!hosts.length) {
+      ui.notify(t('~/.ssh/config에 Host 별칭이 없어요'), 'info')
+      return
+    }
+    ui.menu(e, hosts.map((h) => ({
+      label: `${h.alias}  ·  ${h.user}@${h.host}${h.port !== 22 ? ':' + h.port : ''}${h.jumps.length ? '  ' + t('(경유 {n})', { n: h.jumps.length }) : ''}`,
+      onClick: () => {
+        const { alias: _a, jumps: js, proxyCommand, ...last } = h
+        void _a
+        setSsh({ enabled: true, ...last, jumps: js.map((j) => ({ ...j, id: crypto.randomUUID() })) })
+        ui.notify(proxyCommand ? t('{alias}을(를) 가져왔어요. ProxyCommand는 따라 할 수 없어서 뺐어요.', { alias: h.alias }) : t('{alias}을(를) 가져왔어요', { alias: h.alias }), proxyCommand ? 'info' : 'success')
+      },
+    })))
   }
   const hopName = (h: { host: string; port: number }) => (h.host ? `${h.host}${h.port && h.port !== 22 ? ':' + h.port : ''}` : '?')
   const chain = [t('이 PC'), ...(proxy.type !== 'none' ? [t('프록시 {host}', { host: proxy.host || '?' })] : []), ...jumps.map(hopName), hopName(c.ssh), `DB ${c.host || 'localhost'}:${c.port || ''}`].join('  →  ')
@@ -302,7 +322,10 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
         <div className="form-grid">
           <Check checked={c.ssh.enabled} onChange={(v) => setSsh({ enabled: v })}>{t('SSH 터널로 연결 (DB 서버 앞의 SSH 서버를 거쳐 감)')}</Check>
           <fieldset disabled={!c.ssh.enabled} className="plain">
-            <p className="chain small mono" aria-label={t('연결 경로')}>{chain}</p>
+            <div className="chain-row">
+              <p className="chain small mono" aria-label={t('연결 경로')}>{chain}</p>
+              <button type="button" className="btn" onClick={(e) => void importSshConfig(e)}><FileInput />{t('SSH 설정에서 가져오기')}</button>
+            </div>
             {jumps.map((j, i) => (
               <div key={j.id} className="hop-box" aria-label={t('경유 서버 {n}', { n: i + 1 })}>
                 <div className="hop-head">

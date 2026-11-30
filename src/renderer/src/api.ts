@@ -29,6 +29,10 @@ export const useColumns = (connId: string, ref: TableRef, enabled: boolean) =>
   useQuery({ queryKey: ['columns', connId, ref.db, ref.schema, ref.table], queryFn: () => api.columns(connId, ref), enabled })
 export const useIndexes = (connId: string, ref: TableRef, enabled: boolean) =>
   useQuery({ queryKey: ['indexes', connId, ref.db, ref.schema, ref.table], queryFn: () => api.indexes(connId, ref), enabled })
+export const usePartitions = (connId: string, ref: TableRef, enabled: boolean) =>
+  useQuery({ queryKey: ['partitions', connId, ref.db, ref.schema, ref.table], queryFn: () => api.partitions(connId, ref), enabled })
+export const useTablespaces = (connId: string, enabled: boolean) =>
+  useQuery({ queryKey: ['tablespaces', connId], queryFn: () => api.tablespaces(connId), enabled })
 export const useCompletion = (connId: string, db: string, schema: string, enabled: boolean) =>
   useQuery({ queryKey: ['completion', connId, db, schema], queryFn: () => api.completion(connId, db, schema), enabled, retry: false })
 

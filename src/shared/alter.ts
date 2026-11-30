@@ -573,8 +573,12 @@ export function objectSql(d: Dialect, ref: TableRef, kind: ObjectKind, action: O
 /** 프로시저·함수·트리거·시퀀스·이벤트 지우기 */
 export function dropExtraSql(d: Dialect, w: Where, x: ExtraObject): string {
   const q = (n: string) => quoteIdent(d, n)
-  const word = { procedure: 'PROCEDURE', function: 'FUNCTION', package: 'PACKAGE', trigger: 'TRIGGER', sequence: 'SEQUENCE', event: 'EVENT' }[x.kind]
+  const word = { procedure: 'PROCEDURE', function: 'FUNCTION', package: 'PACKAGE', trigger: 'TRIGGER', sequence: 'SEQUENCE', event: 'EVENT', type: 'TYPE', domain: 'DOMAIN', synonym: 'SYNONYM', dblink: 'DATABASE LINK', extension: 'EXTENSION' }[x.kind]
   if (d === 'sqlite') return `DROP TRIGGER ${tableName(d, w, x.name)}`
+  // 스키마를 붙이지 않는 것: PostgreSQL 확장, Oracle DB 링크 (자기 스키마의 것만 지울 수 있다)
+  if (x.kind === 'extension' || x.kind === 'dblink') return `DROP ${word} ${q(x.name)}`
+  // SQL Server 사용자 타입은 id가 type:번호
+  if (d === 'mssql' && x.kind === 'type') return `DROP TYPE ${tableName(d, w, x.name)}`
   // DuckDB 함수 = 매크로
   if (d === 'duckdb') return x.kind === 'function' ? `DROP MACRO ${tableName(d, w, x.name)}` : `DROP ${word} ${tableName(d, w, x.name)}`
   if (d === 'oracle') return `DROP ${word} ${tableName(d, w, x.name)}`

@@ -45,6 +45,15 @@ export interface ProxySpec {
   password: string
 }
 
+/** SSH 에이전트 주소: SSH_AUTH_SOCK(있으면) → Windows OpenSSH 에이전트(서비스가 돌 때) → Pageant */
+export function sshAgentPath(): string {
+  const env = process.env.DBOARD_SSH_AGENT || process.env.SSH_AUTH_SOCK
+  if (env) return env
+  const pipe = '\\\\.\\pipe\\openssh-ssh-agent'
+  if (process.platform === 'win32' && fs.existsSync(pipe)) return pipe
+  return process.platform === 'win32' ? 'pageant' : ''
+}
+
 /** 개인 키에 암호가 걸려 있는지 (연결 전에 암호를 물어볼지) */
 export function keyNeedsPassphrase(keyFile: string): boolean {
   try {
@@ -81,6 +90,7 @@ function sshConnect(spec: HopSpec, sock: Duplex | undefined, keys: HostKeys): Pr
       settled = true
       client.end()
       if (mismatch) reject(new Error(t('SSH 서버 {server}의 호스트 키가 처음과 달라요. 서버를 바꾼 게 아니라면 연결하지 마세요.\n저장된 키: {known}\n받은 키: {got}', { server: hostPort, ...mismatch })))
+      else if (cfg.auth === 'agent' && /authentication methods failed/i.test(e.message)) reject(new Error(t('SSH 연결 실패 ({server}): SSH 에이전트의 키로 로그인하지 못했어요. 에이전트(OpenSSH agent·Pageant)가 켜져 있고 키가 들어 있는지, 서버에 그 공개 키가 등록돼 있는지 확인해 주세요.', { server: hostPort })))
       else reject(new Error(t('SSH 연결 실패 ({server}): {error}', { server: hostPort, error: e.message })))
     })
     client.on('ready', () => {
@@ -95,7 +105,7 @@ function sshConnect(spec: HopSpec, sock: Duplex | undefined, keys: HostKeys): Pr
       username: cfg.user,
       readyTimeout: 20_000,
       keepaliveInterval: 30_000,
-      ...(cfg.auth === 'key' ? { privateKey, passphrase: secrets.passphrase || undefined } : { password: secrets.password }),
+      ...(cfg.auth === 'key' ? { privateKey, passphrase: secrets.passphrase || undefined } : cfg.auth === 'agent' ? { agent: sshAgentPath() || undefined } : { password: secrets.password }),
       hostVerifier: (key: Buffer) => {
         const fp = 'SHA256:' + crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
         const known = keys.get(hostPort)

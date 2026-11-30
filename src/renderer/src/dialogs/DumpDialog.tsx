@@ -1,7 +1,8 @@
 // SQL 덤프 내보내기: 표·뷰 고르기, 구조(DDL)·데이터(INSERT)·DROP, INSERT 묶음 크기 → .sql 파일. 도는 중에 중지할 수 있다
 import { useMemo, useState } from 'react'
-import { DatabaseBackup, Eye, LoaderCircle, ScrollText, Search, Square, Table2 } from 'lucide-react'
+import { DatabaseBackup, Eye, LoaderCircle, ScrollText, Search, Square, Table2, ListChecks } from 'lucide-react'
 import type { ConnectionInfo, DumpOptions } from '../../../shared/types'
+import { saveTaskFlow } from '../components/TasksPanel'
 import { api, errorText, useObjects } from '../api'
 import { useUi } from '../ui'
 import { t } from '../i18n'
@@ -93,8 +94,13 @@ export function DumpDialog({ conn, db, schema, only, content, onClose }: {
       disabled={chosen.length === 0}
       onClose={onClose}
       onSubmit={submit}
-      footer={running && (
+      footer={running ? (
         <button type="button" className="btn" onClick={() => void api.cancelSql(running)}><Square />{t('중지')}</button>
+      ) : (
+        <button type="button" className="btn" disabled={chosen.length === 0} onClick={() => {
+          const draft = { kind: 'dump' as const, dump: { connId, db, schema, objects: chosen.map((x) => ({ name: x.name, kind: x.kind })), options: { structure, data, drop: structure && o.drop, batch: o.batch }, file: '' } }
+          void saveTaskFlow(ui, draft, `${conn.name}_${[db, schema].filter(Boolean).join('_')}${only && chosen.length === 1 ? '_' + only : ''}`, { ext: 'sql', set: (file) => ({ ...draft, dump: { ...draft.dump, file } }) })
+        }}><ListChecks />{t('작업으로 저장')}</button>
       )}
     >
       <p className="dump-target">

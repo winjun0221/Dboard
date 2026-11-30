@@ -1,7 +1,7 @@
 // PostgreSQL (pg + pg-cursor, 순수 JS). 탐색기 단계는 DB → 스키마 → 표·뷰. DB마다 연결을 따로 연다.
 import pg from 'pg'
 import Cursor from 'pg-cursor'
-import { quoteIdent } from '../../shared/dialect'
+import { literal, quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, ResultColumn, StatementResult, TableRef } from '../../shared/types'
 import { toCell, toParam } from '../values'
@@ -264,7 +264,7 @@ export const postgresDriver: DriverModule = {
        WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT c.relispartition ORDER BY c.relname`,
       [schema],
     )
-    return r.rows.map((x): DbObject => ({ name: str(x[0]), kind: str(x[1]) === 'v' || str(x[1]) === 'm' ? 'view' : 'table', comment: str(x[2]) }))
+    return r.rows.map((x): DbObject => ({ name: str(x[0]), kind: str(x[1]) === 'v' || str(x[1]) === 'm' ? 'view' : 'table', comment: str(x[2]), ...(str(x[1]) === 'm' ? { materialized: true } : {}) }))
   },
 
   async columns(s, ref) {
@@ -421,6 +421,26 @@ export const postgresDriver: DriverModule = {
     }
   },
 
+  partitions: async (s, ref) => {
+    const head = await s.query(
+      `SELECT pg_get_partkeydef(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'p'`,
+      [ref.schema || 'public', ref.table],
+    )
+    if (!head.rows.length) return { method: '', parts: [] }
+    const r = await s.query(
+      `SELECT c.relname, COALESCE(pg_get_expr(c.relpartbound, c.oid), ''), c.reltuples::bigint
+       FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent JOIN pg_namespace n ON n.oid = p.relnamespace
+       WHERE n.nspname = $1 AND p.relname = $2 ORDER BY c.relname`,
+      [ref.schema || 'public', ref.table],
+    )
+    return { method: str(head.rows[0][0]), parts: r.rows.map((x) => ({ name: str(x[0]), bound: str(x[1]), rows: x[2] === null || Number(x[2]) < 0 ? null : Number(x[2]) })) }
+  },
+
+  tablespaces: async (s) => {
+    const r = await s.query(`SELECT spcname, pg_tablespace_size(oid), pg_tablespace_location(oid), pg_get_userbyid(spcowner) FROM pg_tablespace ORDER BY spcname`)
+    return r.rows.map((x) => ({ name: str(x[0]), size: x[1] === null ? null : Number(x[1]), detail: [str(x[2]) || t('기본 위치'), str(x[3])].filter(Boolean).join(' · ') }))
+  },
+
   locks: async (s) => {
     const r = await s.query(
       `SELECT w.pid::text, COALESCE(w.usename, ''), COALESCE(w.query, ''), b.pid::text, COALESCE(b.usename, ''), COALESCE(b.query, ''),
@@ -471,7 +491,18 @@ export const postgresDriver: DriverModule = {
       `SELECT c.oid::text, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'S' ORDER BY c.relname`,
       [schema],
     )
+    // 사용자 타입(열거·복합·범위)·도메인 — 표가 만든 행 타입·확장이 넣은 것은 빼고
+    const ty = await s.query(
+      `SELECT t.oid::text, t.typname, t.typtype FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+       WHERE n.nspname = $1 AND (t.typtype IN ('e', 'r', 'd') OR (t.typtype = 'c' AND (SELECT c.relkind FROM pg_class c WHERE c.oid = t.typrelid) = 'c'))
+         AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e')
+       ORDER BY t.typname`,
+      [schema],
+    )
+    const ex = await s.query(`SELECT e.oid::text, e.extname, e.extversion FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE n.nspname = $1 ORDER BY 2`, [schema])
     return [
+      ...ty.rows.map((x) => ({ kind: str(x[2]) === 'd' ? 'domain' as const : 'type' as const, name: str(x[1]), id: str(x[0]), table: '', args: '' })),
+      ...ex.rows.map((x) => ({ kind: 'extension' as const, name: str(x[1]), id: str(x[0]), table: '', args: str(x[2]) })),
       ...fn.rows.map((x) => ({ kind: str(x[3]) === 'p' ? 'procedure' as const : 'function' as const, name: str(x[1]), id: str(x[0]), table: '', args: str(x[2]) })),
       ...tr.rows.map((x) => ({ kind: 'trigger' as const, name: str(x[1]), id: str(x[0]), table: str(x[2]), args: '' })),
       ...sq.rows.map((x) => ({ kind: 'sequence' as const, name: str(x[1]), id: str(x[0]), table: '', args: '' })),
@@ -498,6 +529,31 @@ export const postgresDriver: DriverModule = {
       if (!x) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
       const name = `${quoteIdent('postgres', str(x[0]))}.${quoteIdent('postgres', str(x[1]))}`
       return `CREATE SEQUENCE ${name} AS ${str(x[2])} START WITH ${str(x[3])} INCREMENT BY ${str(x[4])} MINVALUE ${str(x[5])} MAXVALUE ${str(x[6])} CACHE ${str(x[7])}${bool(x[8]) ? ' CYCLE' : ' NO CYCLE'};`
+    }
+    if (kind === 'extension') {
+      const r = await s.query('SELECT e.extname, n.nspname, e.extversion FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.oid = $1::oid', [id])
+      const x = r.rows[0]
+      if (!x) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
+      return `CREATE EXTENSION IF NOT EXISTS ${quoteIdent('postgres', str(x[0]))} WITH SCHEMA ${quoteIdent('postgres', str(x[1]))} VERSION ${literal('postgres', str(x[2]))};`
+    }
+    if (kind === 'type' || kind === 'domain') {
+      const r = await s.query(
+        `SELECT n.nspname, t.typname, t.typtype, format_type(t.typbasetype, t.typtypmod), t.typnotnull, t.typdefault,
+           (SELECT string_agg('CONSTRAINT ' || quote_ident(c.conname) || ' ' || pg_get_constraintdef(c.oid), ' ' ORDER BY c.conname) FROM pg_constraint c WHERE c.contypid = t.oid AND c.contype <> 'n'),
+           (SELECT string_agg(quote_literal(e.enumlabel), ', ' ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = t.oid),
+           (SELECT string_agg(quote_ident(a.attname) || ' ' || format_type(a.atttypid, a.atttypmod), ', ' ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped),
+           (SELECT format_type(rg.rngsubtype, NULL) FROM pg_range rg WHERE rg.rngtypid = t.oid)
+         FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE t.oid = $1::oid`,
+        [id],
+      )
+      const x = r.rows[0]
+      if (!x) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
+      const name = `${quoteIdent('postgres', str(x[0]))}.${quoteIdent('postgres', str(x[1]))}`
+      const tt = str(x[2])
+      if (tt === 'd') return `CREATE DOMAIN ${name} AS ${str(x[3])}${x[5] !== null ? ' DEFAULT ' + str(x[5]) : ''}${bool(x[4]) ? ' NOT NULL' : ''}${x[6] !== null ? ' ' + str(x[6]) : ''};`
+      if (tt === 'e') return `CREATE TYPE ${name} AS ENUM (${str(x[7])});`
+      if (tt === 'r') return `CREATE TYPE ${name} AS RANGE (SUBTYPE = ${str(x[9])});`
+      return `CREATE TYPE ${name} AS (${str(x[8])});`
     }
     throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
   },

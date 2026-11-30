@@ -1,11 +1,12 @@
 // SQL 편집기 결과 표 하나: 정렬(가져온 행 안에서), 복사, 내보내기(CSV·엑셀·JSON·Markdown·INSERT), 잘렸으면 모두 가져오기,
 // 행 세로 보기, 고른 칸 계산, 값 보기
 import { useMemo, useRef, useState } from 'react'
-import { ClipboardCopy, Download, ListPlus, Pencil, TableProperties, TriangleAlert } from 'lucide-react'
+import { BarChart3, ClipboardCopy, Download, ListPlus, Pencil, TableProperties, TriangleAlert } from 'lucide-react'
 import type { Dialect, SortKey, StatementResult } from '../../../shared/types'
 import { referencedTables } from '../../../shared/sql'
 import { Grid, type GridHandle, type Sel } from './Grid'
 import { RecordView, StatsText, selectionStats } from './GridExtras'
+import { ResultChart } from './ResultChart'
 import { ValueDialog } from '../dialogs/ValueDialog'
 import { ExportDialog } from '../dialogs/ExportDialog'
 import { api, errorText } from '../api'
@@ -28,6 +29,7 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
   const [sort, setSort] = useState<SortKey[]>([])
   const [sel, setSel] = useState<Sel | null>(null)
   const [record, setRecord] = useState(false)
+  const [chart, setChart] = useState(false)
   const [recRow, setRecRow] = useState(0)
   const columns = useMemo(() => result.columns ?? [], [result])
   const order = useMemo(() => {
@@ -99,16 +101,20 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
           </span>
         )}
         <span className="spacer" />
-        {!record && <StatsText stats={stats} />}
+        {!record && !chart && <StatsText stats={stats} />}
+        <button className={`tbtn ${chart ? 'on' : ''}`} title={t('결과를 막대·선·원·점 그래프로')} onClick={() => { setChart(!chart); setRecord(false) }}><BarChart3 />{t('차트')}</button>
         <button className={`tbtn ${record ? 'on' : ''}`} title={t('고른 행을 세로로 보기 (열 이름 · 값)')} onClick={() => {
           if (!record) setRecRow(sel?.r0 ?? 0)
           else window.setTimeout(() => grid.current?.select(recRow, sel?.c0 ?? 0), 30)
           setRecord(!record)
+          setChart(false)
         }}><TableProperties />{t('세로 보기')}</button>
         <button className="tbtn" onClick={copyAll} title={t('열 이름과 함께 전부 복사 (엑셀에 붙여 넣기 좋게 탭으로 구분)')}><ClipboardCopy />{t('복사')}</button>
         <button className="tbtn" onClick={doExport} title={t('CSV·엑셀·JSON 등으로 내보내기')}><Download />{t('내보내기')}</button>
       </div>
-      {record ? (
+      {chart ? (
+        <ResultChart columns={columns} rows={order.map((i) => result.rows[i])} name="chart" />
+      ) : record ? (
         <RecordView columns={columns} row={recRow} rowCount={result.rows.length} cell={cell} onRow={(r) => setRecRow(Math.max(0, Math.min(result.rows.length - 1, r)))} onOpen={openValue} />
       ) : (
       <Grid

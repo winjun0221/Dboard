@@ -269,7 +269,7 @@ export const clickhouseDriver: DriverModule = {
 
   async objects(s, db) {
     const r = await s.query(`SELECT name, engine, comment FROM system.tables WHERE database = ? AND NOT is_temporary ORDER BY name`, [db])
-    return r.rows.map((x): DbObject => ({ name: str(x[0]), kind: VIEW_ENGINES.has(str(x[1])) ? 'view' : 'table', comment: str(x[2]) }))
+    return r.rows.map((x): DbObject => ({ name: str(x[0]), kind: VIEW_ENGINES.has(str(x[1])) ? 'view' : 'table', comment: str(x[2]), ...(str(x[1]) === 'MaterializedView' ? { materialized: true } : {}) }))
   },
 
   columns: chColumns,

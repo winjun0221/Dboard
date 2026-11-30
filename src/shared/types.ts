@@ -1,5 +1,6 @@
 // 화면 ↔ 메인 프로세스가 주고받는 모양. Api의 메서드 이름 = IPC 채널 이름 (API_METHODS와 main.ts의 handlers가 같은 목록)
 import type { LangSetting } from './i18n'
+import type { FakeSpec } from './fakedata'
 
 /** 접속 종류. mariadb는 mysql 드라이버를 쓰고, MySQL·PostgreSQL 호환 DB(TiDB·CockroachDB 등)도 같은 종류로 붙는다 */
 export type DriverKind = 'sqlite' | 'mysql' | 'mariadb' | 'postgres' | 'mssql' | 'oracle' | 'clickhouse' | 'duckdb'
@@ -16,9 +17,19 @@ export interface SshHop {
   host: string
   port: number
   user: string
-  auth: 'password' | 'key'
+  /** agent = 이 PC의 SSH 에이전트(OpenSSH agent·Pageant)에 든 키로 */
+  auth: 'password' | 'key' | 'agent'
   /** 개인 키 파일 경로 (auth = key) */
   keyFile: string
+}
+
+/** ~/.ssh/config의 Host 하나 (접속 창이 가져가는 모양) */
+export interface SshConfigHost extends SshHop {
+  alias: string
+  /** ProxyJump 경유 서버 (이 PC에서 가까운 것부터) */
+  jumps: SshHop[]
+  /** ProxyCommand를 쓰는 별칭 (DBoard는 못 따라 함 — 화면이 알려 줌) */
+  proxyCommand: boolean
 }
 
 /** 경유 서버: 비밀 값을 이 id로 저장한다 (순서를 바꿔도 비밀번호가 따라감) */
@@ -160,11 +171,37 @@ export interface DbObject {
   name: string
   kind: ObjectKind
   comment: string
+  /** 구체화 뷰 (PostgreSQL·Oracle·ClickHouse — 탐색기에서 따로 묶는다) */
+  materialized?: boolean
+}
+
+/** 표의 파티션 하나 */
+export interface PartitionInfo {
+  name: string
+  /** 나누는 기준 (FOR VALUES …, LESS THAN …, 경계 값 등 서버가 주는 글자) */
+  bound: string
+  /** 대략의 행 수 (모르면 null) */
+  rows: number | null
+}
+
+export interface TablePartitions {
+  /** 파티션 방식·키 (예: RANGE (created)) */
+  method: string
+  parts: PartitionInfo[]
+}
+
+/** 테이블스페이스 (서버 단위) */
+export interface TablespaceInfo {
+  name: string
+  /** 바이트 (모르면 null) */
+  size: number | null
+  /** 위치·종류·주인 등 */
+  detail: string
 }
 
 /** 표·뷰 말고 탐색기에 보여 줄 개체 */
-export type ExtraKind = 'procedure' | 'function' | 'package' | 'trigger' | 'sequence' | 'event'
-export const EXTRA_KINDS: readonly ExtraKind[] = ['procedure', 'function', 'package', 'trigger', 'sequence', 'event']
+export type ExtraKind = 'procedure' | 'function' | 'package' | 'trigger' | 'sequence' | 'event' | 'type' | 'domain' | 'synonym' | 'dblink' | 'extension'
+export const EXTRA_KINDS: readonly ExtraKind[] = ['procedure', 'function', 'package', 'trigger', 'sequence', 'event', 'type', 'domain', 'synonym', 'dblink', 'extension']
 
 /** 처음 쓸 때 받는 DB 엔진(DuckDB) 상태 */
 export interface EngineStatus {
@@ -585,6 +622,36 @@ export interface DataCompareApply {
   delete: boolean
 }
 
+/** 저장한 작업 (내보내기·덤프·데이터 옮기기·데이터 비교를 설정째 저장해 다시 실행) */
+export type TaskKind = 'export' | 'dump' | 'transfer' | 'compare'
+export const TASK_KINDS: readonly TaskKind[] = ['export', 'dump', 'transfer', 'compare']
+
+export interface TaskRun {
+  at: number
+  ok: boolean
+  message: string
+  ms: number
+}
+
+export interface SavedTask {
+  /** 새로 저장하면 '' */
+  id: string
+  name: string
+  kind: TaskKind
+  lastRun?: TaskRun
+  /** 표 → 파일 (파일 이름의 {date}는 실행할 때 날짜·시각으로) */
+  export?: { connId: string; ref: TableRef; filter: string; order: SortKey[]; options: CsvWriteOptions; file: string }
+  dump?: { connId: string; db: string; schema: string; objects: DumpObject[]; options: DumpOptions; file: string }
+  transfer?: { srcConn: string; srcDb: string; srcSchema: string; dstConn: string; dstDb: string; dstSchema: string; tables: string[]; options: TransferOptions }
+  compare?: { srcConn: string; src: TableRef; dstConn: string; dst: TableRef; key: string[]; apply: DataCompareApply }
+}
+
+/** 작업이 쓰는 접속들 (실행 전에 화면이 연결해 둔다) */
+export function taskConns(x: SavedTask): string[] {
+  const ids = x.export ? [x.export.connId] : x.dump ? [x.dump.connId] : x.transfer ? [x.transfer.srcConn, x.transfer.dstConn] : x.compare ? [x.compare.srcConn, x.compare.dstConn] : []
+  return [...new Set(ids)]
+}
+
 /** 유지 보수 하나의 결과 */
 export interface MaintResult {
   op: string
@@ -695,6 +762,8 @@ export interface Api {
   engineStatus(): Promise<EngineStatus>
   installEngine(): Promise<void>
   pickKeyFile(): Promise<string | null>
+  /** ~/.ssh/config의 Host 별칭들 (없으면 빈 목록) */
+  sshConfigHosts(): Promise<SshConfigHost[]>
   /** SSL 인증서·키 파일 또는 Oracle 지갑 폴더 */
   pickCertFile(kind: 'file' | 'folder'): Promise<string | null>
   forgetHostKey(host: string, port: number): Promise<void>
@@ -748,6 +817,16 @@ export interface Api {
   /** SQL을 파일로 저장 (저장한 경로, 취소하면 null) */
   saveDataCompareSql(token: string, o: DataCompareApply): Promise<string | null>
   dropDataCompare(token: string): Promise<void>
+  /** 시험용 가짜 데이터: preview면 처음 10행만 만들어 돌려주고(넣지 않음), 아니면 한 트랜잭션으로 넣는다. tabKey로 취소 */
+  fakeData(connId: string, ref: TableRef, spec: FakeSpec, preview: boolean, tabKey: string): Promise<{ columns: string[]; rows: Cell[][]; inserted: number }>
+  listTasks(): Promise<SavedTask[]>
+  /** 저장 (id가 ''면 새로) */
+  saveTask(task: SavedTask): Promise<SavedTask>
+  deleteTask(id: string): Promise<void>
+  /** 실행 (필요한 접속은 화면이 먼저 연결). tabKey로 취소 */
+  runTask(id: string, tabKey: string): Promise<TaskRun>
+  /** 작업이 쓸 파일 고르기 (저장 창) */
+  pickTaskFile(defaultName: string, ext: string): Promise<string | null>
   /** 표 유지 보수 (shared/maintenance.ts의 id들, 차례로 — 오류가 나면 거기서 멈춤). tabKey로 취소 */
   runMaintenance(connId: string, tabKey: string, ref: TableRef, ops: string[]): Promise<MaintResult[]>
 
@@ -761,6 +840,10 @@ export interface Api {
   /** 실행하지 않고 실행 계획만 */
   explain(connId: string, tabKey: string, db: string, schema: string, sql: string, manual: boolean): Promise<ExplainResult>
   foreignKeys(connId: string, ref: TableRef): Promise<ForeignKeyInfo[]>
+  /** 표의 파티션 (없으면 parts가 빈 목록) */
+  partitions(connId: string, ref: TableRef): Promise<TablePartitions>
+  /** 테이블스페이스 (못 보는 DB는 빈 목록) */
+  tablespaces(connId: string): Promise<TablespaceInfo[]>
   /** 표의 칸 값 전체 (화면 표에는 바이너리 앞부분만 있다). keyValues는 TableData.key 순서 (rowid면 [rowid]) */
   cellValue(connId: string, ref: TableRef, keyValues: Cell[], column: string): Promise<Cell>
   /** 칸 값을 파일로 저장 (바이너리는 그대로, 글은 UTF-8) */
@@ -808,9 +891,9 @@ export interface Api {
 
 export const API_METHODS = [
   'listConnections', 'saveConnection', 'deleteConnection', 'duplicateConnection', 'moveConnection', 'setConnectionFolder', 'exportConnections', 'importConnections', 'testConnection', 'connect',
-  'disconnect', 'connectedIds', 'pickDbFile', 'engineStatus', 'installEngine', 'pickKeyFile', 'pickCertFile', 'forgetHostKey',
-  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
-  'runSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
+  'disconnect', 'connectedIds', 'pickDbFile', 'engineStatus', 'installEngine', 'pickKeyFile', 'pickCertFile', 'sshConfigHosts', 'forgetHostKey',
+  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
+  'runSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
   'tableData', 'countRows', 'applyChanges',
   'saveCsv', 'exportQueryCsv', 'exportTableCsv', 'pickCsv', 'previewCsv', 'importCsv', 'exportDump', 'pickSqlFile', 'runSqlFile',
   'openSqlFile', 'readSqlFile', 'saveSqlFile', 'listScripts', 'forgetScript', 'revealScript',

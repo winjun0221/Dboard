@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Download } from 'lucide-react'
+import { Download, ListChecks } from 'lucide-react'
 import { EXPORT_FORMATS, type CsvDelimiter, type CsvWriteOptions, type Dialect, type ExportFormat } from '../../../shared/types'
 import { Check, Choice, Dialog, Field, Tabs } from '../components/Dialog'
 import { t, tk } from '../i18n'
@@ -20,7 +20,7 @@ function load(dialect: Dialect, table: string): CsvWriteOptions {
 }
 
 /** 내보내기 설정: 형식(CSV·엑셀·JSON·Markdown·INSERT)과 형식별 옵션. rerun이 있으면(잘린 결과) '가져온 행만 / 다시 실행해서 전부' 고르기 */
-export function ExportDialog({ title, rows, rerun, table = '', dialect = 'sqlite', onClose, onSubmit }: {
+export function ExportDialog({ title, rows, rerun, table = '', dialect = 'sqlite', onClose, onSubmit, onSaveTask }: {
   title: string
   rows: number | null
   rerun?: { allowed: boolean }
@@ -29,12 +29,14 @@ export function ExportDialog({ title, rows, rerun, table = '', dialect = 'sqlite
   dialect?: Dialect
   onClose: () => void
   onSubmit: (o: CsvWriteOptions, all: boolean) => Promise<void> | void
+  /** 있으면 "작업으로 저장" 단추 (표 내보내기) */
+  onSaveTask?: (o: CsvWriteOptions) => void
 }) {
   const [o, setO] = useState<CsvWriteOptions>(() => load(dialect, table))
   const [all, setAll] = useState<'fetched' | 'all'>(rerun?.allowed ? 'all' : 'fetched')
   const set = (p: Partial<CsvWriteOptions>) => setO((x) => ({ ...x, ...p }))
   return (
-    <Dialog title={title} icon={Download} width={500} submitLabel={t('저장할 곳 고르기…')} disabled={o.format === 'sql' && !o.table.trim()} onClose={onClose} onSubmit={async () => {
+    <Dialog title={title} icon={Download} width={500} submitLabel={t('저장할 곳 고르기…')} disabled={o.format === 'sql' && !o.table.trim()} onClose={onClose} footer={onSaveTask && <button type="button" className="btn" disabled={o.format === 'sql' && !o.table.trim()} onClick={() => onSaveTask(o)}><ListChecks />{t('작업으로 저장')}</button>} onSubmit={async () => {
       try {
         localStorage.setItem(KEY, JSON.stringify({ ...o, table: undefined, dialect: undefined }))
       } catch {

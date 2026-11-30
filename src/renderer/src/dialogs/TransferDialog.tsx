@@ -1,8 +1,9 @@
 // 데이터 옮기기: 원본 표들 → 대상 DB(다른 종류도). 없으면 표를 만들고, 같은 이름의 열만. 대화 상자라 useWs 금지
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, ArrowRightLeft, CircleCheck, CircleX, LoaderCircle, Square, TriangleAlert } from 'lucide-react'
+import { ArrowRight, ArrowRightLeft, CircleCheck, CircleX, LoaderCircle, Square, TriangleAlert, ListChecks } from 'lucide-react'
 import type { ConnectionInfo, TransferResult } from '../../../shared/types'
+import { saveTaskFlow } from '../components/TasksPanel'
 import { api, errorText } from '../api'
 import { useUi } from '../ui'
 import { t } from '../i18n'
@@ -76,6 +77,7 @@ export function TransferDialog({ conn, db, schema, only, connections, ensureConn
       footer={
         <>
           {running && <button type="button" className="btn" onClick={() => void api.cancelSql(running)}><Square />{t('멈추기')}</button>}
+          {!running && <button type="button" className="btn" disabled={!dst || sel.size === 0 || same} onClick={() => dst && void saveTaskFlow(ui, { kind: 'transfer', transfer: { srcConn: conn.id, srcDb: db, srcSchema: schema, dstConn: dst.id, dstDb: target.db, dstSchema: target.schema, tables: tables.filter((x) => sel.has(x)), options: { create, truncate, batch, stopOnError } } }, t('{src} → {dst} 옮기기', { src: conn.name, dst: dst.name }))}><ListChecks />{t('작업으로 저장')}</button>}
           <span className="spacer" />
           <button type="button" className="btn primary" disabled={!!running || !dst || sel.size === 0 || same || dst.readOnly === true} onClick={() => void start()}>
             {running ? <LoaderCircle className="spin" /> : <ArrowRightLeft />}{t('옮기기 ({n}개 표)', { n: sel.size })}

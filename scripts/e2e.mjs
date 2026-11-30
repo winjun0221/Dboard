@@ -970,6 +970,82 @@ try {
     await until(async () => (await win.locator('.tree-row.conn-row', { hasText: 'chain-test' }).count()) === 0)
   }
 
+  // ── 4-2: 쿼리 빌더 · 차트 · 시험 데이터 · 저장한 작업 · SSH 에이전트 선택 ──
+  {
+    // 쿼리 빌더: orders에서 시작 → customers 추가(외래 키로 저절로 조인) → 열 고르고 합계 → 실행
+    await menu(win.locator('.tree-row', { hasText: /^orders$/ }).first(), '쿼리 빌더로 열기')
+    const qb = win.locator('.tab-pane:visible .qb-view')
+    await qb.waitFor()
+    check('query builder opens with the table', await until(async () => (await qb.locator('.qb-box').count()) === 1 && (await qb.locator('.qb-col').count()) >= 5))
+    await qb.locator('.qb-bar button', { hasText: '표 추가' }).click()
+    await win.locator('.ctx-menu .menu-item', { hasText: /^customers$/ }).click()
+    check('query builder: foreign key auto join', await until(async () => (await qb.locator('.qb-box').count()) === 2 && (await qb.locator('.qb-bottom .seg button', { hasText: '조인 (1)' }).count()) === 1))
+    await qb.locator('.qb-box', { hasText: 'customers' }).locator('.qb-col', { hasText: /^name/ }).locator('input').check()
+    await qb.locator('.qb-box', { hasText: 'orders' }).locator('.qb-col', { hasText: /^total/ }).locator('input').check()
+    await qb.locator('.qb-panel select[aria-label="집계"]').nth(1).selectOption('SUM')
+    await qb.locator('.qb-panel select[aria-label="정렬"]').nth(1).selectOption('DESC')
+    await qb.locator('.qb-bottom .seg button', { hasText: 'SQL' }).click()
+    const qbSql = await qb.locator('.qb-sql pre').innerText()
+    check('query builder: SQL', /JOIN "main"\."customers" "c" ON "o"\."customer_id" = "c"\."id"|JOIN "main"\."customers" "c" ON "c"\."id" = "o"\."customer_id"/.test(qbSql) && qbSql.includes('SUM("o"."total")') && qbSql.includes('GROUP BY "c"."name"'), qbSql.replace(/\n/g, ' '))
+    await qb.locator('.qb-bar button', { hasText: '실행' }).click()
+    const custCount = sql('SELECT COUNT(DISTINCT customer_id) AS n FROM orders')[0].n
+    check('query builder: run shows grouped rows', await until(async () => (await qb.locator('.qb-result .g-row').count()) === Math.min(custCount, 200), 10000), String(await qb.locator('.qb-result .g-row').count()))
+    await shot(win, '46-query-builder.png')
+
+    // 차트: 쿼리 빌더 결과(이름 · 합계)를 막대 → 원
+    await qb.locator('.qb-result .result-bar button', { hasText: '차트' }).click()
+    check('chart: bars drawn', await until(async () => (await qb.locator('.chart-box svg path').count()) === Math.min(custCount, 200)))
+    await qb.locator('.chart-bar .seg button', { hasText: '원' }).click()
+    check('chart: pie with Other', await until(async () => (await qb.locator('.chart-box svg path').count()) === Math.min(custCount, 8) && (await qb.locator('.chart-legend > span').count()) === Math.min(custCount, 8)))
+    await shot(win, '47-chart.png')
+    const chartPng = path.join(out, 'chart.png')
+    await nextDialog('save', chartPng)
+    await qb.locator('.chart-bar button', { hasText: 'PNG' }).click()
+    check('chart: save PNG', await until(() => fs.existsSync(chartPng) && fs.readFileSync(chartPng).subarray(1, 4).toString() === 'PNG'))
+    await win.keyboard.press('Control+w')
+
+    // 시험 데이터: customers에 30행 (이메일 겹치지 않게)
+    const before = sql('SELECT COUNT(*) AS n FROM customers')[0].n
+    const emailsBefore = sql('SELECT COUNT(DISTINCT email) AS e FROM customers')[0].e
+    await menu(win.locator('.tree-row', { hasText: /^customers$/ }).first(), '시험 데이터 만들기…')
+    await win.waitForSelector('.dialog.fake-dialog .fake-cols tbody tr')
+    check('test data: generators guessed', (await win.locator('.dialog select[aria-label="email 만들 값"]').inputValue()) === 'email' && (await win.locator('.dialog select[aria-label="name 만들 값"]').inputValue()) === 'name')
+    await win.locator('.dialog.fake-dialog .field', { hasText: '행 수' }).locator('input').fill('30')
+    await win.locator('.dialog.fake-dialog .fake-foot button', { hasText: '미리 보기' }).click()
+    check('test data: preview', await until(async () => (await win.locator('.dialog .fake-preview tbody tr').count()) === 10))
+    await shot(win, '48-test-data.png')
+    await submit()
+    check('test data: inserted', await until(() => sql('SELECT COUNT(*) AS n FROM customers')[0].n === before + 30, 10000) && sql('SELECT COUNT(DISTINCT email) AS e FROM customers')[0].e === emailsBefore + 30, `${before} → ${sql('SELECT COUNT(*) AS n FROM customers')[0].n}`)
+
+    // 저장한 작업: customers 내보내기(CSV)를 작업으로 저장 → "작업" 탭에서 실행 → 날짜가 붙은 파일
+    await win.locator('.tab', { hasText: 'customers' }).click()
+    await win.locator('.tab-pane:visible .data-bar button', { hasText: '내보내기' }).click()
+    await win.locator('.dialog .seg button', { hasText: 'CSV' }).click()
+    await win.locator('.dialog .dialog-foot button', { hasText: '작업으로 저장' }).click()
+    await win.waitForSelector('.dialog input')
+    await nextDialog('save', path.join(out, 'task-customers_{date}.csv'))
+    await submit()
+    check('task saved', await until(async () => (await win.locator('.toast', { hasText: '작업으로 저장했어요' }).count()) > 0))
+    await win.locator('.panel-tab', { hasText: '작업' }).click()
+    await win.waitForSelector('.task-item')
+    await shot(win, '49-tasks.png')
+    await win.locator('.task-item button[aria-label$="실행"]').first().click()
+    const taskFile = () => fs.readdirSync(out).find((f) => /^task-customers_\d{8}-\d{6}\.csv$/.test(f))
+    check('task run writes a dated file', await until(() => !!taskFile(), 10000) && fs.readFileSync(path.join(out, taskFile()), 'utf8').trim().split(/\r?\n/).length === sql('SELECT COUNT(*) AS n FROM customers')[0].n + 1, String(taskFile()))
+    check('task shows last run', await until(async () => (await win.locator('.task-run.ok').count()) === 1))
+    await win.locator('.panel-tab', { hasText: '탐색기' }).click()
+
+    // SSH 에이전트 로그인 고르기 (접속 창)
+    await win.locator('.side-tools button[title="새 연결"]').click()
+    await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
+    await win.locator('.dialog .seg button', { hasText: 'SSH 터널' }).click()
+    await win.locator('.dialog .check', { hasText: 'SSH 터널로 연결' }).click()
+    await win.locator('.dialog .hop-box.main .field', { hasText: '인증 방식' }).locator('select').selectOption('agent')
+    check('ssh agent auth option', (await win.locator('.dialog .hop-box.main', { hasText: 'SSH 에이전트' }).count()) === 1 && (await win.locator('.dialog .hop-box.main input[type=password]').count()) === 0)
+    check('ssh config import button', (await win.locator('.dialog button', { hasText: 'SSH 설정에서 가져오기' }).count()) === 1)
+    await win.keyboard.press('Escape')
+  }
+
   // ── DuckDB: 처음 연결할 때 엔진 받기(지문 확인) → 표 만들기 → 데이터 고치기 ──
   await win.locator('.side-tools button[title="새 연결"]').click()
   await win.locator('.driver-card', { hasText: 'DuckDB' }).click()

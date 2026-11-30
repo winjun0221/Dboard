@@ -1,13 +1,13 @@
 // 왼쪽 탐색기: 접속 → DB → (스키마) → 표·뷰 묶음 → 표 → 열·인덱스. 펼칠 때 읽고, 새로고침 전까지 기억
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import {
-  ChevronRight, ChevronsDownUp, Columns3, Copy, Database, DatabaseBackup, Eraser, Eye, FilePlay, ScrollText, FileCode2, FilePlus2, Folder, FolderTree, KeyRound, ListTree, LoaderCircle, Pencil, PencilRuler, PenLine, Plug, Plus, RefreshCw, Search, SquareTerminal, Table2, Trash2, Unplug, Upload, X, Download, Workflow, SquareFunction, Zap, ListOrdered, CalendarClock, Activity, FolderInput, FolderMinus, Network, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users, Package, Lock, Wrench } from 'lucide-react'
+  ChevronRight, ChevronsDownUp, Columns3, Copy, Database, DatabaseBackup, Eraser, Eye, FilePlay, ScrollText, FileCode2, FilePlus2, Folder, FolderTree, KeyRound, ListTree, LoaderCircle, Pencil, PencilRuler, PenLine, Plug, Plus, RefreshCw, Search, SquareTerminal, Table2, Trash2, Unplug, Upload, X, Download, Workflow, SquareFunction, Zap, ListOrdered, CalendarClock, Activity, FolderInput, FolderMinus, Network, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users, Package, Lock, Wrench, Shapes, Link2, Globe, Puzzle, Layers, HardDrive, RefreshCcw, Dices, Blocks } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { dropExtraSql, objectSql, type ObjectAction } from '../../../shared/alter'
 import { quoteIdent, selectTop } from '../../../shared/dialect'
 import { features } from '../../../shared/features'
 import { dialectOf, EXTRA_KINDS, type ConnectionInfo, type DbObject, type ExtraKind, type ExtraObject, type ObjectKind, type TableRef } from '../../../shared/types'
-import { api, errorText, useColumns, useDatabases, useExtras, useIndexes, useObjects, useRefreshConn, useSchemas } from '../api'
+import { api, errorText, useColumns, useDatabases, useExtras, useIndexes, useObjects, usePartitions, useRefreshConn, useSchemas, useTablespaces } from '../api'
 import { defaultContext, useWs } from '../ws'
 import { useUi, type MenuItem } from '../ui'
 import { t, tk } from '../i18n'
@@ -21,6 +21,7 @@ import { RenameDialog } from '../dialogs/RenameDialog'
 import { SessionsDialog } from '../dialogs/SessionsDialog'
 import { MaintenanceDialog } from '../dialogs/MaintenanceDialog'
 import { DataCompareDialog } from '../dialogs/DataCompareDialog'
+import { FakeDataDialog } from '../dialogs/FakeDataDialog'
 import { CompareDialog } from '../dialogs/CompareDialog'
 import { TransferDialog } from '../dialogs/TransferDialog'
 import { SearchDialog } from '../dialogs/SearchDialog'
@@ -119,8 +120,8 @@ const EXPAND_KEY = 'dboard.tree.expanded'
 /** 들여쓰기: 줄 깊이 + 접속 폴더 안이면 한 칸 더 (--tree-indent) */
 const pad = (px: number): CSSProperties => ({ paddingLeft: `calc(${px}px + var(--tree-indent, 0px))` })
 
-const EXTRA_LABEL: Record<ExtraKind, string> = { procedure: tk('프로시저'), function: tk('함수'), package: tk('패키지'), trigger: tk('트리거'), sequence: tk('시퀀스'), event: tk('이벤트') }
-const EXTRA_ICON = { procedure: Workflow, function: SquareFunction, package: Package, trigger: Zap, sequence: ListOrdered, event: CalendarClock }
+const EXTRA_LABEL: Record<ExtraKind, string> = { procedure: tk('프로시저'), function: tk('함수'), package: tk('패키지'), trigger: tk('트리거'), sequence: tk('시퀀스'), event: tk('이벤트'), type: tk('타입'), domain: tk('도메인'), synonym: tk('시노님'), dblink: tk('DB 링크'), extension: tk('확장') }
+const EXTRA_ICON: Record<ExtraKind, typeof Workflow> = { procedure: Workflow, function: SquareFunction, package: Package, trigger: Zap, sequence: ListOrdered, event: CalendarClock, type: Shapes, domain: Shapes, synonym: Link2, dblink: Globe, extension: Puzzle }
 
 function loadExpanded(): Set<string> {
   try {
@@ -457,6 +458,7 @@ function ConnNode({ c, folders, ctx }: { c: ConnectionInfo; folders: string[]; c
       {open && dbs.error && <ErrorRow depth={1} error={dbs.error} />}
       {open && dbs.data && dbList.length === 0 && <Empty depth={1}>{t('DB가 없어요')}</Empty>}
       {open && dbs.data && dbList.map((db) => <DbNode key={db} c={c} db={db} hasSchemas={dbs.data!.hasSchemas} ctx={ctx} />)}
+      {open && dbs.data && features(dialectOf(c.driver)).server && <TablespaceFolder c={c} ctx={ctx} />}
     </>
   )
 }
@@ -474,6 +476,7 @@ function DbNode({ c, db, hasSchemas, ctx }: { c: ConnectionInfo; db: string; has
     { label: t('새 SQL 편집기'), icon: SquareTerminal, onClick: () => ws.openEditor(c.id, { db, schema: hasSchemas ? def.schema : '' }) },
     !hasSchemas && { label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, '') },
     !hasSchemas && { label: t('ER 다이어그램'), icon: Network, onClick: () => ws.openEr(c.id, db, '') },
+    !hasSchemas && { label: t('쿼리 빌더'), icon: Blocks, onClick: async () => { if (await ws.ensureConnected(c.id)) ws.openQb(c.id, db, '') } },
     !hasSchemas && { label: t('스키마 비교…'), icon: GitCompareArrows, onClick: () => ct.compare(c, db, '') },
     !hasSchemas && { label: t('전체 검색…'), icon: FileSearch, onClick: () => tools.search(c, db, '') },
     !hasSchemas && { label: t('데이터 옮기기…'), icon: ArrowRightLeft, onClick: () => ct.transfer(c, db, '') },
@@ -507,6 +510,7 @@ function SchemaNode({ c, db, schema, ctx }: { c: ConnectionInfo; db: string; sch
     { label: t('새 SQL 편집기'), icon: SquareTerminal, onClick: () => ws.openEditor(c.id, { db, schema }) },
     { label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, schema) },
     { label: t('ER 다이어그램'), icon: Network, onClick: () => ws.openEr(c.id, db, schema) },
+    { label: t('쿼리 빌더'), icon: Blocks, onClick: async () => { if (await ws.ensureConnected(c.id)) ws.openQb(c.id, db, schema) } },
     { label: t('스키마 비교…'), icon: GitCompareArrows, onClick: () => ct.compare(c, db, schema) },
     { label: t('전체 검색…'), icon: FileSearch, onClick: () => tools.search(c, db, schema) },
     { label: t('데이터 옮기기…'), icon: ArrowRightLeft, onClick: () => ct.transfer(c, db, schema) },
@@ -532,12 +536,43 @@ function ObjectFolders({ c, db, schema, depth, ctx }: { c: ConnectionInfo; db: s
   const all = objs.data ?? []
   const match = (o: DbObject) => !ctx.filter || o.name.toLowerCase().includes(ctx.filter)
   const tables = all.filter((o) => o.kind === 'table' && match(o))
-  const views = all.filter((o) => o.kind === 'view' && match(o))
+  const views = all.filter((o) => o.kind === 'view' && !o.materialized && match(o))
+  const mviews = all.filter((o) => o.kind === 'view' && o.materialized && match(o))
   return (
     <>
       <Folder2 c={c} db={db} schema={schema} kind="table" items={tables} depth={depth} ctx={ctx} />
       <Folder2 c={c} db={db} schema={schema} kind="view" items={views} depth={depth} ctx={ctx} />
+      {mviews.length > 0 && <Folder2 c={c} db={db} schema={schema} kind="view" materialized items={mviews} depth={depth} ctx={ctx} />}
       <ExtraFolders c={c} db={db} schema={schema} depth={depth} ctx={ctx} />
+    </>
+  )
+}
+
+/** 구체화 뷰 새로 고침 문장 (못 하는 DB는 null — ClickHouse는 저절로) */
+function refreshSql(d: ReturnType<typeof dialectOf>, ref: TableRef): string | null {
+  if (d === 'postgres') return `REFRESH MATERIALIZED VIEW ${quoteIdent(d, ref.schema)}.${quoteIdent(d, ref.table)}`
+  if (d === 'oracle') return `BEGIN DBMS_MVIEW.REFRESH('${(ref.schema + '.' + ref.table).replace(/'/g, "''")}'); END;`
+  return null
+}
+
+/** 접속 아래 테이블스페이스 (있을 때만, 서버 단위) */
+function TablespaceFolder({ c, ctx }: { c: ConnectionInfo; ctx: TreeCtx }) {
+  const k = `ts:${c.id}`
+  const ts = useTablespaces(c.id, true)
+  const open = ctx.expanded.has(k)
+  if (!ts.data?.length) return null
+  const size = (n: number | null) => (n === null ? '' : n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : `${Math.max(1, Math.round(n / (1 << 20)))} MB`)
+  return (
+    <>
+      <Row depth={1} k={k} ctx={ctx} meta={{ connId: c.id }} icon={<HardDrive className="folder-icon" />} label={t('테이블스페이스')} extra={<span className="count">{ts.data.length}</span>} expandable />
+      {open && ts.data.map((x) => (
+        <div key={x.name} className="tree-row leaf" style={pad(4 + 2 * 16)} title={[x.detail, size(x.size)].filter(Boolean).join(' · ')}>
+          <span className="tree-chev none" />
+          <span className="tree-icon"><HardDrive className="ts-icon" /></span>
+          <span className="tree-label ellipsis">{x.name}</span>
+          <span className="tree-extra mono muted">{size(x.size)}</span>
+        </div>
+      ))}
     </>
   )
 }
@@ -625,16 +660,16 @@ function ExtraNode({ c, db, schema, x, depth, ctx }: { c: ConnectionInfo; db: st
   )
 }
 
-function Folder2({ c, db, schema, kind, items, depth, ctx }: { c: ConnectionInfo; db: string; schema: string; kind: ObjectKind; items: DbObject[]; depth: number; ctx: TreeCtx }) {
+function Folder2({ c, db, schema, kind, materialized, items, depth, ctx }: { c: ConnectionInfo; db: string; schema: string; kind: ObjectKind; materialized?: boolean; items: DbObject[]; depth: number; ctx: TreeCtx }) {
   const ws = useWs()
   const ui = useUi()
-  const k = `f:${c.id}:${db}:${schema}:${kind}`
+  const k = `f:${c.id}:${db}:${schema}:${materialized ? 'mview' : kind}`
   const menu = kind === 'table' ? (e: MouseEvent) => ui.menu(e, [{ label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, schema) }]) : undefined
   // 찾기 중에는 묶음을 펼친 것으로
   const open = ctx.expanded.has(k) || (!!ctx.filter && items.length > 0)
   return (
     <>
-      <Row depth={depth} k={k} ctx={ctx} meta={{ connId: c.id, db, schema }} icon={<Folder className="folder-icon" />} label={kind === 'table' ? t('표') : t('뷰')} extra={<span className="count">{items.length}</span>} expandable onMenu={menu} />
+      <Row depth={depth} k={k} ctx={ctx} meta={{ connId: c.id, db, schema }} icon={<Folder className="folder-icon" />} label={kind === 'table' ? t('표') : materialized ? t('구체화 뷰') : t('뷰')} extra={<span className="count">{items.length}</span>} expandable onMenu={menu} />
       {open && items.map((o) => <ObjectNode key={o.name} c={c} ref2={{ db, schema, table: o.name }} obj={o} depth={depth + 1} ctx={ctx} />)}
     </>
   )
@@ -658,10 +693,32 @@ function ObjectNode({ c, ref2, obj, depth, ctx }: { c: ConnectionInfo; ref2: Tab
       { label: t('데이터 보기'), icon: Table2, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'data') },
       { label: t('구조 (열)'), icon: Columns3, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'columns') },
       { label: t('DDL 보기'), icon: FileCode2, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'ddl') },
+      obj.materialized && refreshSql(dialectOf(c.driver), ref2) && { label: t('구체화 뷰 새로 고침…'), icon: RefreshCcw, disabled: c.readOnly === true, onClick: () => {
+        const sql = refreshSql(dialectOf(c.driver), ref2)!
+        ui.open((close) => (
+          <DdlDialog title={t('구체화 뷰 새로 고침: {name}', { name: obj.name })} driver={c.driver} statements={[sql]} production={c.production === true} submitLabel={t('새로 고침')}
+            warnings={[]}
+            onClose={close}
+            onSubmit={async () => {
+              try {
+                await api.runDdl(c.id, ref2.db, ref2.schema, [sql])
+              } catch (err) {
+                ui.notify(errorText(err), 'error')
+                return
+              }
+              close()
+              ui.notify(t('새로 고쳤어요: {name}', { name: obj.name }), 'success')
+              void qc.invalidateQueries({ queryKey: ['table-data', c.id] })
+            }}
+          />
+        ))
+      } },
       !isView && { label: t('표 설계'), icon: PencilRuler, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'design') },
       !isView && { label: t('ER 다이어그램 (관련 표)'), icon: Network, onClick: () => ws.openEr(c.id, ref2.db, ref2.schema, obj.name) },
+      { label: t('쿼리 빌더로 열기'), icon: Blocks, onClick: async () => { if (await ws.ensureConnected(c.id)) ws.openQb(c.id, ref2.db, ref2.schema, obj.name) } },
       !isView && { label: t('데이터 옮기기…'), icon: ArrowRightLeft, onClick: () => ct.transfer(c, ref2.db, ref2.schema, obj.name) },
       !isView && { label: t('데이터 비교…'), icon: GitCompareArrows, onClick: async () => { if (await ws.ensureConnected(c.id)) ct.dataCompare(c, ref2) } },
+      !isView && { label: t('시험 데이터 만들기…'), icon: Dices, disabled: c.readOnly === true, onClick: async () => { if (await ws.ensureConnected(c.id)) ui.open((close) => <FakeDataDialog conn={c} target={ref2} onClose={close} onDone={() => void qc.invalidateQueries({ queryKey: ['table-data', c.id] })} />) } },
       !isView && { label: t('유지 보수…'), icon: Wrench, onClick: async () => { if (await ws.ensureConnected(c.id)) ui.open((close) => <MaintenanceDialog conn={c} target={{ ...ref2, table: obj.name }} onClose={close} />) } },
       'sep',
       { label: t('SELECT 문으로 새 편집기'), icon: SquareTerminal, onClick: () => ws.openEditor(c.id, { db: ref2.db, schema: ref2.schema, text: selectSql() }) },
@@ -689,7 +746,7 @@ function ObjectNode({ c, ref2, obj, depth, ctx }: { c: ConnectionInfo; ref2: Tab
         ctx={ctx}
         meta={{ connId: c.id, db: ref2.db, schema: ref2.schema, table: obj.name, kind: obj.kind }}
         chevronOnly
-        icon={isView ? <Eye className="view-icon" /> : <Table2 className="table-icon" />}
+        icon={obj.materialized ? <Layers className="view-icon" /> : isView ? <Eye className="view-icon" /> : <Table2 className="table-icon" />}
         label={obj.name}
         title={`${obj.comment ? obj.comment + '\n' : ''}${t('더블클릭: 데이터 열기 · 화살표: 열·인덱스 보기')}`}
         expandable
@@ -710,6 +767,10 @@ function TableChildren({ c, ref2, isView, depth, ctx }: { c: ConnectionInfo; ref
   const cols = useColumns(c.id, ref2, colsOpen)
   const idxOpen = ctx.expanded.has(ki)
   const idx = useIndexes(c.id, ref2, idxOpen && !isView)
+  // 파티션은 표를 펼칠 때 읽어서 있으면 묶음을 보여 준다
+  const kp = 'tp:' + base
+  const parts = usePartitions(c.id, ref2, !isView)
+  const partsOpen = ctx.expanded.has(kp)
   return (
     <>
       <Row depth={depth} k={kc} ctx={ctx} meta={{ connId: c.id, db: ref2.db, schema: ref2.schema, table: ref2.table, kind: isView ? 'view' : 'table' }} open={colsOpen} onToggle={() => ctx.toggle(kc)} icon={<Columns3 />} label={t('열|column')} extra={cols.data && <span className="count">{cols.data.length}</span>} expandable loading={cols.isFetching} />
@@ -735,6 +796,19 @@ function TableChildren({ c, ref2, isView, depth, ctx }: { c: ConnectionInfo; ref
               <span className="tree-extra mono muted">{ix.unique && !ix.primary ? 'UNIQUE ' : ''}({ix.columns.join(', ')})</span>
             </div>
           ))}
+          {!!parts.data?.parts.length && (
+            <>
+              <Row depth={depth} k={kp} ctx={ctx} meta={{ connId: c.id, db: ref2.db, schema: ref2.schema, table: ref2.table, kind: 'table' }} icon={<Layers />} label={t('파티션')} title={parts.data.method} extra={<span className="count">{parts.data.parts.length}</span>} expandable />
+              {partsOpen && parts.data.parts.map((p) => (
+                <div key={p.name} className="tree-row leaf" style={pad(4 + (depth + 1) * 16)} title={[p.bound, p.rows !== null ? t('약 {n}행', { n: p.rows.toLocaleString() }) : ''].filter(Boolean).join('\n')}>
+                  <span className="tree-chev none" />
+                  <span className="tree-icon"><Layers className="part-icon" /></span>
+                  <span className="tree-label ellipsis">{p.name}</span>
+                  <span className="tree-extra mono muted">{p.bound}</span>
+                </div>
+              ))}
+            </>
+          )}
         </>
       )}
     </>

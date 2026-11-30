@@ -10,14 +10,16 @@ import { resolveLang, setLang, t } from '../shared/i18n'
 import { features } from '../shared/features'
 import { isReadOnlyQuery } from '../shared/sql'
 import { decodeText, detectEncoding } from '../shared/csv'
-import { API_METHODS, dialectOf, EXTRA_KINDS, isFileDriver, type Api, type AppSettings, type ScriptEntry, type SqlFile, type ConnectionConfig, type SecretName, type SecretsInput, type MaintResult, type StatementResult } from '../shared/types'
+import { API_METHODS, dialectOf, EXTRA_KINDS, isFileDriver, type Api, type AppSettings, type ScriptEntry, type SqlFile, type ConnectionConfig, type SecretName, type SecretsInput, type MaintResult, type StatementResult, type TaskRun } from '../shared/types'
 import { maintenanceOps, maintenanceSql } from '../shared/maintenance'
 import { applyDiff, compareData, diffSql, type DataDiff } from './datacompare'
+import { readSshConfigHosts } from './sshconfig'
+import { insertFake, previewFake } from './fakedata'
 import { Manager, type Resolved } from './conn'
 import { setSqliteWorkerCode } from './drivers/sqlite'
 import {
   allowFile, checkBool, checkCell, checkChanges, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
-  checkName, checkObject, checkOneOf, checkPickedFile, checkRef, checkSecrets, checkSort, checkSql, checkTabKey, checkText, checkUserAction, validateForConnect,
+  checkFakeSpec, checkTask, checkName, checkObject, checkOneOf, checkPickedFile, checkRef, checkSecrets, checkSort, checkSql, checkTabKey, checkText, checkUserAction, validateForConnect,
 } from './guard'
 import * as dump from './dump'
 import { compareSchemas } from './compare'
@@ -400,6 +402,7 @@ const handlers: Handlers = {
     const r = await dialog.showOpenDialog(win!, { title: t('SSH 개인 키 고르기'), defaultPath: fs.existsSync(dir) ? dir : os.homedir(), properties: ['openFile', 'showHiddenFiles'] })
     return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
   },
+  sshConfigHosts: async () => readSshConfigHosts(),
   pickCertFile: async (kind) => {
     const folder = checkOneOf(kind, ['file', 'folder'] as const) === 'folder'
     const r = await dialog.showOpenDialog(win!, {
@@ -712,6 +715,102 @@ const handlers: Handlers = {
     }
   },
 
+  listTasks: async () => store.tasks(),
+  saveTask: async (task) => store.saveTask(checkTask(task)),
+  deleteTask: async (id) => store.deleteTask(checkId(id)),
+  pickTaskFile: async (name, ext) => {
+    const e = checkOneOf(ext, ['csv', 'xlsx', 'json', 'md', 'html', 'xml', 'txt', 'sql'] as const)
+    return saveAs(t('작업이 쓸 파일'), `${checkText(name, 200)}.${e}`, EXPORT_FILTERS[e] ?? SQL_FILTER)
+  },
+  runTask: async (id, tabKey) => {
+    const task = store.tasks().find((x) => x.id === checkId(id))
+    if (!task) throw new Error(t('작업을 찾지 못했어요'))
+    const key = checkTabKey(tabKey)
+    // 파일 이름의 {date} → 실행한 날짜·시각
+    const now = new Date()
+    const p2 = (n: number) => String(n).padStart(2, '0')
+    const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`
+    const fileOf = (f: string) => f.replace(/\{date\}/g, stamp)
+    const t0 = performance.now()
+    let run: TaskRun
+    transfers.add(key)
+    transferCancels.delete(key)
+    const cancelled = () => transferCancels.has(key)
+    try {
+      let message = ''
+      let ok = true
+      if (task.export) {
+        const e = task.export
+        const live = manager.get(e.connId)
+        const file = fileOf(e.file)
+        const rows = await ops.exportTable(live, e.ref, e.filter, e.order, file, { ...e.options, table: e.options.table || e.ref.table })
+        message = t('{n}행을 썼어요: {file}', { n: rows, file })
+      } else if (task.dump) {
+        const e = task.dump
+        const live = manager.get(e.connId)
+        const file = fileOf(e.file)
+        const s = await manager.editorSession(e.connId, key, e.db, e.schema)
+        const r = await dump.writeDump(s, live.mod, e.db || live.defaultDb, e.schema, e.objects, file, e.options, { conn: live.config.name, version: live.version })
+        message = t('덤프를 저장했어요 (표 {t}개 · 뷰 {v}개 · {n}행): {path}', { t: r.tables, v: r.views, n: r.rows, path: file })
+      } else if (task.transfer) {
+        const e = task.transfer
+        checkWritable(e.dstConn, t('데이터를 옮길'))
+        const la = manager.get(e.srcConn)
+        const lb = manager.get(e.dstConn)
+        const ss = await manager.editorSession(e.srcConn, key + '-src', e.srcDb || la.defaultDb, e.srcSchema)
+        const ds = await manager.editorSession(e.dstConn, key, e.dstDb || lb.defaultDb, e.dstSchema)
+        const r = await transferData({ mod: la.mod, s: ss, db: e.srcDb || la.defaultDb, schema: e.srcSchema, o: metaOpts(e.srcConn) }, { mod: lb.mod, s: ds, db: e.dstDb || lb.defaultDb, schema: e.dstSchema, o: metaOpts(e.dstConn) }, e.tables, e.options, cancelled)
+        const failed = r.tables.filter((x) => x.error)
+        ok = failed.length === 0
+        message = t('표 {n}개 · {rows}행을 옮겼어요', { n: r.tables.length - failed.length, rows: r.tables.reduce((s, x) => s + (x.rows ?? 0), 0) }) + (failed.length ? ' · ' + t('실패 {n}개: {names}', { n: failed.length, names: failed.map((x) => x.name).join(', ') }) : '')
+      } else if (task.compare) {
+        const e = task.compare
+        const la = manager.get(e.srcConn)
+        const lb = manager.get(e.dstConn)
+        const ss = await manager.editorSession(e.srcConn, key + '-src', e.src.db || la.defaultDb, e.src.schema)
+        const ds = await manager.editorSession(e.dstConn, key, e.dst.db || lb.defaultDb, e.dst.schema)
+        const { result, diff } = await compareData({ mod: la.mod, s: ss, ref: e.src }, { mod: lb.mod, s: ds, ref: e.dst }, { key: e.key, columns: [], sample: 0 }, cancelled)
+        const want = (e.apply.insert ? result.inserts : 0) + (e.apply.update ? result.updates : 0) + (e.apply.delete ? result.deletes : 0)
+        if (want > 0) {
+          checkWritable(e.dstConn, t('데이터를 바꿀'))
+          const a = await applyDiff(diff, ds, e.apply, cancelled)
+          message = t('적용했어요: 넣기 {i} · 고치기 {u} · 지우기 {d}', { i: a.inserted, u: a.updated, d: a.deleted })
+        } else message = t('같음 {s} · 원본에만 {i} · 다름 {u} · 대상에만 {d} — 적용할 것이 없어요', { s: result.same, i: result.inserts, u: result.updates, d: result.deletes })
+      }
+      run = { at: Date.now(), ok, message, ms: Math.round(performance.now() - t0) }
+    } catch (e) {
+      run = { at: Date.now(), ok: false, message: e instanceof Error ? e.message : String(e), ms: Math.round(performance.now() - t0) }
+    } finally {
+      transfers.delete(key)
+      transferCancels.delete(key)
+      await manager.closeEditor(key)
+      await manager.closeEditor(key + '-src')
+    }
+    store.saveTask({ ...task, lastRun: run })
+    return run
+  },
+  fakeData: async (id, ref, spec, preview, tabKey) => {
+    const cid = checkConnId(id)
+    const r = checkRef(ref)
+    const sp = checkFakeSpec(spec)
+    const live = manager.get(cid)
+    const key = checkTabKey(tabKey)
+    if (!preview) checkWritable(cid, t('데이터를 넣을'))
+    transfers.add(key)
+    transferCancels.delete(key)
+    const t0 = performance.now()
+    try {
+      const s = await manager.editorSession(cid, key, r.db || live.defaultDb, r.schema)
+      if (preview === true) return { ...(await previewFake(live.mod, s, r, sp)), inserted: 0 }
+      const n = await insertFake(live.mod, s, r, sp, () => transferCancels.has(key))
+      store.addHistory({ at: Date.now(), connId: cid, connName: live.config.name, db: r.db || live.defaultDb, sql: t('-- 시험 데이터 {n}행: {table}', { n, table: r.table }), ms: Math.round(performance.now() - t0), rows: n, error: null })
+      return { columns: [], rows: [], inserted: n }
+    } finally {
+      transfers.delete(key)
+      transferCancels.delete(key)
+      await manager.closeEditor(key)
+    }
+  },
   runMaintenance: async (id, tabKey, ref, ops) => {
     const cid = checkConnId(id)
     const key = checkTabKey(tabKey)
@@ -791,6 +890,15 @@ const handlers: Handlers = {
     const s = await manager.editorSession(cid, checkTabKey(tabKey), checkName(db), checkName(schema))
     await s.setManualCommit(checkBool(manual ?? false) && features(live.mod.dialect).transactions)
     return explain(s, checkSql(sql))
+  },
+  partitions: async (id, ref) => {
+    const live = manager.get(checkConnId(id))
+    const r = checkRef(ref)
+    return live.mod.partitions ? live.mod.partitions(await live.metaSession(r.db), r) : { method: '', parts: [] }
+  },
+  tablespaces: async (id) => {
+    const live = manager.get(checkConnId(id))
+    return live.mod.tablespaces ? live.mod.tablespaces(await live.metaSession()) : []
   },
   foreignKeys: async (id, ref) => {
     const live = manager.get(checkConnId(id))

@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  ClipboardCopy, DatabaseBackup, Download, Filter, KeyRound, Link2, ListPlus, LoaderCircle, Lock, Pencil, Plus, RefreshCw, Save, Sigma, TableProperties, Trash2, Undo2, Upload, X, Eraser, FileCode2,
+  BarChart3, ClipboardCopy, DatabaseBackup, Download, Filter, KeyRound, Link2, ListPlus, LoaderCircle, Lock, Pencil, Plus, RefreshCw, Save, Sigma, TableProperties, Trash2, Undo2, Upload, X, Eraser, FileCode2,
 } from 'lucide-react'
 import type { Cell, ObjectKind, RowChange, SortKey, TableData, TableRef } from '../../../shared/types'
 import { dialectOf, isBin } from '../../../shared/types'
@@ -24,6 +24,8 @@ import { PreviewDialog } from '../dialogs/PreviewDialog'
 import { ValueDialog } from '../dialogs/ValueDialog'
 import { DumpDialog } from '../dialogs/DumpDialog'
 import { FkPickerDialog } from '../dialogs/FkPickerDialog'
+import { ResultChart } from '../components/ResultChart'
+import { saveTaskFlow } from '../components/TasksPanel'
 
 interface Pending {
   /** 원래 행 → 열 → 새 값 */
@@ -72,6 +74,7 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
   const fks = useQuery({ queryKey: ['fks', connId, target.db, target.schema, target.table], queryFn: () => api.foreignKeys(connId, target), enabled: isOn && objKind === 'table' })
   const [sel, setSel] = useState<Sel | null>(null)
   const [record, setRecord] = useState(false)
+  const [chart, setChart] = useState(false)
   const [recRow, setRecRow] = useState(0)
   const lastSeq = useRef<number | undefined>(undefined)
 
@@ -351,6 +354,10 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
       } catch (e) {
         ui.notify(errorText(e), 'error')
       }
+    }} onSaveTask={(o) => {
+      close()
+      const draft = { kind: 'export' as const, export: { connId, ref: target, filter, order, options: o, file: '' } }
+      void saveTaskFlow(ui, draft, t('{name} 내보내기', { name: target.table }), { ext: o.format, set: (file) => ({ ...draft, export: { ...draft.export, file } }) })
     }} />
   ))
 
@@ -425,10 +432,12 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
           </>
         )}
         <span className="spacer" />
+        <button className={`tbtn ${chart ? 'on' : ''}`} disabled={!data} title={t('가져온 행을 막대·선·원·점 그래프로')} onClick={() => { setChart(!chart); setRecord(false) }}><BarChart3 />{t('차트')}</button>
         <button className={`tbtn ${record ? 'on' : ''}`} disabled={!data} title={t('고른 행을 세로로 보기 (열 이름 · 값)')} onClick={() => {
           if (!record) setRecRow(sel?.r0 ?? 0)
           else window.setTimeout(() => grid.current?.select(recRow, sel?.c0 ?? 0), 30)
           setRecord(!record)
+          setChart(false)
         }}><TableProperties />{t('세로 보기')}</button>
         <span className="bar-sep" />
         <button className="tbtn" onClick={doExport} disabled={!data} title={t('CSV·엑셀·JSON 등으로 내보내기')}><Download />{t('내보내기')}</button>
@@ -437,7 +446,9 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
       </div>
       {keyKind === 'all' && !readOnly && <div className="banner warn"><KeyRound />{t('기본 키가 없는 표예요. 고치거나 지울 때 모든 열 값이 같은 행 하나를 찾아요.')}</div>}
       {error && <div className="banner error">{error}</div>}
-      {data && record ? (
+      {data && chart ? (
+        <ResultChart columns={data.columns} rows={base} name={target.table} />
+      ) : data && record ? (
         <RecordView
           columns={columns}
           row={recRow}

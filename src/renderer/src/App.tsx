@@ -2,8 +2,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  Database, Eye, FileCode2, History, PanelLeftClose, PanelLeftOpen, Plus, SquareTerminal, Table2, X, Network,
-} from 'lucide-react'
+  Database, Eye, FileCode2, History, PanelLeftClose, PanelLeftOpen, Plus, SquareTerminal, Table2, X, Network, Blocks, ListChecks } from 'lucide-react'
 import { resolveLang, setLang, getLang, t } from './i18n'
 import { api, errorText, useSettings } from './api'
 import { UiProvider, useUi } from './ui'
@@ -11,12 +10,14 @@ import { useWs, WsProvider, type Tab } from './ws'
 import { Navigator } from './components/Navigator'
 import { HistoryPanel } from './components/HistoryPanel'
 import { ScriptsPanel } from './components/ScriptsPanel'
+import { TasksPanel } from './components/TasksPanel'
 import { Splitter, usePaneSize, clamp } from './components/Splitter'
 import { TitleBar } from './components/TitleBar'
 import { StatusBar } from './components/StatusBar'
 import { EditorTabView } from './views/EditorTab'
 import { TableTabView } from './views/TableTab'
 import { ErView } from './views/ErView'
+import { QueryBuilderView } from './views/QueryBuilderView'
 import { Welcome } from './views/Welcome'
 import { SettingsDialog } from './dialogs/SettingsDialog'
 import { displayName } from '../../shared/dialect'
@@ -41,6 +42,7 @@ export default function App() {
 
 export function tabTitle(tab: Tab): string {
   if (tab.kind === 'er') return t('ER: {name}', { name: tab.focus ?? (tab.schema || tab.db) })
+  if (tab.kind === 'qb') return t('쿼리 빌더: {name}', { name: tab.model?.tables[0]?.ref.table ?? (tab.schema || tab.db) })
   return tab.kind === 'editor' ? tab.title : tab.newTable ? t('새 표') : displayName(tab.ref)
 }
 
@@ -170,10 +172,13 @@ function Shell() {
                 <button className={`panel-tab ${ws.panel === 'history' ? 'on' : ''}`} role="tab" aria-selected={ws.panel === 'history'} onClick={() => ws.setPanel('history')}>
                   <History />{t('실행 기록')}
                 </button>
+                <button className={`panel-tab ${ws.panel === 'tasks' ? 'on' : ''}`} role="tab" aria-selected={ws.panel === 'tasks'} onClick={() => ws.setPanel('tasks')} title={t('저장한 작업')}>
+                  <ListChecks />{t('작업')}
+                </button>
                 <span className="spacer" />
                 <button className="icon-btn small" title={t('옆 칸 숨기기 (Ctrl+B)')} onClick={toggleSide}><PanelLeftClose /></button>
               </div>
-              {ws.panel === 'nav' ? <Navigator /> : ws.panel === 'scripts' ? <ScriptsPanel onOpenFile={actions.openFile} onNewEditor={actions.newEditor} /> : <HistoryPanel />}
+              {ws.panel === 'nav' ? <Navigator /> : ws.panel === 'scripts' ? <ScriptsPanel onOpenFile={actions.openFile} onNewEditor={actions.newEditor} /> : ws.panel === 'tasks' ? <TasksPanel /> : <HistoryPanel />}
             </aside>
             <Splitter dir="col" onReset={resetSideW} onDrag={(x) => {
               const left = body.current?.getBoundingClientRect().left ?? 0
@@ -186,7 +191,7 @@ function Shell() {
             {sideHidden && <button className="tab-side" title={t('옆 칸 보이기 (Ctrl+B)')} onClick={toggleSide}><PanelLeftOpen /></button>}
             {ws.tabs.map((tab) => {
               const c = ws.conn(tab.connId)
-              const Icon = tab.kind === 'editor' ? SquareTerminal : tab.kind === 'er' ? Network : tab.objKind === 'view' ? Eye : Table2
+              const Icon = tab.kind === 'editor' ? SquareTerminal : tab.kind === 'er' ? Network : tab.kind === 'qb' ? Blocks : tab.objKind === 'view' ? Eye : Table2
               const on = ws.active === tab.id
               // 연결 색, 없고 운영 DB면 빨강
               const tint = c?.color || (c?.production ? '#e5484d' : '')
@@ -228,7 +233,7 @@ function Shell() {
             {showWelcome ? <Welcome actions={actions} /> : null}
             {ws.tabs.map((tab) => (
               <div key={tab.id} className="tab-pane" style={{ display: ws.active === tab.id ? 'flex' : 'none' }}>
-                {tab.kind === 'editor' ? <EditorTabView tab={tab} /> : tab.kind === 'er' ? <ErView tab={tab} active={ws.active === tab.id} /> : <TableTabView tab={tab} active={ws.active === tab.id} />}
+                {tab.kind === 'editor' ? <EditorTabView tab={tab} /> : tab.kind === 'er' ? <ErView tab={tab} active={ws.active === tab.id} /> : tab.kind === 'qb' ? <QueryBuilderView tab={tab} /> : <TableTabView tab={tab} active={ws.active === tab.id} />}
               </div>
             ))}
           </div>

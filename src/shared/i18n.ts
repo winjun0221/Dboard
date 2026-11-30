@@ -10,11 +10,12 @@ import main from './locales/en/main.json'
 import stage2 from './locales/en/stage2.json'
 import stage33 from './locales/en/stage33.json'
 import stage41 from './locales/en/stage41.json'
+import stage42 from './locales/en/stage42.json'
 
 export type Lang = 'ko' | 'en'
 export type LangSetting = 'auto' | Lang
 
-const EN: Record<string, string> = { ...main, ...dialogs, ...data, ...app, ...stage2, ...stage33, ...stage41 }
+const EN: Record<string, string> = { ...main, ...dialogs, ...data, ...app, ...stage2, ...stage33, ...stage41, ...stage42 }
 
 let current: Lang = 'ko'
 

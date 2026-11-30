@@ -494,6 +494,27 @@ export const mssqlDriver: DriverModule = {
     }
   },
 
+  partitions: async (s, ref) => {
+    const db = ref.db
+    const name = `${q(ref.schema || 'dbo')}.${q(ref.table)}`
+    const r = await s.query(
+      `SELECT CAST(p.partition_number AS nvarchar(10)), COALESCE(CONVERT(nvarchar(4000), rv.value), N''), p.rows, pf.name, pf.type_desc, pf.boundary_value_on_right
+       FROM ${sys(db, 'partitions')} p
+       JOIN ${sys(db, 'indexes')} i ON i.object_id = p.object_id AND i.index_id = p.index_id AND i.index_id IN (0, 1)
+       JOIN ${sys(db, 'partition_schemes')} ps ON ps.data_space_id = i.data_space_id
+       JOIN ${sys(db, 'partition_functions')} pf ON pf.function_id = ps.function_id
+       LEFT JOIN ${sys(db, 'partition_range_values')} rv ON rv.function_id = pf.function_id AND rv.boundary_id = p.partition_number
+       WHERE p.object_id = OBJECT_ID(@p1) ORDER BY p.partition_number`,
+      [`${db ? q(db) + '.' : ''}${name}`],
+    )
+    if (!r.rows.length) return { method: '', parts: [] }
+    const right = bool(r.rows[0][5])
+    return {
+      method: `${str(r.rows[0][4])} ${str(r.rows[0][3])}`,
+      parts: r.rows.map((x) => ({ name: t('파티션 {n}', { n: str(x[0]) }), bound: str(x[1]) ? `${right ? '<' : '<='} ${str(x[1])}` : '', rows: x[2] === null ? null : Number(x[2]) })),
+    }
+  },
+
   locks: async (s) => {
     const r = await s.query(
       `SELECT CAST(r.session_id AS varchar(10)), ws.login_name, COALESCE(wt.text, N''), CAST(r.blocking_session_id AS varchar(10)), COALESCE(bs.login_name, N''), COALESCE(bt.text, N''),
@@ -534,15 +555,44 @@ export const mssqlDriver: DriverModule = {
       `SELECT CAST(o.object_id AS nvarchar(20)), o.name, RTRIM(o.type), ISNULL(p.name, '')
        FROM ${sys(db, 'objects')} o JOIN ${sys(db, 'schemas')} s ON s.schema_id = o.schema_id
        LEFT JOIN ${sys(db, 'objects')} p ON p.object_id = o.parent_object_id
-       WHERE s.name = @p1 AND o.type IN ('P', 'FN', 'IF', 'TF', 'TR', 'SO') AND o.is_ms_shipped = 0 ORDER BY o.name`,
+       WHERE s.name = @p1 AND o.type IN ('P', 'FN', 'IF', 'TF', 'TR', 'SO', 'SN') AND o.is_ms_shipped = 0 ORDER BY o.name`,
       [schema || 'dbo'],
     )
-    const kindOf = (type: string) => (type === 'P' ? 'procedure' : type === 'TR' ? 'trigger' : type === 'SO' ? 'sequence' : 'function') as 'procedure' | 'trigger' | 'sequence' | 'function'
-    return r.rows.map((x) => ({ kind: kindOf(str(x[2])), name: str(x[1]), id: str(x[0]), table: str(x[3]), args: '' }))
+    const kindOf = (type: string) => (type === 'P' ? 'procedure' : type === 'TR' ? 'trigger' : type === 'SO' ? 'sequence' : type === 'SN' ? 'synonym' : 'function') as 'procedure' | 'trigger' | 'sequence' | 'function' | 'synonym'
+    // 사용자 타입 (별칭 타입 — 표 타입은 빼고)
+    const ty = await s.query(
+      `SELECT CAST(t.user_type_id AS nvarchar(20)), t.name FROM ${sys(db, 'types')} t JOIN ${sys(db, 'schemas')} s ON s.schema_id = t.schema_id
+       WHERE s.name = @p1 AND t.is_user_defined = 1 AND t.is_table_type = 0 ORDER BY t.name`,
+      [schema || 'dbo'],
+    )
+    return [
+      ...r.rows.map((x) => ({ kind: kindOf(str(x[2])), name: str(x[1]), id: str(x[0]), table: str(x[3]), args: '' })),
+      ...ty.rows.map((x) => ({ kind: 'type' as const, name: str(x[1]), id: 'type:' + str(x[0]), table: '', args: '' })),
+    ]
   },
 
   async source(s, db, schema, kind, id) {
+    if (kind === 'type') {
+      const m = /^type:(\d+)$/.exec(id)
+      if (!m) throw new Error(t('잘못된 요청'))
+      const r = await s.query(
+        `SELECT t.name, TYPE_NAME(t.system_type_id), t.max_length, t.precision, t.scale, t.is_nullable FROM ${sys(db, 'types')} t WHERE t.user_type_id = @p1`,
+        [Number(m[1])],
+      )
+      const x = r.rows[0]
+      if (!x) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
+      const base = str(x[1])
+      const len = Number(x[2])
+      const size = /char|binary/i.test(base) ? `(${len === -1 ? 'max' : /^n/i.test(base) ? len / 2 : len})` : /decimal|numeric/i.test(base) ? `(${str(x[3])}, ${str(x[4])})` : ''
+      return `CREATE TYPE ${q(schema || 'dbo')}.${q(str(x[0]))} FROM ${base}${size}${bool(x[5]) ? ' NULL' : ' NOT NULL'};`
+    }
     if (!/^-?\d+$/.test(id)) throw new Error(t('잘못된 요청'))
+    if (kind === 'synonym') {
+      const r = await s.query(`SELECT name, base_object_name FROM ${sys(db, 'synonyms')} WHERE object_id = @p1`, [Number(id)])
+      const x = r.rows[0]
+      if (!x) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
+      return `CREATE SYNONYM ${q(schema || 'dbo')}.${q(str(x[0]))} FOR ${str(x[1])};`
+    }
     if (kind === 'sequence') {
       const r = await s.query(
         `SELECT q.name, TYPE_NAME(q.system_type_id), CAST(q.start_value AS nvarchar(50)), CAST(q.increment AS nvarchar(50)), CAST(q.minimum_value AS nvarchar(50)),
