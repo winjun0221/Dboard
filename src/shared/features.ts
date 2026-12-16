@@ -55,5 +55,6 @@ export function defaultPlace(c: Pick<ConnectionConfig, 'driver' | 'database' | '
   if (k === 'oracle') return { db: c.database, schema: c.user.toUpperCase() }
   if (k === 'clickhouse') return { db: c.database || 'default', schema: '' }
   if (k === 'duckdb') return { db: duckCatalog(c.file), schema: 'main' }
+  if (k === 'files') return { db: 'memory', schema: 'main' }
   return { db: c.database, schema: '' }
 }

@@ -11,6 +11,8 @@ import {
   hoverTooltip, placeholder as placeholderExt, rectangularSelection,
 } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
+import { forceLinting, linter, lintGutter, type Diagnostic } from '@codemirror/lint'
+import { lintSql, type LintIssue } from '../../../shared/sqllint'
 import { dialectOf, type DriverKind } from '../../../shared/types'
 import { columnCompletion, templateCompletion } from './sqlComplete'
 import { t } from '../i18n'
@@ -36,7 +38,7 @@ export interface NameInfo {
 }
 
 // ClickHouse는 따옴표(`)·# 주석이 MySQL과 같고, DuckDB는 PostgreSQL에 가깝다
-const DIALECT: Record<DriverKind, SQLDialect> = { sqlite: SQLite, mysql: MySQL, mariadb: MariaSQL, postgres: PostgreSQL, mssql: MSSQL, oracle: PLSQL, clickhouse: MySQL, duckdb: PostgreSQL }
+const DIALECT: Record<DriverKind, SQLDialect> = { sqlite: SQLite, mysql: MySQL, mariadb: MariaSQL, postgres: PostgreSQL, mssql: MSSQL, oracle: PLSQL, clickhouse: MySQL, duckdb: PostgreSQL, files: PostgreSQL }
 
 /** 방언 + 자동 완성(lang-sql: 표·키워드·표.열 / 우리 것: 문장에 나온 표의 열) */
 const language = (driver: DriverKind, schema?: Record<string, string[]>) => [
@@ -93,6 +95,8 @@ export interface SqlEditorHandle {
   focus(): void
   /** 자동 완성 목록 닫기 */
   closePopups(): void
+  /** 서버 검사(SQL 검사) 결과를 밑줄로 — 글을 고치면 사라진다 */
+  setServerIssues(issues: LintIssue[]): void
 }
 
 export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeholder, onChange, onRun, onRunScript, onFormat, onExplain, onSave, onOpenName, onHoverName, handle }: {
@@ -122,6 +126,10 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
   const size = useRef(new Compartment())
   const ro = useRef(new Compartment())
   const cb = useRef({ onChange, onRun, onRunScript, onFormat, onExplain, onSave, onOpenName, onHoverName })
+  // 밑줄 검사: 탐색기 정보(schema)로 없는 표·열 + 서버 검사 결과
+  const lintInfo = useRef({ driver, schema })
+  lintInfo.current = { driver, schema }
+  const serverIssues = useRef<LintIssue[]>([])
   cb.current = { onChange, onRun, onRunScript, onFormat, onExplain, onSave, onOpenName, onHoverName }
 
   useEffect(() => {
@@ -204,8 +212,19 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
           size.current.of(EditorView.theme({ '&': { fontSize: fontSize + 'px' } })),
           ro.current.of([EditorState.readOnly.of(!!readOnly), EditorView.editable.of(!readOnly)]),
           EditorView.updateListener.of((u) => {
-            if (u.docChanged) cb.current.onChange?.(u.state.doc.toString())
+            if (u.docChanged) {
+              serverIssues.current = []
+              cb.current.onChange?.(u.state.doc.toString())
+            }
           }),
+          linter((v): Diagnostic[] => {
+            const text = v.state.doc.toString()
+            const local = text.length > 200_000 ? [] : lintSql(text, dialectOf(lintInfo.current.driver), lintInfo.current.schema)
+            return [...serverIssues.current, ...local]
+              .filter((x) => x.from <= text.length)
+              .map((x) => ({ from: x.from, to: Math.min(Math.max(x.to, x.from + 1), text.length), severity: x.severity, message: x.message }))
+          }, { delay: 700 }),
+          lintGutter(),
         ],
       }),
     })
@@ -237,7 +256,16 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
     if (v.state.doc.toString() !== initial) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: initial } })
   }, [initial, readOnly])
 
+  // 탐색기 정보가 바뀌면 다시 검사
+  useEffect(() => {
+    if (view.current) forceLinting(view.current)
+  }, [schema, driver])
+
   useImperativeHandle(handle, () => ({
+    setServerIssues: (issues) => {
+      serverIssues.current = issues
+      if (view.current) forceLinting(view.current)
+    },
     view: () => view.current,
     text: () => view.current?.state.doc.toString() ?? '',
     selection: () => {

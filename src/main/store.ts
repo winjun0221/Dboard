@@ -125,6 +125,29 @@ export class Store {
     return this.info(stored)
   }
 
+  // ───────── 마스터 비밀번호로 다시 감쌀 때 ─────────
+
+  /** 모든 접속의 비밀 값 (풀 수 없는 것은 뺌) */
+  exportSecrets(): Record<string, Record<string, string>> {
+    const out: Record<string, Record<string, string>> = {}
+    for (const c of this.readAll()) out[c.id] = this.secrets(c.id) as Record<string, string>
+    return out
+  }
+
+  /** 비밀 값을 지금 암호화로 다시 넣는다 (없는 접속은 무시) */
+  importSecrets(all: Record<string, Record<string, string>>) {
+    this.writeAll(this.readAll().map((c) => {
+      const plain = all[c.id] ?? {}
+      const secrets: Partial<Record<SecretName, string>> = {}
+      for (const [k, v] of Object.entries(plain)) if (isSecretName(k) && v) secrets[k] = this.crypto.encrypt(v)
+      return { ...c, secrets }
+    }))
+  }
+
+  clearSecrets() {
+    this.writeAll(this.readAll().map((c) => ({ ...c, secrets: {} })))
+  }
+
   remove(id: string) {
     this.writeAll(this.readAll().filter((c) => c.id !== id))
   }
@@ -151,7 +174,11 @@ export class Store {
     const list = this.tasks()
     const id = task.id || crypto.randomUUID()
     const old = list.find((x) => x.id === id)
-    const next: SavedTask = { ...task, id, lastRun: task.lastRun ?? old?.lastRun }
+    // 예약을 바꾸면 그때부터 센다 (실행 결과만 바꿀 때는 그대로)
+    const scheduleChanged = JSON.stringify(task.schedule ?? null) !== JSON.stringify(old?.schedule ?? null)
+    // 실행 결과는 더 나중 것 (화면이 들고 있던 옛 값으로 예약 실행 결과를 덮지 않게)
+    const lastRun = !task.lastRun ? old?.lastRun : !old?.lastRun || task.lastRun.at >= old.lastRun.at ? task.lastRun : old.lastRun
+    const next: SavedTask = { ...task, id, lastRun, savedAt: scheduleChanged || !old ? Date.now() : (old.savedAt ?? task.savedAt) }
     this.writeJson('tasks.json', { version: 1, tasks: old ? list.map((x) => (x.id === id ? next : x)) : [...list, next] })
     return next
   }

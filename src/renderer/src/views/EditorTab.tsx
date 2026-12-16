@@ -6,8 +6,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { format as formatSql } from 'sql-formatter'
 import {
   AlignLeft, CheckCheck, CircleAlert, CircleCheck, CircleCheckBig, Database, FolderTree, GitCommitHorizontal, History, ListTree, LoaderCircle, Lock, Play,
-  PlaySquare, Save, ShieldAlert, Square, Undo2,
-} from 'lucide-react'
+  PlaySquare, Save, ShieldAlert, Square, Undo2, Pin, X, SpellCheck } from 'lucide-react'
 import { dialectOf, type DriverKind, type ExplainResult, type StatementResult, type TableRef } from '../../../shared/types'
 import { bindParams, findParams, firstKeyword, isDangerous, isReadOnlyQuery, splitSql, statementAt } from '../../../shared/sql'
 import { defaultPlace, features } from '../../../shared/features'
@@ -46,7 +45,7 @@ interface RunItem {
 
 const DDL_WORDS = new Set(['CREATE', 'DROP', 'ALTER', 'RENAME', 'TRUNCATE', 'COMMENT'])
 const END_WORDS = new Set(['COMMIT', 'ROLLBACK', 'END', 'ABORT'])
-const FORMAT_LANG: Record<DriverKind, 'sqlite' | 'mysql' | 'mariadb' | 'postgresql' | 'transactsql' | 'plsql' | 'clickhouse' | 'duckdb'> = { sqlite: 'sqlite', mysql: 'mysql', mariadb: 'mariadb', postgres: 'postgresql', mssql: 'transactsql', oracle: 'plsql', clickhouse: 'clickhouse', duckdb: 'duckdb' }
+const FORMAT_LANG: Record<DriverKind, 'sqlite' | 'mysql' | 'mariadb' | 'postgresql' | 'transactsql' | 'plsql' | 'clickhouse' | 'duckdb'> = { files: 'duckdb', sqlite: 'sqlite', mysql: 'mysql', mariadb: 'mariadb', postgres: 'postgresql', mssql: 'transactsql', oracle: 'plsql', clickhouse: 'clickhouse', duckdb: 'duckdb' }
 
 /** 수동 커밋을 끄거나 닫을 때: 남은 변경을 커밋할지 롤백할지 */
 function TxEndDialog({ n, onClose, onPick }: { n: number; onClose: () => void; onPick: (commit: boolean) => void }) {
@@ -66,7 +65,11 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   const ed = useRef<SqlEditorHandle>(null)
   const split = useRef<HTMLDivElement>(null)
   const [runs, setRuns] = useState<RunItem[]>([])
-  const [view, setView] = useState<number | 'log' | 'plan'>('log')
+  const [checking, setChecking] = useState(false)
+  const [view, setView] = useState<number | 'log' | 'plan' | `pin:${number}`>('log')
+  // 고정한 결과: 다음에 실행해도 남는다 (편집기 탭을 닫으면 사라짐)
+  const [pinned, setPinned] = useState<{ id: number; label: string; sql: string; result: StatementResult }[]>([])
+  const pinSeq = useRef(0)
   const [plan, setPlan] = useState<{ sql: string; result?: ExplainResult; error?: string } | null>(null)
   const [planAsText, setPlanAsText] = useState(false)
   /** 수동 커밋에서 아직 커밋하지 않은 (데이터를 바꾸는) 문장 수 */
@@ -399,7 +402,34 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   }
 
   const dbList = dbs.data?.databases ?? []
+  /** SQL 검사: 실행 계획만 물어 오류를 밑줄로 (고른 부분이 있으면 그 부분만) */
+  const checkText = async () => {
+    const e = ed.current
+    if (!e) return
+    if (!(await ws.ensureConnected(tab.connId))) return
+    const sel = e.selection()
+    const base = sel.text.trim() ? sel.from : 0
+    const text = sel.text.trim() ? sel.text : e.text()
+    if (!text.trim()) return
+    setChecking(true)
+    try {
+      const r = await api.checkSql(tab.connId, tab.id, tab.db, tab.schema, text)
+      e.setServerIssues(r.issues.map((x) => ({ ...x, from: x.from + base, to: x.to + base })))
+      const skipped = r.skipped ? ' · ' + t('건너뜀 {n}개 (구조 바꾸기·쿼리 변수 등)', { n: r.skipped }) : ''
+      ui.notify(r.issues.length ? t('문장 {n}개 검사: 문제 {m}개 — 밑줄에 마우스를 올려 보세요', { n: r.checked, m: r.issues.length }) + skipped : t('문장 {n}개 검사: 문제가 없어요', { n: r.checked }) + skipped, r.issues.length ? 'error' : 'success')
+    } catch (err) {
+      ui.notify(errorText(err), 'error')
+    } finally {
+      setChecking(false)
+    }
+  }
   const resultTabs = runs.map((r, i) => ({ r, i })).filter((x) => x.r.result?.columns)
+  const resultLabel = (i: number) => t('결과 {n}', { n: resultTabs.findIndex((x) => x.i === i) + 1 })
+  /** 비교할 수 있는 결과: 이번 결과들 + 고정한 결과 */
+  const namedResults = () => [
+    ...resultTabs.map(({ r, i }) => ({ label: resultLabel(i), result: r.result! })),
+    ...pinned.map((p) => ({ label: p.label, result: p.result })),
+  ]
   const elapsed = running ? performance.now() - started : runs.reduce((n, r) => n + r.ms, 0)
   const errors = runs.filter((r) => r.error).length
 
@@ -418,6 +448,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
         <span className="bar-sep" />
         <button className="tbtn" onClick={formatText} title={t('SQL 줄 맞추기 — 고른 부분 또는 전체 (Ctrl+Shift+F)')}><AlignLeft />{t('정렬')}</button>
         <button className="tbtn" onClick={() => void showPlan()} disabled={running} title={t('실행하지 않고 실행 계획만 보기 (Ctrl+Shift+E)')}><ListTree />{t('실행 계획')}</button>
+        <button className="tbtn" onClick={() => void checkText()} disabled={running || checking} title={t('실행하지 않고 서버에 물어 문법·표·열·권한 오류를 미리 찾기 — 고른 부분 또는 전체')}>{checking ? <LoaderCircle className="spin" /> : <SpellCheck />}{t('검사')}</button>
         <span className="bar-sep" />
         {canTx && (
           <button className={`tbtn tx-mode ${manual ? 'manual' : ''}`} onClick={() => void toggleManual()} disabled={running}
@@ -449,7 +480,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
         {driver !== 'sqlite' && (
           <label className="ctx-pick" title={t('DB')}>
             <Database />
-            <select value={tab.db} onChange={(e) => ws.updateTab(tab.id, { db: e.target.value, schema: driver === 'postgres' ? 'public' : driver === 'duckdb' ? 'main' : tab.schema })} disabled={!isOn}>
+            <select value={tab.db} onChange={(e) => ws.updateTab(tab.id, { db: e.target.value, schema: driver === 'postgres' ? 'public' : driver === 'duckdb' || driver === 'files' ? 'main' : tab.schema })} disabled={!isOn}>
               {!tab.db && <option value="">{t('(DB 고르기)')}</option>}
               {tab.db && !dbList.includes(tab.db) && <option value={tab.db}>{tab.db}</option>}
               {dbList.map((x) => <option key={x} value={x}>{x}</option>)}
@@ -503,6 +534,12 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
                 {t('결과 {n}', { n: n + 1 })}<span className="count">{fmtNum(r.result!.rows.length)}{r.result!.truncated ? '+' : ''}</span>
               </button>
             ))}
+            {pinned.map((p) => (
+              <span key={p.id} className={`rtab pinned ${view === `pin:${p.id}` ? 'on' : ''}`} title={p.sql}>
+                <button type="button" className="rtab-main" onClick={() => setView(`pin:${p.id}`)}><Pin className="pin-icon" />{p.label}<span className="count">{fmtNum(p.result.rows.length)}</span></button>
+                <button type="button" className="rtab-x" aria-label={t('고정 풀기: {name}', { name: p.label })} title={t('고정 풀기')} onClick={() => { setPinned((x) => x.filter((y) => y.id !== p.id)); if (view === `pin:${p.id}`) setView('log') }}><X /></button>
+              </span>
+            ))}
             <button className={`rtab ${view === 'log' ? 'on' : ''}`} onClick={() => setView('log')}>
               {t('실행 로그')}{errors > 0 && <span className="count err">{errors}</span>}
             </button>
@@ -526,7 +563,12 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
                 : plan.result?.text !== null && plan.result?.text !== undefined ? <pre className="plan-text">{plan.result.text || t('(계획이 비어 있어요)')}</pre>
                   : plan.result?.result ? <ResultView result={plan.result.result} name={conn.name} dialect={d} fetchAll={null} exportAll={null} /> : null}
             </div>
-          ) : view === 'log' || view === 'plan' || !runs[view]?.result ? (
+          ) : typeof view === 'string' && view.startsWith('pin:') && pinned.some((p) => `pin:${p.id}` === view) ? (
+            (() => {
+              const p = pinned.find((x) => `pin:${x.id}` === view)!
+              return <ResultView key={view} result={p.result} name={conn.name} dialect={d} fetchAll={null} exportAll={null} label={p.label} compareWith={namedResults().filter((x) => x.result !== p.result)} />
+            })()
+          ) : typeof view !== 'number' || !runs[view]?.result ? (
             <div className="run-log">
               {runs.length === 0 && !running && (
                 <div className="log-empty">
@@ -551,7 +593,14 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
               {running && <div className="log-item running"><LoaderCircle className="spin" /><span className="muted">{t('실행 중…')}</span></div>}
             </div>
           ) : (
-            <ResultView key={view} result={runs[view].result!} name={conn.name} dialect={d} fetchAll={fetchAllFor(view)} exportAll={exportAllFor(view)} />
+            <ResultView key={view} result={runs[view].result!} name={conn.name} dialect={d} fetchAll={fetchAllFor(view)} exportAll={exportAllFor(view)}
+              label={resultLabel(view)}
+              onPin={() => {
+                const r = runs[view as number]
+                const id = ++pinSeq.current
+                setPinned((x) => [...x, { id, label: t('고정 {n}', { n: id }), sql: r.sql, result: r.result! }])
+              }}
+              compareWith={namedResults().filter((x) => x.result !== runs[view as number].result)} />
           )}
         </div>
       </div>

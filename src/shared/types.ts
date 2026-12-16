@@ -1,13 +1,18 @@
 // 화면 ↔ 메인 프로세스가 주고받는 모양. Api의 메서드 이름 = IPC 채널 이름 (API_METHODS와 main.ts의 handlers가 같은 목록)
 import type { LangSetting } from './i18n'
 import type { FakeSpec } from './fakedata'
+import type { LintIssue } from './sqllint'
+import type { TaskSchedule } from './schedule'
 
 /** 접속 종류. mariadb는 mysql 드라이버를 쓰고, MySQL·PostgreSQL 호환 DB(TiDB·CockroachDB 등)도 같은 종류로 붙는다 */
-export type DriverKind = 'sqlite' | 'mysql' | 'mariadb' | 'postgres' | 'mssql' | 'oracle' | 'clickhouse' | 'duckdb'
+/** files = 폴더의 CSV·Parquet·JSON·엑셀을 DuckDB 메모리 DB의 뷰로 (방언은 duckdb) */
+export type DriverKind = 'sqlite' | 'mysql' | 'mariadb' | 'postgres' | 'mssql' | 'oracle' | 'clickhouse' | 'duckdb' | 'files'
 /** SQL 방언 (따옴표·페이지·시스템 표 읽는 방법) */
 export type Dialect = 'sqlite' | 'mysql' | 'postgres' | 'mssql' | 'oracle' | 'clickhouse' | 'duckdb'
-export const DRIVER_KINDS: readonly DriverKind[] = ['sqlite', 'mysql', 'mariadb', 'postgres', 'mssql', 'oracle', 'clickhouse', 'duckdb']
-export const dialectOf = (k: DriverKind): Dialect => (k === 'mariadb' ? 'mysql' : k)
+export const DRIVER_KINDS: readonly DriverKind[] = ['sqlite', 'mysql', 'mariadb', 'postgres', 'mssql', 'oracle', 'clickhouse', 'duckdb', 'files']
+export const dialectOf = (k: DriverKind): Dialect => (k === 'mariadb' ? 'mysql' : k === 'files' ? 'duckdb' : k)
+/** DuckDB 엔진을 쓰는 종류 (처음 쓸 때 엔진 받기) */
+export const usesDuckdb = (k: DriverKind) => k === 'duckdb' || k === 'files'
 
 /** off: 암호화 안 함 · require: 암호화(인증서 확인 안 함) · verify: 암호화 + 인증서 확인 */
 export type SslMode = 'off' | 'require' | 'verify'
@@ -631,6 +636,8 @@ export interface TaskRun {
   ok: boolean
   message: string
   ms: number
+  /** 예약으로 실행됐는지 */
+  auto?: boolean
 }
 
 export interface SavedTask {
@@ -639,6 +646,10 @@ export interface SavedTask {
   name: string
   kind: TaskKind
   lastRun?: TaskRun
+  /** 예약 (없으면 직접 실행만) */
+  schedule?: TaskSchedule
+  /** 마지막으로 저장한 때 (예약을 새로 고치면 그때부터 센다) */
+  savedAt?: number
   /** 표 → 파일 (파일 이름의 {date}는 실행할 때 날짜·시각으로) */
   export?: { connId: string; ref: TableRef; filter: string; order: SortKey[]; options: CsvWriteOptions; file: string }
   dump?: { connId: string; db: string; schema: string; objects: DumpObject[]; options: DumpOptions; file: string }
@@ -723,6 +734,15 @@ export interface AppSettings {
   confirmDangerous: boolean
   /** 쿼리 변수(:이름, ${이름})가 있으면 실행 전에 값 묻기 */
   queryParams: boolean
+  /** 마스터 비밀번호가 켜져 있을 때 이만큼(분) 손대지 않으면 잠그기 (0 = 안 함) */
+  autoLockMinutes: number
+}
+
+export interface LockState {
+  /** 마스터 비밀번호를 쓰는지 */
+  enabled: boolean
+  /** 잠겨 있는지 (풀기 전에는 접속·비밀 값 저장을 막는다) */
+  locked: boolean
 }
 
 export interface UpdateStatus {
@@ -757,7 +777,8 @@ export interface Api {
   disconnect(id: string): Promise<void>
   connectedIds(): Promise<string[]>
   /** SQLite·DuckDB 파일 고르기 (create: 새 파일 이름) */
-  pickDbFile(driver: 'sqlite' | 'duckdb', mode: 'open' | 'create'): Promise<string | null>
+  /** files는 mode open = 파일 하나, folder = 폴더 */
+  pickDbFile(driver: 'sqlite' | 'duckdb' | 'files', mode: 'open' | 'create' | 'folder'): Promise<string | null>
   /** 처음 쓸 때 받는 DuckDB 엔진 */
   engineStatus(): Promise<EngineStatus>
   installEngine(): Promise<void>
@@ -789,6 +810,8 @@ export interface Api {
   erModel(connId: string, db: string, schema: string): Promise<ErModel>
   /** 그림 저장 (svg = SVG 글, png = base64) */
   saveImage(defaultName: string, kind: 'png' | 'svg', data: string): Promise<string | null>
+  /** 글 문서 저장 (스키마 문서 등) — 저장 창으로 고른 경로, 취소하면 null */
+  saveDoc(defaultName: string, ext: 'html' | 'md', text: string): Promise<string | null>
   /** 이름 찾기: 표·뷰·열·프로시저 등 (allDbs면 접속의 모든 DB, 아니면 db만) */
   searchNames(connId: string, text: string, allDbs: boolean, db: string): Promise<SearchHit[]>
   /** 데이터 찾기: 스키마(DB)의 표마다 글 열에 그 값이 든 행 수. tabKey로 취소 */
@@ -838,6 +861,8 @@ export interface Api {
   commitTx(tabKey: string): Promise<void>
   rollbackTx(tabKey: string): Promise<void>
   /** 실행하지 않고 실행 계획만 */
+  /** SQL 검사: 문장마다 실행 계획(EXPLAIN)만 물어 실행하지 않고 문법·표·열·권한 오류를 찾는다 (SELECT·INSERT·UPDATE·DELETE·MERGE만, 쿼리 변수가 든 문장은 건너뜀) */
+  checkSql(connId: string, tabKey: string, db: string, schema: string, sql: string): Promise<{ checked: number; skipped: number; issues: LintIssue[] }>
   explain(connId: string, tabKey: string, db: string, schema: string, sql: string, manual: boolean): Promise<ExplainResult>
   foreignKeys(connId: string, ref: TableRef): Promise<ForeignKeyInfo[]>
   /** 표의 파티션 (없으면 parts가 빈 목록) */
@@ -881,6 +906,15 @@ export interface Api {
   // 앱
   settings(): Promise<AppSettings>
   saveSettings(s: AppSettings): Promise<AppSettings>
+  lockState(): Promise<LockState>
+  /** 맞으면 true */
+  unlock(password: string): Promise<boolean>
+  lockNow(): Promise<void>
+  /** 켜기·바꾸기 (켜져 있으면 old가 맞아야) */
+  setMasterPassword(password: string, old: string): Promise<void>
+  disableMaster(password: string): Promise<void>
+  /** 잊었을 때: 저장된 비밀번호를 모두 지우고 끈다 */
+  resetMaster(): Promise<void>
   appInfo(): Promise<AppInfo>
   copyText(text: string): Promise<void>
   updateStatus(): Promise<UpdateStatus>
@@ -892,24 +926,24 @@ export interface Api {
 export const API_METHODS = [
   'listConnections', 'saveConnection', 'deleteConnection', 'duplicateConnection', 'moveConnection', 'setConnectionFolder', 'exportConnections', 'importConnections', 'testConnection', 'connect',
   'disconnect', 'connectedIds', 'pickDbFile', 'engineStatus', 'installEngine', 'pickKeyFile', 'pickCertFile', 'sshConfigHosts', 'forgetHostKey',
-  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
-  'runSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
+  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'saveDoc', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
+  'runSql', 'checkSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
   'tableData', 'countRows', 'applyChanges',
   'saveCsv', 'exportQueryCsv', 'exportTableCsv', 'pickCsv', 'previewCsv', 'importCsv', 'exportDump', 'pickSqlFile', 'runSqlFile',
   'openSqlFile', 'readSqlFile', 'saveSqlFile', 'listScripts', 'forgetScript', 'revealScript',
-  'settings', 'saveSettings', 'appInfo', 'copyText', 'updateStatus', 'checkForUpdates', 'installUpdate', 'openUrl',
+  'settings', 'saveSettings', 'appInfo', 'lockState', 'unlock', 'lockNow', 'setMasterPassword', 'disableMaster', 'resetMaster', 'copyText', 'updateStatus', 'checkForUpdates', 'installUpdate', 'openUrl',
 ] as const satisfies readonly (keyof Api)[]
 
 // API_METHODS에 빠진 메서드가 있으면 여기서 타입 오류
 type Missing = Exclude<keyof Api, (typeof API_METHODS)[number]>
 export const API_COMPLETE: Missing extends never ? true : Missing = true
 
-export const DEFAULT_PORTS: Record<DriverKind, number> = { sqlite: 0, mysql: 3306, mariadb: 3306, postgres: 5432, mssql: 1433, oracle: 1521, clickhouse: 8123, duckdb: 0 }
+export const DEFAULT_PORTS: Record<DriverKind, number> = { sqlite: 0, mysql: 3306, mariadb: 3306, postgres: 5432, mssql: 1433, oracle: 1521, clickhouse: 8123, duckdb: 0, files: 0 }
 
 /** 파일 하나가 DB인 종류 (호스트·포트·비밀번호·SSH 없음) */
-export const isFileDriver = (k: DriverKind): boolean => k === 'sqlite' || k === 'duckdb'
+export const isFileDriver = (k: DriverKind): boolean => k === 'sqlite' || k === 'duckdb' || k === 'files'
 
-const DEFAULT_USERS: Record<DriverKind, string> = { sqlite: '', duckdb: '', mysql: 'root', mariadb: 'root', postgres: 'postgres', mssql: 'sa', oracle: 'system', clickhouse: 'default' }
+const DEFAULT_USERS: Record<DriverKind, string> = { sqlite: '', duckdb: '', files: '', mysql: 'root', mariadb: 'root', postgres: 'postgres', mssql: 'sa', oracle: 'system', clickhouse: 'default' }
 
 export function newConnection(driver: DriverKind = 'postgres'): ConnectionConfig {
   return {

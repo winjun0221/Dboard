@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Info, LoaderCircle, RefreshCw, Settings, ShieldCheck, ShieldAlert } from 'lucide-react'
 import type { AppSettings } from '../../../shared/types'
 import { Check, Dialog, Field, Tabs } from '../components/Dialog'
+import { MasterPasswordSection } from '../components/LockScreen'
 import { api, errorText, useUpdateStatus } from '../api'
 import { useUi } from '../ui'
 import { t } from '../i18n'
@@ -10,11 +11,11 @@ import { t } from '../i18n'
 // 언어 이름은 그 언어로 쓴다
 const KOREAN = '한국어' // i18n-ignore
 
-export function SettingsDialog({ initial, initialTab, onClose }: { initial: AppSettings; initialTab?: 'general' | 'editor' | 'about'; onClose: () => void }) {
+export function SettingsDialog({ initial, initialTab, onClose }: { initial: AppSettings; initialTab?: 'general' | 'editor' | 'security' | 'about'; onClose: () => void }) {
   const ui = useUi()
   const qc = useQueryClient()
   const [s, setS] = useState(initial)
-  const [tab, setTab] = useState<'general' | 'editor' | 'about'>(initialTab ?? 'general')
+  const [tab, setTab] = useState<'general' | 'editor' | 'security' | 'about'>(initialTab ?? 'general')
   const info = useQuery({ queryKey: ['app-info'], queryFn: () => api.appInfo() })
   const upd = useUpdateStatus()
   const [checking, setChecking] = useState(false)
@@ -42,7 +43,7 @@ export function SettingsDialog({ initial, initialTab, onClose }: { initial: AppS
   const u = upd.data
   return (
     <Dialog title={t('설정')} icon={Settings} width={560} submitLabel={t('저장')} onClose={onClose} onSubmit={save}>
-      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'general', label: t('일반') }, { value: 'editor', label: t('편집기·결과') }, { value: 'about', label: t('정보') }]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ value: 'general', label: t('일반') }, { value: 'editor', label: t('편집기·결과') }, { value: 'security', label: t('보안') }, { value: 'about', label: t('정보') }]} />
       {tab === 'general' && (
         <div className="form-grid">
           <Field label={t('언어')}>
@@ -83,6 +84,11 @@ export function SettingsDialog({ initial, initialTab, onClose }: { initial: AppS
           </Field>
           <Check checked={s.confirmDangerous} onChange={(v) => set({ confirmDangerous: v })}>{t('WHERE 없는 UPDATE·DELETE는 실행 전에 묻기')}</Check>
           <Check checked={s.queryParams} onChange={(v) => set({ queryParams: v })}>{t('쿼리 변수(:이름)가 있으면 실행 전에 값 묻기')}</Check>
+        </div>
+      )}
+      {tab === 'security' && (
+        <div className="form-grid">
+          <MasterPasswordSection autoLockMinutes={s.autoLockMinutes} onAutoLock={(m) => set({ autoLockMinutes: m })} />
         </div>
       )}
       {tab === 'about' && (

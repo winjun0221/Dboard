@@ -1,7 +1,7 @@
 // 왼쪽 탐색기: 접속 → DB → (스키마) → 표·뷰 묶음 → 표 → 열·인덱스. 펼칠 때 읽고, 새로고침 전까지 기억
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import {
-  ChevronRight, ChevronsDownUp, Columns3, Copy, Database, DatabaseBackup, Eraser, Eye, FilePlay, ScrollText, FileCode2, FilePlus2, Folder, FolderTree, KeyRound, ListTree, LoaderCircle, Pencil, PencilRuler, PenLine, Plug, Plus, RefreshCw, Search, SquareTerminal, Table2, Trash2, Unplug, Upload, X, Download, Workflow, SquareFunction, Zap, ListOrdered, CalendarClock, Activity, FolderInput, FolderMinus, Network, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users, Package, Lock, Wrench, Shapes, Link2, Globe, Puzzle, Layers, HardDrive, RefreshCcw, Dices, Blocks } from 'lucide-react'
+  ChevronRight, ChevronsDownUp, Columns3, Copy, Database, DatabaseBackup, Eraser, Eye, FilePlay, ScrollText, FileCode2, FilePlus2, Folder, FolderTree, KeyRound, ListTree, LoaderCircle, Pencil, PencilRuler, PenLine, Plug, Plus, RefreshCw, Search, SquareTerminal, Table2, Trash2, Unplug, Upload, X, Download, Workflow, SquareFunction, Zap, ListOrdered, CalendarClock, Activity, FolderInput, FolderMinus, Network, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users, Package, Lock, Wrench, Shapes, Link2, Globe, Puzzle, Layers, HardDrive, RefreshCcw, Dices, Blocks, BookText } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { dropExtraSql, objectSql, type ObjectAction } from '../../../shared/alter'
 import { quoteIdent, selectTop } from '../../../shared/dialect'
@@ -22,6 +22,7 @@ import { SessionsDialog } from '../dialogs/SessionsDialog'
 import { MaintenanceDialog } from '../dialogs/MaintenanceDialog'
 import { DataCompareDialog } from '../dialogs/DataCompareDialog'
 import { FakeDataDialog } from '../dialogs/FakeDataDialog'
+import { SchemaDocDialog } from '../dialogs/SchemaDocDialog'
 import { CompareDialog } from '../dialogs/CompareDialog'
 import { TransferDialog } from '../dialogs/TransferDialog'
 import { SearchDialog } from '../dialogs/SearchDialog'
@@ -477,6 +478,7 @@ function DbNode({ c, db, hasSchemas, ctx }: { c: ConnectionInfo; db: string; has
     !hasSchemas && { label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, '') },
     !hasSchemas && { label: t('ER 다이어그램'), icon: Network, onClick: () => ws.openEr(c.id, db, '') },
     !hasSchemas && { label: t('쿼리 빌더'), icon: Blocks, onClick: async () => { if (await ws.ensureConnected(c.id)) ws.openQb(c.id, db, '') } },
+    !hasSchemas && { label: t('스키마 문서 만들기…'), icon: BookText, onClick: async () => { if (await ws.ensureConnected(c.id)) ui.open((close) => <SchemaDocDialog conn={c} db={db} schema="" onClose={close} />) } },
     !hasSchemas && { label: t('스키마 비교…'), icon: GitCompareArrows, onClick: () => ct.compare(c, db, '') },
     !hasSchemas && { label: t('전체 검색…'), icon: FileSearch, onClick: () => tools.search(c, db, '') },
     !hasSchemas && { label: t('데이터 옮기기…'), icon: ArrowRightLeft, onClick: () => ct.transfer(c, db, '') },
@@ -511,6 +513,7 @@ function SchemaNode({ c, db, schema, ctx }: { c: ConnectionInfo; db: string; sch
     { label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, schema) },
     { label: t('ER 다이어그램'), icon: Network, onClick: () => ws.openEr(c.id, db, schema) },
     { label: t('쿼리 빌더'), icon: Blocks, onClick: async () => { if (await ws.ensureConnected(c.id)) ws.openQb(c.id, db, schema) } },
+    { label: t('스키마 문서 만들기…'), icon: BookText, onClick: async () => { if (await ws.ensureConnected(c.id)) ui.open((close) => <SchemaDocDialog conn={c} db={db} schema={schema} onClose={close} />) } },
     { label: t('스키마 비교…'), icon: GitCompareArrows, onClick: () => ct.compare(c, db, schema) },
     { label: t('전체 검색…'), icon: FileSearch, onClick: () => tools.search(c, db, schema) },
     { label: t('데이터 옮기기…'), icon: ArrowRightLeft, onClick: () => ct.transfer(c, db, schema) },

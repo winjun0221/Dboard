@@ -1,8 +1,8 @@
 // 접속 정보 만들기·고치기: 종류 고르기 → 일반(호스트·사용자·비밀번호·SSL) / SSH 터널 → 연결 시험 → 저장
 import { useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, FileInput, CircleCheck, CircleAlert, FilePlus2, FolderOpen, HardDriveDownload, LoaderCircle, Plug, Plus, ShieldCheck, Trash2 } from 'lucide-react'
-import { DEFAULT_PORTS, DRIVER_KINDS, isFileDriver, MAX_SSH_JUMPS, newConnection, type ConnectionConfig, type ConnectionInfo, type DriverKind, type ProxyConfig, type SecretsInput, type SshHop, type SshJump, type SslFiles, type SslMode } from '../../../shared/types'
+import { ArrowDown, ArrowUp, FileInput, FileSpreadsheet, CircleCheck, CircleAlert, FilePlus2, FolderOpen, HardDriveDownload, LoaderCircle, Plug, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+import { DEFAULT_PORTS, DRIVER_KINDS, isFileDriver, MAX_SSH_JUMPS, usesDuckdb, newConnection, type ConnectionConfig, type ConnectionInfo, type DriverKind, type ProxyConfig, type SecretsInput, type SshHop, type SshJump, type SslFiles, type SslMode } from '../../../shared/types'
 import { EngineDialog, ensureDuckdbEngine } from './EngineDialog'
 import { Check, Dialog, Field, Tabs } from '../components/Dialog'
 import { DriverBadge } from '../components/DriverBadge'
@@ -22,6 +22,7 @@ const INIT_EXAMPLE: Record<DriverKind, string> = {
   oracle: "ALTER SESSION SET TIME_ZONE = 'Asia/Seoul';",
   clickhouse: 'SET max_threads = 4;',
   duckdb: 'SET threads = 4;',
+  files: 'SET threads = 4;',
 }
 
 /** 경로 칸 + 찾아보기 */
@@ -145,7 +146,7 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
   const chain = [t('이 PC'), ...(proxy.type !== 'none' ? [t('프록시 {host}', { host: proxy.host || '?' })] : []), ...jumps.map(hopName), hopName(c.ssh), `DB ${c.host || 'localhost'}:${c.port || ''}`].join('  →  ')
   const isFile = isFileDriver(c.driver)
   // DuckDB 엔진은 처음 쓸 때 받는다 → 접속 창에 있는지 보여 준다
-  const engine = useQuery({ queryKey: ['engine-status'], queryFn: () => api.engineStatus(), enabled: c.driver === 'duckdb' })
+  const engine = useQuery({ queryKey: ['engine-status'], queryFn: () => api.engineStatus(), enabled: usesDuckdb(c.driver) })
 
   const pickDriver = (d: DriverKind) => {
     if (d === c.driver) return
@@ -169,7 +170,7 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
   }
 
   const runTest = async () => {
-    if (c.driver === 'duckdb' && !(await ensureDuckdbEngine(ui))) return
+    if (usesDuckdb(c.driver) && !(await ensureDuckdbEngine(ui))) return
     void engine.refetch()
     setTest({ state: 'busy', text: '' })
     try {
@@ -190,9 +191,9 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
     }
   }
 
-  const pickFile = async (mode: 'open' | 'create') => {
+  const pickFile = async (mode: 'open' | 'create' | 'folder') => {
     try {
-      const f = await api.pickDbFile(c.driver === 'duckdb' ? 'duckdb' : 'sqlite', mode)
+      const f = await api.pickDbFile(c.driver === 'files' ? 'files' : c.driver === 'duckdb' ? 'duckdb' : 'sqlite', mode)
       if (f) set({ file: f })
     } catch (e) {
       ui.notify(errorText(e), 'error')
@@ -255,6 +256,15 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
           </Field>
           {isFile ? (
             <>
+              {c.driver === 'files' ? (
+                <Field label={t('데이터 폴더 또는 파일')} hint={t('폴더 안의 CSV·TSV·Parquet·JSON·엑셀(xlsx) 파일이 표(뷰)로 보여요. SQL로 조회·조인하고 다른 DB로 옮길 수 있어요. 파일을 더하거나 고치면 탐색기를 새로 고칠 때 다시 읽어요.')}>
+                  <div className="row-input">
+                    <input value={c.file} onChange={(e) => set({ file: e.target.value })} placeholder={'C:\\data\\exports'} className="mono" />
+                    <button type="button" className="btn" onClick={() => pickFile('folder')}><FolderOpen />{t('폴더 고르기')}</button>
+                    <button type="button" className="btn" onClick={() => pickFile('open')}><FileSpreadsheet />{t('파일 고르기')}</button>
+                  </div>
+                </Field>
+              ) : (
               <Field label={t('{db} 파일', { db: DRIVER_LABEL[c.driver] })} hint={c.driver === 'duckdb' ? t('없는 파일은 처음 연결할 때 만들어져요.') : t('파일이 없으면 "새 파일"로 만드세요.')}>
                 <div className="row-input">
                   <input value={c.file} onChange={(e) => set({ file: e.target.value })} placeholder={c.driver === 'duckdb' ? 'C:\\data\\app.duckdb' : 'C:\\data\\app.db'} className="mono" />
@@ -262,7 +272,8 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
                   <button type="button" className="btn" onClick={() => pickFile('create')}><FilePlus2 />{t('새 파일')}</button>
                 </div>
               </Field>
-              {c.driver === 'duckdb' && engine.data && (
+              )}
+              {usesDuckdb(c.driver) && engine.data && (
                 <div className="engine-note small">
                   {engine.data.installed
                     ? <span className="with-icon muted"><CircleCheck className="ok-icon" />{t('DuckDB 엔진 {version} 준비됨', { version: engine.data.version })}</span>

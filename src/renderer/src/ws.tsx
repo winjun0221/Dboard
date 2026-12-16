@@ -3,7 +3,7 @@ import { emptyModel, newAlias, type QbModel } from '../../shared/querybuilder'
 import { defaultPlace } from '../../shared/features'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import type { AppSettings, ConnectionInfo, DriverKind, ObjectKind, SecretsInput, SqlFile, TableRef } from '../../shared/types'
+import { usesDuckdb, type AppSettings, type ConnectionInfo, type DriverKind, type ObjectKind, type SecretsInput, type SqlFile, type TableRef } from '../../shared/types'
 import { api, DEFAULT_SETTINGS, errorText, useConnections, useSettings } from './api'
 import { useUi } from './ui'
 import { t } from './i18n'
@@ -157,7 +157,8 @@ export function WsProvider({ children }: { children: ReactNode }) {
       try {
         let prompt: SecretsInput | null = null
         // DuckDB 엔진은 처음 쓸 때 받는다
-        if (connections.find((c) => c.id === id)?.driver === 'duckdb' && !(await ensureDuckdbEngine(ui))) return false
+        const drv = connections.find((c) => c.id === id)?.driver
+        if (drv && usesDuckdb(drv) && !(await ensureDuckdbEngine(ui))) return false
         for (;;) {
           const r = await api.connect(id, prompt)
           if (r.ok) {

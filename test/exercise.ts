@@ -16,13 +16,13 @@ export const memoryKeys = () => {
 
 export function config(kind: DriverKind, over: Partial<ConnectionConfig> = {}): ConnectionConfig {
   const base = newConnection(kind)
-  const ports: Record<DriverKind, number> = { sqlite: 0, mysql: 33061, mariadb: 33062, postgres: 54321, mssql: 14331, oracle: 15211, clickhouse: 18123, duckdb: 0 }
+  const ports: Record<DriverKind, number> = { sqlite: 0, mysql: 33061, mariadb: 33062, postgres: 54321, mssql: 14331, oracle: 15211, clickhouse: 18123, duckdb: 0, files: 0 }
   // 시험 서버: Oracle은 system(ORACLE_PASSWORD)으로 FREEPDB1, ClickHouse는 dboard 사용자
   const extra: Partial<Record<DriverKind, Partial<ConnectionConfig>>> = { oracle: { database: 'FREEPDB1' }, clickhouse: { user: 'dboard', database: 'dboard_test' } }
   return { ...base, id: 'c-' + kind, name: kind, host: '127.0.0.1', port: ports[kind], ...extra[kind], ...over }
 }
 
-export const PASSWORDS: Record<DriverKind, string> = { sqlite: '', mysql: 'dboard_test', mariadb: 'dboard_test', postgres: 'dboard_test', mssql: 'Dboard_test1!', oracle: 'dboard_test', clickhouse: 'dboard_test', duckdb: '' }
+export const PASSWORDS: Record<DriverKind, string> = { sqlite: '', mysql: 'dboard_test', mariadb: 'dboard_test', postgres: 'dboard_test', mssql: 'Dboard_test1!', oracle: 'dboard_test', clickhouse: 'dboard_test', duckdb: '', files: '' }
 
 export function resolved(c: ConnectionConfig, over: Partial<Resolved> = {}): Resolved {
   return { config: c, password: PASSWORDS[c.driver], sshPassword: '', sshPassphrase: '', ...over }

@@ -1,4 +1,5 @@
 // 4-1단계 실제 서버 시험 (npm run test:db): 여러 단계 SSH · 프록시 · 끊긴 연결 다시 잇기 · 잠금 대기 · 유지 보수 · 데이터 비교 · SSL 클라이언트 인증서
+import { dialectOf } from '../src/shared/types'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -143,7 +144,7 @@ describe.skipIf(!ON)('lock waits & maintenance', () => {
   for (const kind of SERVERS) {
     it(kind, async () => {
       const m = new Manager(memoryKeys())
-      const d = kind === 'mariadb' ? 'mysql' : kind
+      const d = dialectOf(kind)
       const table = (d === 'oracle' ? 'LK_' : 'lk_') + rand().toUpperCase()
       const name = d === 'oracle' ? table.toUpperCase() : table
       const { db, schema } = place(kind)

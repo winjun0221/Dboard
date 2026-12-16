@@ -9,7 +9,7 @@ declare global {
 
 export const api = window.api
 
-export const DEFAULT_SETTINGS: AppSettings = { theme: 'system', language: 'auto', zoom: 0, autoUpdate: true, maxRows: 500, pageSize: 200, editorFontSize: 13, confirmDangerous: true, queryParams: true }
+export const DEFAULT_SETTINGS: AppSettings = { theme: 'system', language: 'auto', zoom: 0, autoUpdate: true, maxRows: 500, pageSize: 200, editorFontSize: 13, confirmDangerous: true, queryParams: true, autoLockMinutes: 0 }
 
 export const useConnections = () => useQuery({ queryKey: ['connections'], queryFn: () => api.listConnections() })
 

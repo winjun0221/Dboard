@@ -5,6 +5,7 @@
 import crypto from 'node:crypto'
 import { beginSql, placeholder, qualify, quoteIdent } from '../shared/dialect'
 import { kindOf } from '../shared/compare'
+import { normalizer } from '../shared/normalize'
 import { buildChange, buildInsertMany, changesAsSql, inlineParams } from '../shared/edit'
 import { features } from '../shared/features'
 import { t } from '../shared/i18n'
@@ -21,50 +22,6 @@ export interface CompareSide {
 export const MAX_DIFF = 200_000
 /** 대상 표를 이만큼까지 (키·지문을 메모리에 둔다) */
 export const MAX_ROWS = 5_000_000
-
-type Norm = (v: Cell) => string
-
-/** 같은 값이면 같은 글자가 되게 (열 종류별) */
-function normalizer(kinds: string[]): Norm {
-  const k = new Set(kinds)
-  if ([...k].some((x) => ['tinyint', 'smallint', 'int', 'bigint', 'decimal', 'real', 'double'].includes(x))) return normNumber
-  if (k.has('bool')) return (v) => (v === null ? '\u0000' : v === true || v === 1 || /^(1|t|true|y|yes)$/i.test(String(v)) ? '1' : v === false || v === 0 || /^(0|f|false|n|no)$/i.test(String(v)) ? '0' : String(v))
-  if ([...k].some((x) => ['date', 'time', 'datetime', 'tz'].includes(x))) return normDate
-  if (k.has('char')) return (v) => (v === null ? '\u0000' : isBin(v) ? 'x' + v.bin.toLowerCase() : String(v).replace(/ +$/, ''))
-  return normPlain
-}
-
-const normPlain: Norm = (v) => (v === null ? '\u0000' : isBin(v) ? 'x' + v.bin.toLowerCase() : typeof v === 'boolean' ? (v ? '1' : '0') : String(v))
-
-function normNumber(v: Cell): string {
-  if (v === null) return '\u0000'
-  if (typeof v === 'boolean') return v ? '1' : '0'
-  if (typeof v === 'number') return Number.isFinite(v) ? normNumber(String(v)) : String(v)
-  if (isBin(v)) return 'x' + v.bin.toLowerCase()
-  const s = v.trim()
-  const m = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(s)
-  if (!m) {
-    // 1e3 같은 지수 표기 (실수)
-    const n = Number(s)
-    return Number.isFinite(n) && /^[+-]?(\d+\.?\d*|\.\d+)e[+-]?\d+$/i.test(s) ? normNumber(String(n)) : s
-  }
-  const int = m[2].replace(/^0+(?=\d)/, '') || '0'
-  const frac = (m[3] ?? '').replace(/0+$/, '')
-  const body = frac ? `${int}.${frac}` : int
-  return body === '0' ? '0' : (m[1] === '-' ? '-' : '') + body
-}
-
-function normDate(v: Cell): string {
-  if (v === null) return '\u0000'
-  if (typeof v !== 'string') return normPlain(v)
-  let s = v.trim().replace(/^(\d{4}-\d\d-\d\d)T/, '$1 ')
-  // 시간대 (시각 바로 뒤에만): Z → +00:00, +0900·+09 → +09:00
-  s = s.replace(/(\d\d:\d\d(?::\d\d(?:\.\d+)?)?) ?(?:Z|([+-]\d\d):?(\d\d)?)$/, (_m, time: string, h?: string, mm?: string) => `${time} ${h ? `${h}:${mm ?? '00'}` : '+00:00'}`)
-  // 소수 초 끝의 0: 10:00:00.120 → 10:00:00.12, 10:00:00.000 → 10:00:00
-  s = s.replace(/(:\d\d)\.(\d*?)0*(?=$| )/, (_m, a: string, f: string) => (f ? `${a}.${f}` : a))
-  // 날짜만 있는 열과 날짜+시각 열 (Oracle DATE 등)
-  return s.replace(/ 00:00:00$/, '')
-}
 
 const SEP = '\u0001'
 

@@ -1,12 +1,13 @@
 // SQL 편집기 결과 표 하나: 정렬(가져온 행 안에서), 복사, 내보내기(CSV·엑셀·JSON·Markdown·INSERT), 잘렸으면 모두 가져오기,
 // 행 세로 보기, 고른 칸 계산, 값 보기
 import { useMemo, useRef, useState } from 'react'
-import { BarChart3, ClipboardCopy, Download, ListPlus, Pencil, TableProperties, TriangleAlert } from 'lucide-react'
+import { BarChart3, GitCompareArrows, Pin, ClipboardCopy, Download, ListPlus, Pencil, TableProperties, TriangleAlert } from 'lucide-react'
 import type { Dialect, SortKey, StatementResult } from '../../../shared/types'
 import { referencedTables } from '../../../shared/sql'
 import { Grid, type GridHandle, type Sel } from './Grid'
 import { RecordView, StatsText, selectionStats } from './GridExtras'
 import { ResultChart } from './ResultChart'
+import { ResultDiffDialog, type NamedResult } from '../dialogs/ResultDiffDialog'
 import { ValueDialog } from '../dialogs/ValueDialog'
 import { ExportDialog } from '../dialogs/ExportDialog'
 import { api, errorText } from '../api'
@@ -14,9 +15,15 @@ import { useUi } from '../ui'
 import { t } from '../i18n'
 import { cellCopy, compareCells, fmtNum, formatMs, isNumericType } from '../format'
 
-export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlite' }: {
+export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlite', label, onPin, compareWith }: {
   result: StatementResult
   name: string
+  /** 결과 비교에서 부를 이름 (결과 1, 고정 2 …) */
+  label?: string
+  /** 있으면 "고정" 단추 (다음에 실행해도 남게) */
+  onPin?: () => void
+  /** 비교할 수 있는 다른 결과들 */
+  compareWith?: NamedResult[]
   /** 내보내기 SQL(INSERT) 형식의 따옴표 */
   dialect?: Dialect
   /** 최대 행 수 없이 다시 가져오기 (읽기만 하는 문장일 때) */
@@ -109,6 +116,8 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
           setRecord(!record)
           setChart(false)
         }}><TableProperties />{t('세로 보기')}</button>
+        {onPin && <button className="tbtn" onClick={onPin} title={t('이 결과를 고정해서 다음에 실행해도 남게')}><Pin />{t('고정')}</button>}
+        {!!compareWith?.length && <button className="tbtn" title={t('다른 결과와 비교')} onClick={() => ui.open((close) => <ResultDiffDialog left={{ label: label ?? t('이 결과'), result }} others={compareWith} onClose={close} />)}><GitCompareArrows />{t('비교')}</button>}
         <button className="tbtn" onClick={copyAll} title={t('열 이름과 함께 전부 복사 (엑셀에 붙여 넣기 좋게 탭으로 구분)')}><ClipboardCopy />{t('복사')}</button>
         <button className="tbtn" onClick={doExport} title={t('CSV·엑셀·JSON 등으로 내보내기')}><Download />{t('내보내기')}</button>
       </div>

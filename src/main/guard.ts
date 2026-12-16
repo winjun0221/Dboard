@@ -3,6 +3,7 @@
 import path from 'node:path'
 import { t } from '../shared/i18n'
 import { GEN_KINDS, type ColumnGen, type FakeSpec } from '../shared/fakedata'
+import type { TaskSchedule } from '../shared/schedule'
 import {
   CSV_DELIMITERS, DRIVER_KINDS, EXPORT_FORMATS, type Cell, type ConnectionConfig, type CsvReadOptions, type CsvWriteOptions, type DataQuery, type ImportOptions,
   type DumpObject, type DumpOptions, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS } from '../shared/types'
@@ -200,7 +201,15 @@ function checkTaskFile(v: unknown, exts: string[]): string {
 export function checkTask(v: unknown): SavedTask {
   const o = checkObject(v)
   const kind = checkOneOf(o.kind, TASK_KINDS)
-  const base: SavedTask = { id: o.id ? checkId(o.id) : '', name: checkText(o.name ?? '', 200).trim() || kind, kind }
+  const sc = o.schedule === undefined ? null : checkObject(o.schedule)
+  const schedule: TaskSchedule | undefined = sc ? {
+    kind: checkOneOf(sc.kind ?? 'off', ['off', 'daily', 'weekly', 'interval'] as const),
+    time: /^\d{1,2}:\d{2}$/.test(String(sc.time ?? '')) ? String(sc.time) : '09:00',
+    days: Array.isArray(sc.days) ? [...new Set(sc.days.map((d) => checkInt(d, 0, 6)))] : [],
+    minutes: checkInt(sc.minutes ?? 60, 5, 1440),
+    catchUp: sc.catchUp !== false,
+  } : undefined
+  const base: SavedTask = { id: o.id ? checkId(o.id) : '', name: checkText(o.name ?? '', 200).trim() || kind, kind, ...(schedule ? { schedule } : {}) }
   const names = (x: unknown, max = 5000) => {
     if (!Array.isArray(x) || x.length > max) throw new Error(t('잘못된 요청'))
     return x.map(checkName)

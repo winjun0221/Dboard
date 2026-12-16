@@ -1014,3 +1014,36 @@ select.cell-input { padding: 0 2px; }
 .qb-view.has-result .qb-panel { max-height: 120px; }
 .qb-result { min-height: 260px; }
 .qb-result .chart-box { min-height: 200px; }
+/* 결과 고정·비교 */
+.rtab.pinned { display: inline-flex; align-items: center; padding: 0; }
+.rtab.pinned .rtab-main { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: inherit; font: inherit; padding: 0 4px 0 10px; height: 100%; cursor: pointer; }
+.rtab.pinned .rtab-x { border: 0; background: transparent; color: var(--muted); padding: 0 6px; cursor: pointer; display: inline-flex; align-items: center; }
+.rtab.pinned .rtab-x svg { width: 12px; height: 12px; }
+.rtab .pin-icon { width: 12px; height: 12px; color: var(--accent); }
+.rdiff-dialog .rdiff-head { display: flex; gap: 16px; align-items: flex-end; }
+.rdiff-dialog .rdiff-keys { display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 70px; overflow: auto; }
+.rdiff-dialog .rdiff-summary { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 8px 0; }
+.rdiff-dialog .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; border: 1px solid var(--line); }
+.rdiff-dialog .chip.ins { background: var(--add-bg); } .rdiff-dialog .chip.upd { background: var(--edit-bg); } .rdiff-dialog .chip.del { background: var(--del-bg); }
+.rdiff-dialog .rdiff-rows { margin-top: 8px; max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.rdiff-dialog .rdiff-rows th { position: sticky; top: 0; background: var(--surface-2); }
+.rdiff-dialog th.key, .rdiff-dialog td.key { font-weight: 600; }
+.rdiff-dialog tr.left td { background: var(--add-bg); } .rdiff-dialog tr.right td { background: var(--del-bg); }
+.rdiff-dialog td.changed { background: var(--edit-bg); }
+.rdiff-dialog td .was { color: var(--muted); font-size: 11px; }
+.task-sched { display: flex; align-items: center; gap: 4px; color: var(--accent); min-width: 0; }
+.task-sched svg { width: 13px; height: 13px; flex: none; }
+.sched-days { display: flex; gap: 4px 12px; flex-wrap: wrap; }
+/* 마스터 비밀번호 잠금 */
+.lock-screen { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: color-mix(in srgb, var(--chrome) 88%, transparent); backdrop-filter: blur(10px); -webkit-app-region: no-drag; }
+.lock-box { width: 340px; display: grid; gap: 10px; justify-items: center; text-align: center; padding: 28px 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-lg); }
+.lock-box h2 { margin: 0; font-size: 17px; }
+.lock-box p { margin: 0; }
+.lock-box input { width: 100%; }
+.lock-box .btn { width: 100%; justify-content: center; }
+.lock-icon { width: 34px; height: 34px; color: var(--accent); }
+.master-section { display: grid; gap: 8px; }
+.master-section .section-label { font-size: 11.5px; font-weight: 700; color: var(--muted); }
+.master-section .row-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.master-form { display: grid; gap: 6px; max-width: 320px; }
+.master-section .auto-lock { display: flex; gap: 8px; align-items: center; font-size: 12.5px; }

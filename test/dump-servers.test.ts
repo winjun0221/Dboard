@@ -1,5 +1,6 @@
 // SQL 덤프 왕복 — 실제 DB 서버(Docker): 원본 DB에서 뽑아 빈 DB에 넣으면 같은 내용·자동 번호가 이어지는지
 // npm run test:db 로 돌린다 (DBOARD_TEST_DBS=1이 없으면 건너뜀)
+import { dialectOf } from '../src/shared/types'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -89,7 +90,7 @@ describe.skipIf(!ON)('dump round trip on real servers', () => {
       const out = path.join(dir, 'dump.sql')
       const src = 'dboard_src_' + rand()
       const dst = 'dboard_dst_' + rand()
-      const d = c.kind === 'mariadb' ? 'mysql' : c.kind
+      const d = dialectOf(c.kind)
       const base = c.kind === 'postgres' ? config('postgres', { database: 'dboard_test' }) : config(c.kind)
       const admin = async (sql: string) => {
         const live = m.isConnected('admin') ? m.get('admin') : await m.connect('admin', resolved(base))

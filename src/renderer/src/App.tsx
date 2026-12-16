@@ -10,6 +10,7 @@ import { useWs, WsProvider, type Tab } from './ws'
 import { Navigator } from './components/Navigator'
 import { HistoryPanel } from './components/HistoryPanel'
 import { ScriptsPanel } from './components/ScriptsPanel'
+import { LockGate } from './components/LockScreen'
 import { TasksPanel } from './components/TasksPanel'
 import { Splitter, usePaneSize, clamp } from './components/Splitter'
 import { TitleBar } from './components/TitleBar'
@@ -33,9 +34,11 @@ export default function App() {
   if (!lang) return <div className="splash" />
   return (
     <UiProvider key={lang}>
-      <WsProvider>
-        <Shell />
-      </WsProvider>
+      <LockGate autoLockMinutes={settings.data?.autoLockMinutes ?? 0}>
+        <WsProvider>
+          <Shell />
+        </WsProvider>
+      </LockGate>
     </UiProvider>
   )
 }

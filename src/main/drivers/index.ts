@@ -3,6 +3,7 @@ import type { DriverKind } from '../../shared/types'
 import type { DriverModule } from './base'
 import { clickhouseDriver } from './clickhouse'
 import { duckdbDriver } from './duckdb'
+import { filesDriver } from './files'
 import { mssqlDriver } from './mssql'
 import { mysqlDriver } from './mysql'
 import { oracleDriver } from './oracle'
@@ -18,6 +19,7 @@ const DRIVERS: Record<DriverKind, DriverModule> = {
   oracle: oracleDriver,
   clickhouse: clickhouseDriver,
   duckdb: duckdbDriver,
+  files: filesDriver,
 }
 
 export function driverOf(kind: DriverKind): DriverModule {

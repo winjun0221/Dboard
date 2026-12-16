@@ -1,5 +1,5 @@
 // Electron 메인 프로세스: 창, 화면과 주고받는 기능(IPC), 앱 설정, 파일 고르기·저장 창
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, safeStorage, shell, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, safeStorage, shell, type IpcMainInvokeEvent } from 'electron'
 import { configureEngines, engineStatus, installDuckdb } from './engines'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -10,10 +10,12 @@ import { resolveLang, setLang, t } from '../shared/i18n'
 import { features } from '../shared/features'
 import { isReadOnlyQuery } from '../shared/sql'
 import { decodeText, detectEncoding } from '../shared/csv'
-import { API_METHODS, dialectOf, EXTRA_KINDS, isFileDriver, type Api, type AppSettings, type ScriptEntry, type SqlFile, type ConnectionConfig, type SecretName, type SecretsInput, type MaintResult, type StatementResult, type TaskRun } from '../shared/types'
+import { API_METHODS, dialectOf, EXTRA_KINDS, isFileDriver, type Api, type AppSettings, type ScriptEntry, type SqlFile, type ConnectionConfig, type SecretName, type SecretsInput, type MaintResult, type SavedTask, type StatementResult, type TaskRun, taskConns } from '../shared/types'
+import { nextRun } from '../shared/schedule'
 import { maintenanceOps, maintenanceSql } from '../shared/maintenance'
 import { applyDiff, compareData, diffSql, type DataDiff } from './datacompare'
 import { readSshConfigHosts } from './sshconfig'
+import { MasterLock } from './master'
 import { insertFake, previewFake } from './fakedata'
 import { Manager, type Resolved } from './conn'
 import { setSqliteWorkerCode } from './drivers/sqlite'
@@ -27,7 +29,7 @@ import { erModel } from './er'
 import { transferData } from './transfer'
 import * as search from './search'
 import { userSql } from '../shared/users'
-import { explain } from './explain'
+import { checkStatements, explain } from './explain'
 import { EXTENSIONS } from './export'
 import * as ops from './ops'
 import { Store } from './store'
@@ -56,17 +58,19 @@ app.on('second-instance', () => {
 })
 
 // Windows: DPAPI(현재 사용자 계정 키)로 암호화. 다른 사용자·PC에서는 풀 수 없다
-const store = new Store(app.getPath('userData'), {
+// 마스터 비밀번호가 켜져 있으면 그 위에 한 겹 더 (master.ts)
+const master = new MasterLock(app.getPath('userData'), {
   available: () => safeStorage.isEncryptionAvailable(),
   encrypt: (s) => safeStorage.encryptString(s).toString('base64'),
   decrypt: (s) => safeStorage.decryptString(Buffer.from(s, 'base64')),
 })
+const store = new Store(app.getPath('userData'), master.crypto)
 const hostKeys = store.hostKeys()
 const manager = new Manager(hostKeys)
 
 // ───────── 앱 설정 ─────────
 
-const DEFAULT_SETTINGS: AppSettings = { theme: 'system', language: 'auto', zoom: 0, autoUpdate: true, maxRows: 500, pageSize: 200, editorFontSize: 13, confirmDangerous: true, queryParams: true }
+const DEFAULT_SETTINGS: AppSettings = { theme: 'system', language: 'auto', zoom: 0, autoUpdate: true, maxRows: 500, pageSize: 200, editorFontSize: 13, confirmDangerous: true, queryParams: true, autoLockMinutes: 0 }
 
 function normalizeSettings(v: unknown): AppSettings {
   const o = typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {}
@@ -81,6 +85,7 @@ function normalizeSettings(v: unknown): AppSettings {
     editorFontSize: num(o.editorFontSize, 10, 24, DEFAULT_SETTINGS.editorFontSize),
     confirmDangerous: o.confirmDangerous !== false,
     queryParams: o.queryParams !== false,
+    autoLockMinutes: num(o.autoLockMinutes, 0, 240, 0),
   }
 }
 
@@ -378,8 +383,14 @@ const handlers: Handlers = {
   disconnect: async (id) => manager.disconnect(checkConnId(id)),
   connectedIds: async () => manager.connectedIds(),
   pickDbFile: async (driver, mode) => {
-    const kind = checkOneOf(driver, ['sqlite', 'duckdb'] as const)
-    const m = checkOneOf(mode, ['open', 'create'] as const)
+    const kind = checkOneOf(driver, ['sqlite', 'duckdb', 'files'] as const)
+    const m = checkOneOf(mode, ['open', 'create', 'folder'] as const)
+    if (kind === 'files') {
+      const r = m === 'folder'
+        ? await dialog.showOpenDialog(win!, { title: t('데이터 파일이 든 폴더 고르기'), properties: ['openDirectory'] })
+        : await dialog.showOpenDialog(win!, { title: t('데이터 파일 고르기'), properties: ['openFile'], filters: [{ name: t('데이터 파일 (CSV·Parquet·JSON·엑셀)'), extensions: ['csv', 'tsv', 'txt', 'parquet', 'json', 'jsonl', 'ndjson', 'xlsx'] }, { name: t('모든 파일'), extensions: ['*'] }] })
+      return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]
+    }
     const duck = kind === 'duckdb'
     const filters = [
       duck ? { name: t('DuckDB DB'), extensions: ['duckdb', 'ddb', 'db'] } : { name: t('SQLite DB'), extensions: ['db', 'sqlite', 'sqlite3', 'db3'] },
@@ -654,6 +665,14 @@ const handlers: Handlers = {
     const d = checkName(db)
     return erModel(live.mod, await live.metaSession(d), d, checkName(schema), metaOpts(cid))
   },
+  saveDoc: async (name, ext, text) => {
+    const e = checkOneOf(ext, ['html', 'md'] as const)
+    const body = checkText(text, 64 * 1024 * 1024)
+    const file = await saveAs(t('문서 저장'), `${checkText(name, 200).replace(/[\\/:*?"<>|]/g, '_')}.${e}`, e === 'html' ? [{ name: 'HTML', extensions: ['html', 'htm'] }] : [{ name: 'Markdown', extensions: ['md'] }])
+    if (!file) return null
+    fs.writeFileSync(file, body)
+    return file
+  },
   saveImage: async (name, kind, data) => {
     const k = checkOneOf(kind, ['png', 'svg'] as const)
     const body = checkText(data, 80_000_000)
@@ -725,68 +744,10 @@ const handlers: Handlers = {
   runTask: async (id, tabKey) => {
     const task = store.tasks().find((x) => x.id === checkId(id))
     if (!task) throw new Error(t('작업을 찾지 못했어요'))
-    const key = checkTabKey(tabKey)
-    // 파일 이름의 {date} → 실행한 날짜·시각
-    const now = new Date()
-    const p2 = (n: number) => String(n).padStart(2, '0')
-    const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`
-    const fileOf = (f: string) => f.replace(/\{date\}/g, stamp)
-    const t0 = performance.now()
-    let run: TaskRun
-    transfers.add(key)
-    transferCancels.delete(key)
-    const cancelled = () => transferCancels.has(key)
-    try {
-      let message = ''
-      let ok = true
-      if (task.export) {
-        const e = task.export
-        const live = manager.get(e.connId)
-        const file = fileOf(e.file)
-        const rows = await ops.exportTable(live, e.ref, e.filter, e.order, file, { ...e.options, table: e.options.table || e.ref.table })
-        message = t('{n}행을 썼어요: {file}', { n: rows, file })
-      } else if (task.dump) {
-        const e = task.dump
-        const live = manager.get(e.connId)
-        const file = fileOf(e.file)
-        const s = await manager.editorSession(e.connId, key, e.db, e.schema)
-        const r = await dump.writeDump(s, live.mod, e.db || live.defaultDb, e.schema, e.objects, file, e.options, { conn: live.config.name, version: live.version })
-        message = t('덤프를 저장했어요 (표 {t}개 · 뷰 {v}개 · {n}행): {path}', { t: r.tables, v: r.views, n: r.rows, path: file })
-      } else if (task.transfer) {
-        const e = task.transfer
-        checkWritable(e.dstConn, t('데이터를 옮길'))
-        const la = manager.get(e.srcConn)
-        const lb = manager.get(e.dstConn)
-        const ss = await manager.editorSession(e.srcConn, key + '-src', e.srcDb || la.defaultDb, e.srcSchema)
-        const ds = await manager.editorSession(e.dstConn, key, e.dstDb || lb.defaultDb, e.dstSchema)
-        const r = await transferData({ mod: la.mod, s: ss, db: e.srcDb || la.defaultDb, schema: e.srcSchema, o: metaOpts(e.srcConn) }, { mod: lb.mod, s: ds, db: e.dstDb || lb.defaultDb, schema: e.dstSchema, o: metaOpts(e.dstConn) }, e.tables, e.options, cancelled)
-        const failed = r.tables.filter((x) => x.error)
-        ok = failed.length === 0
-        message = t('표 {n}개 · {rows}행을 옮겼어요', { n: r.tables.length - failed.length, rows: r.tables.reduce((s, x) => s + (x.rows ?? 0), 0) }) + (failed.length ? ' · ' + t('실패 {n}개: {names}', { n: failed.length, names: failed.map((x) => x.name).join(', ') }) : '')
-      } else if (task.compare) {
-        const e = task.compare
-        const la = manager.get(e.srcConn)
-        const lb = manager.get(e.dstConn)
-        const ss = await manager.editorSession(e.srcConn, key + '-src', e.src.db || la.defaultDb, e.src.schema)
-        const ds = await manager.editorSession(e.dstConn, key, e.dst.db || lb.defaultDb, e.dst.schema)
-        const { result, diff } = await compareData({ mod: la.mod, s: ss, ref: e.src }, { mod: lb.mod, s: ds, ref: e.dst }, { key: e.key, columns: [], sample: 0 }, cancelled)
-        const want = (e.apply.insert ? result.inserts : 0) + (e.apply.update ? result.updates : 0) + (e.apply.delete ? result.deletes : 0)
-        if (want > 0) {
-          checkWritable(e.dstConn, t('데이터를 바꿀'))
-          const a = await applyDiff(diff, ds, e.apply, cancelled)
-          message = t('적용했어요: 넣기 {i} · 고치기 {u} · 지우기 {d}', { i: a.inserted, u: a.updated, d: a.deleted })
-        } else message = t('같음 {s} · 원본에만 {i} · 다름 {u} · 대상에만 {d} — 적용할 것이 없어요', { s: result.same, i: result.inserts, u: result.updates, d: result.deletes })
-      }
-      run = { at: Date.now(), ok, message, ms: Math.round(performance.now() - t0) }
-    } catch (e) {
-      run = { at: Date.now(), ok: false, message: e instanceof Error ? e.message : String(e), ms: Math.round(performance.now() - t0) }
-    } finally {
-      transfers.delete(key)
-      transferCancels.delete(key)
-      await manager.closeEditor(key)
-      await manager.closeEditor(key + '-src')
-    }
-    store.saveTask({ ...task, lastRun: run })
+    const run = await executeTask(task, checkTabKey(tabKey))
+    // 실행하는 동안 예약·이름을 바꿨을 수 있어서 지금 저장된 것에 결과만 붙인다
+    const fresh = store.tasks().find((x) => x.id === task.id)
+    if (fresh) store.saveTask({ ...fresh, lastRun: run })
     return run
   },
   fakeData: async (id, ref, spec, preview, tabKey) => {
@@ -883,6 +844,19 @@ const handlers: Handlers = {
   },
   rollbackTx: async (tabKey) => {
     await (await manager.existingEditor(checkTabKey(tabKey)))?.endTransaction(false)
+  },
+  checkSql: async (id, tabKey, db, schema, sql) => {
+    const cid = checkConnId(id)
+    manager.get(cid)
+    const text = checkSql(sql)
+    const key = checkTabKey(tabKey).slice(0, 50) + '-check'
+    // 따로 연결: 편집기의 트랜잭션·설정과 섞이지 않게
+    const s = await manager.editorSession(cid, key, checkName(db), checkName(schema))
+    try {
+      return await checkStatements(s, text)
+    } finally {
+      await manager.closeEditor(key)
+    }
   },
   explain: async (id, tabKey, db, schema, sql, manual) => {
     const cid = checkConnId(id)
@@ -1079,6 +1053,12 @@ const handlers: Handlers = {
     updater.settingsChanged()
     return next
   },
+  lockState: async () => ({ enabled: master.enabled(), locked: master.locked() }),
+  unlock: async (pw) => master.unlock(checkText(pw, 1024)),
+  lockNow: async () => master.lock(),
+  setMasterPassword: async (pw, old) => master.setPassword(store, checkText(pw, 1024), checkText(old ?? '', 1024)),
+  disableMaster: async (pw) => master.disable(store, checkText(pw, 1024)),
+  resetMaster: async () => master.reset(store),
   appInfo: async () => ({ version: app.getVersion(), secureStorage: safeStorage.isEncryptionAvailable() }),
   copyText: async (text) => clipboard.writeText(checkText(text, 200_000_000)),
   updateStatus: async () => updater.getStatus(),
@@ -1097,11 +1077,15 @@ function fromApp(e: IpcMainInvokeEvent): boolean {
 }
 
 /** 채널 이름 = 메서드 이름. 오류는 메시지만 깔끔하게 화면으로 ({ok:false, error}) */
+const LOCKED_BLOCK = new Set<string>(['connect', 'testConnection', 'saveConnection', 'duplicateConnection', 'runTask', 'importConnections'])
+
 function registerIpc() {
   for (const name of API_METHODS) {
     const fn = handlers[name] as (...args: unknown[]) => Promise<unknown>
     ipcMain.handle(name, async (e, ...args) => {
       if (!fromApp(e)) return { ok: false, error: t('허용되지 않은 요청') }
+      // 마스터 비밀번호로 잠겨 있으면 저장된 비밀 값을 쓰는 일(연결·저장)은 막는다
+      if (master.locked() && LOCKED_BLOCK.has(name)) return { ok: false, error: t('마스터 비밀번호로 잠겨 있어요. 먼저 풀어 주세요.') }
       try {
         return { ok: true, data: await fn(...args) }
       } catch (err) {
@@ -1170,6 +1154,115 @@ function createWindow() {
   else void win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'))
 }
 
+/** 저장한 작업 실행 (쓰는 접속은 이미 연결돼 있어야 한다). 실패도 결과로 돌려준다 */
+async function executeTask(task: SavedTask, key: string): Promise<TaskRun> {
+  // 파일 이름의 {date} → 실행한 날짜·시각
+  const now = new Date()
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`
+  const fileOf = (f: string) => f.replace(/\{date\}/g, stamp)
+  const t0 = performance.now()
+  let run: TaskRun
+  transfers.add(key)
+  transferCancels.delete(key)
+  const cancelled = () => transferCancels.has(key)
+  try {
+    let message = ''
+    let ok = true
+    if (task.export) {
+      const e = task.export
+      const live = manager.get(e.connId)
+      const file = fileOf(e.file)
+      const rows = await ops.exportTable(live, e.ref, e.filter, e.order, file, { ...e.options, table: e.options.table || e.ref.table })
+      message = t('{n}행을 썼어요: {file}', { n: rows, file })
+    } else if (task.dump) {
+      const e = task.dump
+      const live = manager.get(e.connId)
+      const file = fileOf(e.file)
+      const s = await manager.editorSession(e.connId, key, e.db, e.schema)
+      const r = await dump.writeDump(s, live.mod, e.db || live.defaultDb, e.schema, e.objects, file, e.options, { conn: live.config.name, version: live.version })
+      message = t('덤프를 저장했어요 (표 {t}개 · 뷰 {v}개 · {n}행): {path}', { t: r.tables, v: r.views, n: r.rows, path: file })
+    } else if (task.transfer) {
+      const e = task.transfer
+      checkWritable(e.dstConn, t('데이터를 옮길'))
+      const la = manager.get(e.srcConn)
+      const lb = manager.get(e.dstConn)
+      const ss = await manager.editorSession(e.srcConn, key + '-src', e.srcDb || la.defaultDb, e.srcSchema)
+      const ds = await manager.editorSession(e.dstConn, key, e.dstDb || lb.defaultDb, e.dstSchema)
+      const r = await transferData({ mod: la.mod, s: ss, db: e.srcDb || la.defaultDb, schema: e.srcSchema, o: metaOpts(e.srcConn) }, { mod: lb.mod, s: ds, db: e.dstDb || lb.defaultDb, schema: e.dstSchema, o: metaOpts(e.dstConn) }, e.tables, e.options, cancelled)
+      const failed = r.tables.filter((x) => x.error)
+      ok = failed.length === 0
+      message = t('표 {n}개 · {rows}행을 옮겼어요', { n: r.tables.length - failed.length, rows: r.tables.reduce((s, x) => s + (x.rows ?? 0), 0) }) + (failed.length ? ' · ' + t('실패 {n}개: {names}', { n: failed.length, names: failed.map((x) => x.name).join(', ') }) : '')
+    } else if (task.compare) {
+      const e = task.compare
+      const la = manager.get(e.srcConn)
+      const lb = manager.get(e.dstConn)
+      const ss = await manager.editorSession(e.srcConn, key + '-src', e.src.db || la.defaultDb, e.src.schema)
+      const ds = await manager.editorSession(e.dstConn, key, e.dst.db || lb.defaultDb, e.dst.schema)
+      const { result, diff } = await compareData({ mod: la.mod, s: ss, ref: e.src }, { mod: lb.mod, s: ds, ref: e.dst }, { key: e.key, columns: [], sample: 0 }, cancelled)
+      const want = (e.apply.insert ? result.inserts : 0) + (e.apply.update ? result.updates : 0) + (e.apply.delete ? result.deletes : 0)
+      if (want > 0) {
+        checkWritable(e.dstConn, t('데이터를 바꿀'))
+        const a = await applyDiff(diff, ds, e.apply, cancelled)
+        message = t('적용했어요: 넣기 {i} · 고치기 {u} · 지우기 {d}', { i: a.inserted, u: a.updated, d: a.deleted })
+      } else message = t('같음 {s} · 원본에만 {i} · 다름 {u} · 대상에만 {d} — 적용할 것이 없어요', { s: result.same, i: result.inserts, u: result.updates, d: result.deletes })
+    }
+    run = { at: Date.now(), ok, message, ms: Math.round(performance.now() - t0) }
+  } catch (e) {
+    run = { at: Date.now(), ok: false, message: e instanceof Error ? e.message : String(e), ms: Math.round(performance.now() - t0) }
+  } finally {
+    transfers.delete(key)
+    transferCancels.delete(key)
+    await manager.closeEditor(key)
+    await manager.closeEditor(key + '-src')
+  }
+  return run
+}
+
+// ───────── 작업 예약 (앱이 켜져 있을 때만) ─────────
+
+const appStarted = Date.now()
+const scheduledRunning = new Set<string>()
+
+/** 예약된 작업 중 때가 된 것을 실행: 접속이 안 돼 있으면 저장한 비밀번호로 연결했다가 끝나면 끊는다 */
+async function schedulerTick() {
+  const now = Date.now()
+  for (const task of store.tasks()) {
+    const sch = task.schedule
+    if (!sch || sch.kind === 'off' || scheduledRunning.has(task.id) || master.locked()) continue
+    // 놓친 실행을 켤 때 하지 않으면 앱을 켠 때부터 센다
+    const base = Math.max(task.lastRun?.at ?? 0, task.savedAt ?? 0, sch.catchUp ? 0 : appStarted)
+    // 시험(e2e)에서는 "몇 분마다"를 초로 센다 (빨리 확인하려고)
+    const next = nextRun(sch, new Date(base), E2E && process.env.DBOARD_E2E_FAST_SCHEDULE === '1' ? 1000 : 60_000)
+    if (!next || next.getTime() > now) continue
+    scheduledRunning.add(task.id)
+    const opened: string[] = []
+    let run: TaskRun
+    try {
+      for (const id of taskConns(task)) {
+        if (manager.isConnected(id)) continue
+        if (!store.has(id)) throw new Error(t('작업이 쓰는 접속이 지워졌어요'))
+        const r = resolve(store.config(id), store.secrets(id), {}, true)
+        if ('need' in r) throw new Error(t('비밀번호를 저장하지 않은 접속이라 예약 실행할 수 없어요: {name}', { name: store.config(id).name }))
+        await manager.connect(id, r)
+        opened.push(id)
+      }
+      run = await executeTask(task, 'sched-' + task.id.slice(0, 40))
+    } catch (e) {
+      run = { at: Date.now(), ok: false, message: e instanceof Error ? e.message : String(e), ms: 0 }
+    } finally {
+      for (const id of opened) await manager.disconnect(id).catch(() => undefined)
+      scheduledRunning.delete(task.id)
+    }
+    run.auto = true
+    const fresh = store.tasks().find((x) => x.id === task.id)
+    if (fresh) store.saveTask({ ...fresh, lastRun: run })
+    if (!E2E && Notification.isSupported()) {
+      new Notification({ title: run.ok ? t('예약 작업 완료: {name}', { name: task.name }) : t('예약 작업 실패: {name}', { name: task.name }), body: run.message.slice(0, 240) }).show()
+    }
+  }
+}
+
 app.whenReady().then(() => {
   if (!firstInstance) return
   const s = readSettings()
@@ -1193,6 +1286,10 @@ app.whenReady().then(() => {
   registerIpc()
   createWindow()
   updater.initUpdater(() => readSettings())
+  // 작업 예약: 30초마다 때가 된 작업을 찾는다 (시험(e2e)은 빨리 보려고 3초마다)
+  if (process.platform === 'win32') app.setAppUserModelId('app.dboard.desktop')
+  setTimeout(() => void schedulerTick(), E2E ? 1000 : 5000)
+  setInterval(() => void schedulerTick(), E2E ? 3000 : 30_000)
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })

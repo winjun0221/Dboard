@@ -10,10 +10,10 @@ import { duckdbReady } from '../engines'
 import { toCell, toHex, toParam } from '../values'
 import { bool, elapsed, groupColumns, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
 
-type Api = typeof import('@duckdb/node-api')
+export type Api = typeof import('@duckdb/node-api')
 let apiPromise: Promise<Api> | null = null
 
-async function loadApi(): Promise<Api> {
+export async function loadApi(): Promise<Api> {
   if (!duckdbReady()) throw new Error(t('DuckDB 엔진이 아직 없어요. 접속 설정에서 내려받아 주세요.'))
   apiPromise ??= import('@duckdb/node-api')
   return apiPromise
@@ -22,14 +22,17 @@ async function loadApi(): Promise<Api> {
 // ───────── 인스턴스 나눠 쓰기 ─────────
 
 const instances = new Map<string, { inst: Promise<DuckDBInstance>; refs: number }>()
+/** 지금 열린 인스턴스 열쇠들 (파일 폴더 접속이 메모리 DB가 닫혔는지 볼 때) */
+export const duckInstanceKeys = () => new Set(instances.keys())
 /** 파일 → 기본 카탈로그 이름 (DuckDB가 파일 이름에서 정한다: 'shop.duckdb' → shop) */
 const catalogs = new Map<string, string>()
 
-async function acquire(api: Api, file: string, readOnly: boolean): Promise<{ inst: DuckDBInstance; release: () => void }> {
-  const key = `${path.resolve(file).toLowerCase()}|${readOnly ? 'ro' : 'rw'}`
+/** 같은 인스턴스를 나눠 쓴다. memoryKey가 있으면 그 이름의 메모리 DB (파일 폴더 접속) */
+export async function acquire(api: Api, file: string, readOnly: boolean, memoryKey?: string): Promise<{ inst: DuckDBInstance; release: () => void }> {
+  const key = memoryKey ? `memory|${memoryKey}` : `${path.resolve(file).toLowerCase()}|${readOnly ? 'ro' : 'rw'}`
   let e = instances.get(key)
   if (!e) {
-    const inst = api.DuckDBInstance.create(file, readOnly ? { access_mode: 'READ_ONLY' } : {})
+    const inst = memoryKey ? api.DuckDBInstance.create(':memory:') : api.DuckDBInstance.create(file, readOnly ? { access_mode: 'READ_ONLY' } : {})
     e = { inst, refs: 0 }
     instances.set(key, e)
     inst.catch(() => instances.delete(key))
@@ -74,7 +77,7 @@ function toDuckCell(api: Api, v: unknown, binLimit: number): Cell {
 }
 
 /** 오류 글: DuckDB는 줄을 나눠 LINE·^ 표시까지 준다 */
-const duckError = (e: unknown) => new Error(e instanceof Error ? e.message : String(e))
+export const duckError = (e: unknown) => new Error(e instanceof Error ? e.message : String(e))
 
 export class DuckSession extends Session {
   readonly dialect = 'duckdb' as const
