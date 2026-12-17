@@ -314,8 +314,9 @@ const CLAUSE_END = /^(WHERE|GROUP|ORDER|HAVING|LIMIT|OFFSET|FETCH|JOIN|INNER|LEF
 const OPEN_CLOSE: Record<string, string> = { '"': '"', '`': '`', '[': ']' }
 
 /** Reads one dotted name from pos (skipping whitespace); strips quotes and keeps only the last part (table name) */
-function readName(src: string, masked: string, pos: number): { name: string; end: number } | null {
+function readName(src: string, masked: string, pos: number): { name: string; end: number; qualifier: string | null } | null {
   let i = pos
+  let qualifier: string | null = null
   // Comments became whitespace in mask, and so did quoted names, so stop at an opening quote in the original text
   while (i < src.length && /\s/.test(masked[i]) && !(src[i] in OPEN_CLOSE)) i++
   let name = ''
@@ -333,9 +334,10 @@ function readName(src: string, masked: string, pos: number): { name: string; end
       i += m[0].length
     }
     if (src[i] !== '.') break
+    qualifier = name
     i++
   }
-  return name ? { name, end: i } : null
+  return name ? { name, end: i, qualifier } : null
 }
 
 /** Table names after FROM/JOIN/UPDATE/INTO/TABLE (incl. lists like FROM a x, b y; schema stripped); autocomplete uses them to pick column names */
@@ -359,6 +361,37 @@ export function referencedTables(sql: string, d: Dialect): string[] {
       const m = /^\s*(?:(?:AS\s+)?([\p{L}\p{N}_$]+))?\s*,/iu.exec(rest)
       if (!m || (m[1] && CLAUSE_END.test(m[1]))) break
       i = r.end + m[0].length
+    }
+  }
+  return out
+}
+
+export interface TableRefText {
+  /** Table name without quotes */
+  name: string
+  /** Schema (or DB) written before the name, if any */
+  qualifier: string | null
+  alias: string | null
+}
+
+/** Tables in FROM / JOIN (with comma lists after FROM) and their aliases, in order */
+export function fromTables(sql: string, d: Dialect): TableRefText[] {
+  const masked = mask(sql, d)
+  const out: TableRefText[] = []
+  for (const k of masked.matchAll(/\b(FROM|JOIN)\b/gi)) {
+    let i = k.index + k[0].length
+    for (;;) {
+      const r = readName(sql, masked, i)
+      if (!r || CLAUSE_END.test(r.name)) break
+      const rest = masked.slice(r.end, r.end + 200)
+      const a = /^\s+(?:AS\s+)?([\p{L}_][\p{L}\p{N}_$]*)/iu.exec(rest)
+      const alias = a && !CLAUSE_END.test(a[1]) && !/^(AS|TABLESAMPLE|PARTITION|NOLOCK)$/i.test(a[1]) ? a[1] : null
+      out.push({ name: r.name, qualifier: r.qualifier, alias })
+      if (k[1].toUpperCase() !== 'FROM') break
+      const after = r.end + (alias && a ? a[0].length : 0)
+      const m = /^\s*,/.exec(masked.slice(after, after + 200))
+      if (!m) break
+      i = after + m[0].length
     }
   }
   return out

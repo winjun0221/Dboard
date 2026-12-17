@@ -887,6 +887,12 @@ const handlers: Handlers = {
     const r = checkRef(ref)
     return live.mod.foreignKeys(await live.metaSession(r.db), r)
   },
+  schemaForeignKeys: async (id, db, schema) => {
+    const live = manager.get(checkConnId(id))
+    const d = checkName(db)
+    if (!live.mod.schemaForeignKeys || !features(live.mod.dialect).foreignKeys) return []
+    return live.mod.schemaForeignKeys(await live.metaSession(d), d, checkName(schema))
+  },
   cellValue: async (id, ref, keyValues, column) => {
     const live = manager.get(checkConnId(id))
     if (!Array.isArray(keyValues) || keyValues.length > 1000) throw new Error(t('잘못된 요청'))

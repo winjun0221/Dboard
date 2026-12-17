@@ -1,8 +1,8 @@
 // SQL editor (CodeMirror 6): per-dialect highlighting, table/column autocomplete (Tab or Enter to accept), Ctrl+Enter runs, Alt+X runs the script
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react'
-import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionKeymap } from '@codemirror/autocomplete'
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionKeymap, type Completion, type CompletionSource } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { MSSQL, MySQL, MariaSQL, PLSQL, PostgreSQL, SQLite, StandardSQL, sql, type SQLDialect } from '@codemirror/lang-sql'
+import { MSSQL, MySQL, MariaSQL, PLSQL, PostgreSQL, SQLite, StandardSQL, sql, type SQLDialect, type SQLNamespace } from '@codemirror/lang-sql'
 import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorState, Prec } from '@codemirror/state'
@@ -15,7 +15,7 @@ import { forceLinting, linter, lintGutter, type Diagnostic } from '@codemirror/l
 import { lintSql, type LintIssue } from '../../../shared/sqllint'
 import { dialectOf, type DriverKind } from '../../../shared/types'
 import { nosqlLanguage } from './nosqlComplete'
-import { columnCompletion, templateCompletion } from './sqlComplete'
+import { assistSources, columnCompletion, templateCompletion, type AssistState, type CompletionAssist } from './sqlComplete'
 import { t } from '../i18n'
 
 function nameAt(view: EditorView, pos: number): string | null {
@@ -39,13 +39,35 @@ export interface NameInfo {
 // ClickHouse uses the same backtick quoting and # comments as MySQL; DuckDB is close to PostgreSQL
 const DIALECT: Record<Exclude<DriverKind, 'redis' | 'mongodb'>, SQLDialect> = { sqlite: SQLite, mysql: MySQL, mariadb: MariaSQL, postgres: PostgreSQL, mssql: MSSQL, oracle: PLSQL, clickhouse: MySQL, duckdb: PostgreSQL, files: PostgreSQL, firebird: StandardSQL }
 
-const language = (driver: DriverKind, schema?: Record<string, string[]>) =>
+/** Tables of the current schema (recently used ones boosted) plus other schema names; their tables come from assistSources */
+function sqlNamespace(dialect: SQLDialect, schema?: Record<string, string[]>, assist?: CompletionAssist): SQLNamespace | undefined {
+  if (!schema && !assist?.spaces.length) return undefined
+  // Same quoting rule as lang-sql's own completions
+  const quote = dialect.spec.identifierQuotes?.[0] ?? '"'
+  const plain = new RegExp('^[a-z_][a-z_\\d]*$', dialect.spec.caseInsensitiveIdentifiers ? 'i' : '')
+  const option = (label: string, type: string, extra: Partial<Completion>): Completion => ({ label, type, ...extra, ...(plain.test(label) ? {} : { apply: quote + label + (quote === '[' ? ']' : quote) }) })
+  const ns: Record<string, SQLNamespace> = {}
+  const taken = new Set<string>()
+  for (const [table, cols] of Object.entries(schema ?? {})) {
+    taken.add(table.toLowerCase())
+    const boost = assist?.boost[table.toLowerCase()]
+    ns[table] = boost ? { self: option(table, 'type', { boost }), children: cols } : cols
+  }
+  const detail = assist?.spaceKind === 'db' ? t('DB') : t('스키마')
+  for (const name of assist?.spaces ?? []) {
+    if (!taken.has(name.toLowerCase()) && !name.includes('.')) ns[name] = { self: option(name, 'namespace', { boost: -1, detail }), children: {} }
+  }
+  return ns
+}
+
+const language = (driver: DriverKind, schema: Record<string, string[]> | undefined, assist: CompletionAssist | undefined, extra: CompletionSource[]) =>
   driver === 'redis' || driver === 'mongodb'
     ? nosqlLanguage(driver, schema)
     : [
-      sql({ dialect: DIALECT[driver], schema, upperCaseKeywords: true }),
+      sql({ dialect: DIALECT[driver], schema: sqlNamespace(DIALECT[driver], schema, assist), upperCaseKeywords: true }),
       DIALECT[driver].language.data.of({ autocomplete: columnCompletion(schema, dialectOf(driver)) }),
       DIALECT[driver].language.data.of({ autocomplete: templateCompletion(dialectOf(driver)) }),
+      ...extra.map((source) => DIALECT[driver].language.data.of({ autocomplete: source })),
       ]
 
 // Colors are CSS variables (set per light/dark theme in styles.css)
@@ -98,10 +120,12 @@ export interface SqlEditorHandle {
   setServerIssues(issues: LintIssue[]): void
 }
 
-export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeholder, onChange, onRun, onRunScript, onFormat, onExplain, onSave, onOpenName, onHoverName, handle }: {
+export function SqlEditor({ initial, driver, schema, assist, fontSize, readOnly, placeholder, onChange, onRun, onRunScript, onFormat, onExplain, onSave, onOpenName, onHoverName, handle }: {
   initial: string
   driver: DriverKind
   schema?: Record<string, string[]>
+  /** JOIN hints, other schemas, functions, recently used tables */
+  assist?: CompletionAssist
   fontSize: number
   readOnly?: boolean
   placeholder?: string
@@ -121,6 +145,10 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
   const lang = useRef(new Compartment())
   const size = useRef(new Compartment())
   const ro = useRef(new Compartment())
+  const assistState = useRef<AssistState>({ d: dialectOf(driver), schema, assist })
+  assistState.current = { d: dialectOf(driver), schema, assist }
+  const extraSources = useRef<CompletionSource[]>([])
+  if (!extraSources.current.length) extraSources.current = assistSources(() => assistState.current)
   const cb = useRef({ onChange, onRun, onRunScript, onFormat, onExplain, onSave, onOpenName, onHoverName })
   // Underline check: tables/columns missing from the explorer info (schema), plus server check results
   const lintInfo = useRef({ driver, schema })
@@ -202,7 +230,7 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
           ])),
           // Tab accepts a completion when the list is open, otherwise indents
           keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, { key: 'Tab', run: acceptCompletion }, indentWithTab]),
-          lang.current.of(language(driver, schema)),
+          lang.current.of(language(driver, schema, assist, extraSources.current)),
           size.current.of(EditorView.theme({ '&': { fontSize: fontSize + 'px' } })),
           ro.current.of([EditorState.readOnly.of(!!readOnly), EditorView.editable.of(!readOnly)]),
           EditorView.updateListener.of((u) => {
@@ -232,8 +260,10 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
   }, [])
 
   useEffect(() => {
-    view.current?.dispatch({ effects: lang.current.reconfigure(language(driver, schema)) })
-  }, [driver, schema])
+    view.current?.dispatch({ effects: lang.current.reconfigure(language(driver, schema, assist, extraSources.current)) })
+    // Only what the language config depends on; other assist data is read through assistState
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [driver, schema, assist?.boost, assist?.spaces, assist?.spaceKind])
 
   useEffect(() => {
     view.current?.dispatch({ effects: size.current.reconfigure(EditorView.theme({ '&': { fontSize: fontSize + 'px' } })) })

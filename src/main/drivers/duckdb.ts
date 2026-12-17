@@ -5,7 +5,7 @@ import type { DuckDBConnection, DuckDBInstance, DuckDBResult } from '@duckdb/nod
 import { quoteIdent } from '../../shared/dialect'
 import { duckCatalog } from '../../shared/features'
 import { t } from '../../shared/i18n'
-import type { Cell, ColumnInfo, DbObject, DesignIndex, ForeignKeyInfo, IndexInfo, ResultColumn, StatementResult, TableRef } from '../../shared/types'
+import type { Cell, ColumnInfo, DbObject, DesignIndex, ForeignKeyInfo, IndexInfo, SchemaForeignKey, ResultColumn, StatementResult, TableRef } from '../../shared/types'
 import { duckdbReady } from '../engines'
 import { toCell, toHex, toParam } from '../values'
 import { bool, elapsed, groupColumns, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
@@ -368,6 +368,21 @@ export const duckdbDriver: DriverModule = {
       columns: f.columns,
       ref: { db: ref.db, schema: ref.schema || 'main', table: f.refTable },
       refColumns: f.refColumns,
+    }))
+  },
+
+  async schemaForeignKeys(s, db, schema) {
+    const r = await s.query(
+      `SELECT table_name, constraint_name, constraint_column_names, referenced_table, referenced_column_names FROM duckdb_constraints()
+       WHERE database_name = $1 AND schema_name = $2 AND constraint_type = 'FOREIGN KEY' ORDER BY table_name, constraint_index`,
+      [db, schema || 'main'],
+    )
+    return r.rows.map((x): SchemaForeignKey => ({
+      table: str(x[0]),
+      name: str(x[1]),
+      columns: list(x[2]),
+      ref: { db, schema: schema || 'main', table: str(x[3]) },
+      refColumns: list(x[4]),
     }))
   },
 

@@ -5,7 +5,7 @@ import { quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, ResultColumn, StatementResult } from '../../shared/types'
 import { toCell, toParam } from '../values'
-import { bool, elapsed, readSslFiles, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, readSslFiles, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, groupSchemaForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 
 const TYPE_NAMES: Record<number, string> = {
   0: 'decimal', 1: 'tinyint', 2: 'smallint', 3: 'int', 4: 'float', 5: 'double', 6: 'null', 7: 'timestamp', 8: 'bigint', 9: 'mediumint',
@@ -250,6 +250,15 @@ export const mysqlDriver: DriverModule = {
       [ref.db, ref.table],
     )
     return groupForeignKeys(r.rows, (db, table) => ({ db, schema: '', table }))
+  },
+
+  async schemaForeignKeys(s, db) {
+    const r = await s.query(
+      `SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE
+       WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION LIMIT 20000`,
+      [db],
+    )
+    return groupSchemaForeignKeys(r.rows, (refDb, table) => ({ db: refDb, schema: '', table }))
   },
 
   async completion(s, db) {

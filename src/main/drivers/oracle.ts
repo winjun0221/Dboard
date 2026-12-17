@@ -7,7 +7,7 @@ import { t } from '../../shared/i18n'
 import { isPlsql } from '../../shared/sql'
 import type { Cell, ColumnInfo, DbObject, DesignIndex, IndexInfo, ResultColumn, SearchKind, StatementResult, TableDesign, TableRef } from '../../shared/types'
 import { toCell, toParam } from '../values'
-import { bool, elapsed, fkAction, groupColumns, groupForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, fkAction, groupColumns, groupForeignKeys, groupSchemaForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { errorMessage } from '../errors'
 
 const q = (n: string) => quoteIdent('oracle', n)
@@ -420,6 +420,19 @@ END;`)
       [ref.schema, ref.table],
     )
     return groupForeignKeys(r.rows, (schema, table) => ({ db: ref.db, schema, table }))
+  },
+
+  async schemaForeignKeys(s, db, schema) {
+    const r = await s.query(
+      `SELECT c.table_name, c.constraint_name, cc.column_name, rc.owner, rc.table_name, rcc.column_name
+       FROM all_constraints c
+       JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name
+       JOIN all_constraints rc ON rc.owner = c.r_owner AND rc.constraint_name = c.r_constraint_name
+       JOIN all_cons_columns rcc ON rcc.owner = rc.owner AND rcc.constraint_name = rc.constraint_name AND rcc.position = cc.position
+       WHERE c.constraint_type = 'R' AND c.owner = :1 AND c.table_name NOT LIKE 'BIN$%' ORDER BY c.table_name, c.constraint_name, cc.position FETCH FIRST 20000 ROWS ONLY`,
+      [schema],
+    )
+    return groupSchemaForeignKeys(r.rows, (sch, table) => ({ db, schema: sch, table }))
   },
 
   async completion(s, _db, schema) {

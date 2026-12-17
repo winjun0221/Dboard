@@ -5,7 +5,7 @@ import { t } from '../../shared/i18n'
 import { firstKeyword, splitSql } from '../../shared/sql'
 import { isEntraAuth, type Cell, type ColumnInfo, type DbObject, type ResultColumn, type SearchHit, type StatementResult, type TableRef } from '../../shared/types'
 import { formatUtc, toCell, toParam } from '../values'
-import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, groupSchemaForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { errorMessage } from '../errors'
 import { mssqlAuthentication } from './mssql-auth'
 import { startSspi, useSspi } from './sspi'
@@ -423,6 +423,21 @@ export const mssqlDriver: DriverModule = {
       [ref.schema || 'dbo', ref.table],
     )
     return groupForeignKeys(r.rows, (schema, table) => ({ db: ref.db, schema, table }))
+  },
+
+  async schemaForeignKeys(s, db, schema) {
+    const r = await s.query(
+      `SELECT TOP 20000 t.name, fk.name, pc.name, rs.name, rt.name, rc.name
+       FROM ${sys(db, 'foreign_keys')} fk
+       JOIN ${sys(db, 'foreign_key_columns')} fkc ON fkc.constraint_object_id = fk.object_id
+       JOIN ${sys(db, 'objects')} t ON t.object_id = fk.parent_object_id JOIN ${sys(db, 'schemas')} s ON s.schema_id = t.schema_id
+       JOIN ${sys(db, 'columns')} pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
+       JOIN ${sys(db, 'objects')} rt ON rt.object_id = fkc.referenced_object_id JOIN ${sys(db, 'schemas')} rs ON rs.schema_id = rt.schema_id
+       JOIN ${sys(db, 'columns')} rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
+       WHERE s.name = @p1 ORDER BY t.name, fk.name, fkc.constraint_column_id`,
+      [schema || 'dbo'],
+    )
+    return groupSchemaForeignKeys(r.rows, (sch, table) => ({ db, schema: sch, table }))
   },
 
   async completion(s, db, schema) {

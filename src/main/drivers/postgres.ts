@@ -5,7 +5,7 @@ import { literal, quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, ResultColumn, StatementResult, TableRef } from '../../shared/types'
 import { toCell, toParam } from '../values'
-import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, groupSchemaForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { errorMessage } from '../errors'
 
 /** Value conversion: only booleans and small ints/floats become JS values; everything else (dates, bigint, numeric, json, arrays) stays as the DB's string, keeping precision/format so edited values can be sent back unchanged */
@@ -334,6 +334,21 @@ export const postgresDriver: DriverModule = {
       [ref.schema, ref.table],
     )
     return groupForeignKeys(r.rows, (schema, table) => ({ db: ref.db, schema, table }))
+  },
+
+  async schemaForeignKeys(s, db, schema) {
+    const r = await s.query(
+      `SELECT t.relname, c.conname, a.attname, rn.nspname, rc.relname, ra.attname
+       FROM pg_constraint c
+       JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace
+       JOIN pg_class rc ON rc.oid = c.confrelid JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+       CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS k(col, refcol, n)
+       JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.col
+       JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = k.refcol
+       WHERE c.contype = 'f' AND n.nspname = $1 ORDER BY t.relname, c.conname, k.n LIMIT 20000`,
+      [schema],
+    )
+    return groupSchemaForeignKeys(r.rows, (sch, table) => ({ db, schema: sch, table }))
   },
 
   async completion(s, _db, schema) {

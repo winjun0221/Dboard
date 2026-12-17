@@ -4,7 +4,7 @@ import { quoteIdent } from '../../shared/dialect'
 import { getLang, t } from '../../shared/i18n'
 import { mask } from '../../shared/sql'
 import type { Cell, ColumnInfo, DbObject, StatementResult, TableDesign } from '../../shared/types'
-import { bool, fkAction, groupColumns, groupForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
+import { bool, fkAction, groupColumns, groupForeignKeys, groupSchemaForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
 import { dispatch, SqliteEngine, type EngineOpenOptions } from './sqlite-engine'
 
 /** Worker code (contents of dist/main/sqlite-worker.cjs) is injected by the app; null runs on the same thread (tests) */
@@ -226,6 +226,31 @@ export const sqliteDriver: DriverModule = {
       rows.push([`fk_${str(x[0])}`, x[3], '', x[2], to])
     }
     return groupForeignKeys(rows, (_s, table) => ({ db: ref.db, schema: '', table }))
+  },
+
+  async schemaForeignKeys(s, db) {
+    const r = await s.query(
+      `SELECT m.name, p.id, p.seq, p."table", p."from", p."to" FROM ${q(db)}.sqlite_master m JOIN pragma_foreign_key_list(m.name, ?) p
+       WHERE m.type = 'table' ORDER BY m.name, p.id, p.seq`,
+      [db],
+    )
+    const rows: Cell[][] = []
+    const pks = new Map<string, string[]>()
+    for (const x of r.rows) {
+      let to = str(x[5])
+      // REFERENCES parent without columns = parent's primary key
+      if (!to) {
+        const parent = str(x[3])
+        let pk = pks.get(parent)
+        if (!pk) {
+          pk = (await s.query('SELECT name FROM pragma_table_info(?, ?) WHERE pk > 0 ORDER BY pk', [parent, db])).rows.map((y) => str(y[0]))
+          pks.set(parent, pk)
+        }
+        to = pk[Number(x[2])] ?? ''
+      }
+      rows.push([x[0], `fk_${str(x[1])}`, x[4], '', x[3], to])
+    }
+    return groupSchemaForeignKeys(rows, (_s, table) => ({ db, schema: '', table }))
   },
 
   async completion(s, db) {

@@ -1,14 +1,16 @@
 // SQL editor tab: editor on top, result tabs and run log below
-import { useEffect, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { format as formatSql } from 'sql-formatter'
 import {
   AlignLeft, CheckCheck, CircleAlert, CircleCheck, CircleCheckBig, Database, FolderTree, GitCommitHorizontal, History, ListTree, LoaderCircle, Lock, Play,
   PlaySquare, Save, ShieldAlert, Square, Undo2, Pin, X, SpellCheck } from 'lucide-react'
 import { dialectOf, type DriverKind, type ExplainResult, type StatementResult, type TableRef } from '../../../shared/types'
-import { bindParams, findParams, firstKeyword, isDangerous, isReadOnlyQuery, splitSql, statementAt } from '../../../shared/sql'
+import { bindParams, findParams, firstKeyword, isDangerous, isReadOnlyQuery, referencedTables, splitSql, statementAt } from '../../../shared/sql'
 import { defaultPlace, features } from '../../../shared/features'
-import { api, errorText, useCompletion, useDatabases, useSchemas } from '../api'
+import { api, errorText, useCompletion, useDatabases, useExtras, useSchemas } from '../api'
+import { recordTableUse, tableBoosts } from '../tableUse'
+import type { CompletionAssist } from '../components/sqlComplete'
 import { loadText, saveText, setDirty, useWs, type EditorTab } from '../ws'
 import { useUi } from '../ui'
 import { t, tx } from '../i18n'
@@ -86,8 +88,48 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   const dbs = useDatabases(tab.connId, isOn)
   const pickSchema = features(d).schemaPicker
   const wantSchemas = isOn && pickSchema && !!tab.db
-  const schemas = useSchemas(tab.connId, tab.db, wantSchemas)
-  const completion = useCompletion(tab.connId, tab.db, tab.schema, isOn && (!!tab.db || driver === 'sqlite'))
+  const hasSpaces = !!dbs.data?.hasSchemas
+  const schemas = useSchemas(tab.connId, tab.db, wantSchemas || (isOn && sqlDb && hasSpaces && !!tab.db))
+  const metaOn = isOn && (!!tab.db || driver === 'sqlite')
+  const completion = useCompletion(tab.connId, tab.db, tab.schema, metaOn)
+
+  // Autocomplete extras: FK links for JOIN hints, functions, other schemas (DBs), recently used tables
+  const fkLinks = useQuery({
+    queryKey: ['schemaFks', tab.connId, tab.db, tab.schema],
+    queryFn: () => api.schemaForeignKeys(tab.connId, tab.db, tab.schema),
+    enabled: metaOn && sqlDb && features(d).foreignKeys,
+    retry: false,
+    staleTime: 60_000,
+  })
+  const extras = useExtras(tab.connId, tab.db, tab.schema, metaOn && sqlDb)
+  const useScope = `${tab.connId}|${tab.db}|${tab.schema}`
+  const [useTick, setUseTick] = useState(0)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const boost = useMemo(() => tableBoosts(useScope), [useScope, useTick])
+  const curSchema = tab.schema || dbs.data?.defaultSchema || ''
+  const spaceList = hasSpaces ? schemas.data : dbs.data?.databases
+  const spaces = useMemo(
+    () => (spaceList ?? []).filter((x) => x !== (hasSpaces ? curSchema : tab.db)).slice(0, 300),
+    [spaceList, hasSpaces, curSchema, tab.db],
+  )
+  const loadSpace = useCallback(
+    (name: string) => {
+      const [db, schema] = hasSpaces ? [tab.db, name] : [name, '']
+      return qc.fetchQuery({ queryKey: ['completion', tab.connId, db, schema], queryFn: () => api.completion(tab.connId, db, schema), staleTime: 60_000 }).catch(() => null)
+    },
+    [qc, tab.connId, tab.db, hasSpaces],
+  )
+  const assist = useMemo((): CompletionAssist | undefined => {
+    if (!sqlDb) return undefined
+    return {
+      boost,
+      spaces,
+      spaceKind: hasSpaces ? 'schema' : 'db',
+      loadSpace,
+      links: fkLinks.data ?? [],
+      routines: (extras.data ?? []).flatMap((x) => (x.kind === 'function' || x.kind === 'procedure' ? [{ name: x.name, kind: x.kind }] : [])),
+    }
+  }, [sqlDb, boost, spaces, hasSpaces, loadSpace, fkLinks.data, extras.data])
 
   useEffect(() => {
     registerEditor(tab.id, ed.current)
@@ -250,11 +292,13 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     const out: RunItem[] = []
     let firstResult = -1
     let ddl = false
+    const used: string[] = []
     for (const sql of pieces) {
       const t0 = performance.now()
       try {
         const res = await api.runSql(tab.connId, tab.id, tab.db, tab.schema, sql, ws.settings.maxRows, manual)
         for (const r of res) out.push({ sql, result: r, ms: r.ms })
+        if (sqlDb) used.push(...referencedTables(sql, d))
         const kw = firstKeyword(sql, d)
         if (DDL_WORDS.has(kw)) ddl = true
         if (manual) {
@@ -271,11 +315,17 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       if (cancelled.current) break
     }
     setRunning(false)
+    const known = new Set(Object.keys(completion.data ?? {}).map((x) => x.toLowerCase()))
+    const usedHere = used.filter((x) => known.has(x.toLowerCase()))
+    if (usedHere.length) {
+      recordTableUse(useScope, usedHere)
+      setUseTick((n) => n + 1)
+    }
     const failed = out.some((x) => x.error)
     const resIdx = out.findIndex((x) => x.result?.columns)
     setView(failed || resIdx < 0 ? 'log' : resIdx)
     if (ddl) {
-      void qc.invalidateQueries({ predicate: (q) => q.queryKey[1] === tab.connId && ['objects', 'columns', 'indexes', 'completion', 'schemas', 'databases', 'extras', 'design', 'ddl'].includes(String(q.queryKey[0])) })
+      void qc.invalidateQueries({ predicate: (q) => q.queryKey[1] === tab.connId && ['objects', 'columns', 'indexes', 'completion', 'schemas', 'databases', 'extras', 'design', 'ddl', 'schemaFks'].includes(String(q.queryKey[0])) })
     }
   }
 
@@ -506,6 +556,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
             initial={loadText(tab.id)}
             driver={driver}
             schema={completion.data}
+            assist={assist}
             fontSize={ws.settings.editorFontSize}
             placeholder={t('SQL을 입력하세요. Ctrl+Enter로 실행, Ctrl+Space로 자동 완성')}
             onChange={(text) => {

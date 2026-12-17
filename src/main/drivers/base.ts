@@ -8,7 +8,7 @@ import { t } from '../../shared/i18n'
 import { firstKeyword, mask } from '../../shared/sql'
 import type {
   DbUser, LockWait, TablePartitions, TablespaceInfo,
-  Cell, ColumnInfo, ConnectionConfig, DatabaseList, DataQuery, DbObject, DesignForeignKey, DesignIndex, Dialect, ExtraKind, ExtraObject, FkAction, SearchHit, ServerSession, ServerStats, ForeignKeyInfo, IndexInfo, ObjectKind, ResultColumn, StatementResult, TableDesign, TableRef,
+  Cell, ColumnInfo, ConnectionConfig, DatabaseList, DataQuery, DbObject, DesignForeignKey, DesignIndex, Dialect, ExtraKind, ExtraObject, FkAction, SearchHit, ServerSession, ServerStats, ForeignKeyInfo, SchemaForeignKey, IndexInfo, ObjectKind, ResultColumn, StatementResult, TableDesign, TableRef,
 } from '../../shared/types'
 
 /** Transaction statements written by the user; passed through unwrapped in manual commit mode */
@@ -280,6 +280,8 @@ export interface DriverModule {
   indexes(s: Session, ref: TableRef): Promise<IndexInfo[]>
   ddl(s: Session, ref: TableRef, kind: ObjectKind): Promise<string>
   foreignKeys(s: Session, ref: TableRef): Promise<ForeignKeyInfo[]>
+  /** All foreign keys in one DB/schema with a single query (none for DBs without foreign keys) */
+  schemaForeignKeys?(s: Session, db: string, schema: string): Promise<SchemaForeignKey[]>
   completion(s: Session, db: string, schema: string): Promise<Record<string, string[]>>
   /** Name search within one DB; like is '%text%' with \ escaping % and _ */
   searchNames(s: Session, db: string, like: string, o: MetaOptions): Promise<SearchHit[]>
@@ -343,6 +345,18 @@ export function groupForeignKeys(rows: Cell[][], target: (schemaOrDb: string, ta
     fk.refColumns.push(str(r[4]))
   }
   return [...map.values()]
+}
+
+/** Rows [table, name, column, ref schema (DB for MySQL), ref table, ref column] → foreign keys per table */
+export function groupSchemaForeignKeys(rows: Cell[][], target: (schemaOrDb: string, table: string) => TableRef): SchemaForeignKey[] {
+  const byTable = new Map<string, Cell[][]>()
+  for (const r of rows) {
+    const table = str(r[0])
+    let list = byTable.get(table)
+    if (!list) byTable.set(table, (list = []))
+    list.push(r.slice(1))
+  }
+  return [...byTable].flatMap(([table, list]) => groupForeignKeys(list, target).map((fk) => ({ table, ...fk })))
 }
 
 /** Design FK rows [name, column, ref schema (DB for MySQL), ref table, ref column, ON UPDATE, ON DELETE] to DesignForeignKey[] */

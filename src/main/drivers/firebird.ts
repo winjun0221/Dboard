@@ -9,7 +9,7 @@ import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, DesignIndex, ExtraKind, ExtraObject, IndexInfo, ResultColumn, SearchHit, StatementResult, TableDesign, TableRef } from '../../shared/types'
 import { toCell, toParam } from '../values'
 import { errorMessage } from '../errors'
-import { bool, elapsed, fkAction, groupColumns, groupForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
+import { bool, elapsed, fkAction, groupColumns, groupForeignKeys, groupSchemaForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
 
 const q = (n: string) => quoteIdent('firebird', n)
 const pad = (n: number, w = 2) => String(n).padStart(w, '0')
@@ -601,6 +601,19 @@ export const firebirdDriver: DriverModule = {
 
   async foreignKeys(s, ref) {
     return groupForeignKeys(await fkRows(s, ref.table), (_schema, table) => ({ db: ref.db, schema: '', table }))
+  },
+
+  async schemaForeignKeys(s, db) {
+    const r = await s.query(
+      `SELECT TRIM(rc.RDB$RELATION_NAME), TRIM(rc.RDB$CONSTRAINT_NAME), TRIM(sg.RDB$FIELD_NAME), '', TRIM(pk.RDB$RELATION_NAME), TRIM(ps.RDB$FIELD_NAME)
+       FROM RDB$RELATION_CONSTRAINTS rc
+         JOIN RDB$REF_CONSTRAINTS rf ON rf.RDB$CONSTRAINT_NAME = rc.RDB$CONSTRAINT_NAME
+         JOIN RDB$RELATION_CONSTRAINTS pk ON pk.RDB$CONSTRAINT_NAME = rf.RDB$CONST_NAME_UQ
+         JOIN RDB$INDEX_SEGMENTS sg ON sg.RDB$INDEX_NAME = rc.RDB$INDEX_NAME
+         JOIN RDB$INDEX_SEGMENTS ps ON ps.RDB$INDEX_NAME = pk.RDB$INDEX_NAME AND ps.RDB$FIELD_POSITION = sg.RDB$FIELD_POSITION
+       WHERE rc.RDB$CONSTRAINT_TYPE = 'FOREIGN KEY' ORDER BY 1, 2, sg.RDB$FIELD_POSITION`,
+    )
+    return groupSchemaForeignKeys(r.rows, (_schema, table) => ({ db, schema: '', table }))
   },
 
   async completion(s) {

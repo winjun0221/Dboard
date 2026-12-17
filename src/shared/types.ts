@@ -251,6 +251,11 @@ export interface ForeignKeyInfo {
   refColumns: string[]
 }
 
+/** A foreign key of `table`, from a schema-wide read (JOIN hints in the SQL editor) */
+export interface SchemaForeignKey extends ForeignKeyInfo {
+  table: string
+}
+
 export interface IndexInfo {
   name: string
   columns: string[]
@@ -786,6 +791,7 @@ export interface Api {
   checkSql(connId: string, tabKey: string, db: string, schema: string, sql: string): Promise<{ checked: number; skipped: number; issues: LintIssue[] }>
   explain(connId: string, tabKey: string, db: string, schema: string, sql: string, manual: boolean): Promise<ExplainResult>
   foreignKeys(connId: string, ref: TableRef): Promise<ForeignKeyInfo[]>
+  schemaForeignKeys(connId: string, db: string, schema: string): Promise<SchemaForeignKey[]>
   partitions(connId: string, ref: TableRef): Promise<TablePartitions>
   tablespaces(connId: string): Promise<TablespaceInfo[]>
   /** Full cell value (the UI grid only holds a binary prefix). keyValues follow TableData.key order ([rowid] for rowid) */
@@ -841,7 +847,7 @@ export const API_METHODS = [
   'listConnections', 'saveConnection', 'deleteConnection', 'duplicateConnection', 'moveConnection', 'setConnectionFolder', 'exportConnections', 'importConnections', 'testConnection', 'connect',
   'disconnect', 'connectedIds', 'pickDbFile', 'engineStatus', 'installEngine', 'pickKeyFile', 'pickCertFile', 'sshConfigHosts', 'forgetHostKey', 'forgetEntraLogins',
   'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'saveDoc', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
-  'runSql', 'checkSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
+  'runSql', 'checkSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'schemaForeignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
   'tableData', 'countRows', 'applyChanges',
   'saveCsv', 'exportQueryCsv', 'exportTableCsv', 'pickCsv', 'previewCsv', 'importCsv', 'exportDump', 'pickSqlFile', 'runSqlFile',
   'openSqlFile', 'readSqlFile', 'saveSqlFile', 'listScripts', 'forgetScript', 'revealScript',
