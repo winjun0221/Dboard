@@ -37,6 +37,20 @@
       "dist/**/*",
       "package.json"
     ],
+    "extraResources": [
+      {
+        "from": "LICENSE",
+        "to": "LICENSE.txt"
+      },
+      {
+        "from": "THIRD_PARTY_NOTICES.md",
+        "to": "THIRD_PARTY_NOTICES.md"
+      },
+      {
+        "from": "node_modules/kerberos/build/Release/kerberos.node",
+        "to": "native/kerberos.node"
+      }
+    ],
     "asar": true,
     "win": {
       "icon": "build/icon.png",
@@ -78,16 +92,6 @@
         "provider": "generic",
         "url": "https://github.com/winjun0221/dboard/releases/latest/download/"
       }
-    ],
-    "extraResources": [
-      {
-        "from": "LICENSE",
-        "to": "LICENSE.txt"
-      },
-      {
-        "from": "THIRD_PARTY_NOTICES.md",
-        "to": "THIRD_PARTY_NOTICES.md"
-      }
     ]
   },
   "devDependencies": {
@@ -120,6 +124,7 @@
     "esbuild": "^0.28.2",
     "fflate": "^0.8.3",
     "iconv-lite": "^0.7.3",
+    "kerberos": "^7.1.0",
     "lucide-react": "^1.76.0",
     "mysql2": "^3.24.6",
     "oracledb": "26.0.0",
@@ -140,6 +145,7 @@
     "esbuild@0.28.2": true,
     "electron-winstaller": false,
     "ssh2": false,
-    "oracledb": false
+    "oracledb": false,
+    "kerberos@7.1.0": true
   }
 }

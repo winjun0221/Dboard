@@ -359,6 +359,7 @@ export function validateForConnect(c: ConnectionConfig) {
   if (c.driver === 'mssql') {
     const auth = c.mssqlAuth ?? 'sql'
     if (auth === 'windows' && !/^[^\\]+\\.+$|@/.test(c.user.trim())) throw new Error(t('Windows 계정은 도메인\\사용자(예: CORP\\kim) 또는 kim@corp.com 모양으로 적어 주세요'))
+    if (auth === 'integrated' && process.platform !== 'win32') throw new Error(t('Windows 인증은 Windows에서만 쓸 수 있어요'))
     if (auth === 'entra-password' && !c.user.trim()) throw new Error(t('Entra ID 사용자(이메일)를 적어 주세요'))
     if (auth === 'entra-sp' && (!c.entra?.tenant || !c.entra.clientId)) throw new Error(t('서비스 주체는 테넌트와 앱(클라이언트) ID를 적어 주세요'))
   }

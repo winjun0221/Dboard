@@ -13,14 +13,16 @@ import { t, tk } from '../i18n'
 
 const MSSQL_AUTH_LABEL: Record<MssqlAuth, string> = {
   sql: tk('SQL Server 로그인'),
-  windows: tk('Windows 계정 (도메인)'),
+  integrated: tk('Windows 인증 (지금 로그인한 계정)'),
+  windows: tk('Windows 계정 (아이디·비밀번호)'),
   'entra-interactive': tk('Entra ID — 브라우저 로그인 (MFA)'),
   'entra-password': tk('Entra ID — 비밀번호'),
   'entra-sp': tk('Entra ID — 서비스 주체 (앱)'),
   'entra-default': tk('Entra ID — 이 PC의 Azure 로그인'),
 }
 const MSSQL_AUTH_HINT: Partial<Record<MssqlAuth, string>> = {
-  windows: tk('도메인 계정의 아이디·비밀번호로 로그인해요 (NTLM). 지금 Windows에 로그인한 계정 그대로(비밀번호 없이)는 아직 안 돼요.'),
+  integrated: tk('지금 Windows에 로그인한 계정으로 비밀번호 없이 로그인해요 (Kerberos, 안 되면 NTLM). 회사 도메인에 들어 있는 PC에서 써요.'),
+  windows: tk('다른 도메인 계정의 아이디·비밀번호로 로그인해요 (NTLM).'),
   'entra-interactive': tk('연결할 때 기본 브라우저에서 Microsoft 로그인을 해요 (MFA 포함). 로그인을 기억하면 앱을 다시 켜도 묻지 않아요.'),
   'entra-password': tk('MFA가 켜진 계정은 안 돼요. 그럴 때는 브라우저 로그인을 고르세요.'),
   'entra-sp': tk('Entra ID에 등록한 앱의 ID와 클라이언트 비밀로 로그인해요.'),
@@ -234,7 +236,7 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
   const auth: MssqlAuth = c.driver === 'mssql' ? (c.mssqlAuth ?? 'sql') : 'sql'
   const entra = c.driver === 'mssql' && isEntraAuth(auth)
   const usesPassword = needsPassword(c)
-  const showUser = auth !== 'entra-sp' && auth !== 'entra-default'
+  const showUser = auth !== 'integrated' && auth !== 'entra-sp' && auth !== 'entra-default'
   const userLabel = auth === 'windows' ? t('Windows 사용자') : auth === 'entra-interactive' ? t('계정 (선택)') : auth === 'entra-password' ? t('사용자 (이메일)') : t('사용자')
   const userPlaceholder = auth === 'windows' ? 'CORP\\kim' : entra ? 'kim@contoso.com' : undefined
   const pickAuth = (a: MssqlAuth) => {

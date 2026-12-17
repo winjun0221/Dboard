@@ -1118,6 +1118,8 @@ try {
     const fieldCount = (label) => win.locator('.dialog .field-label', { hasText: label }).count()
     check('connection test result cleared when the type changes', (await win.locator('.dialog .test-fail').count()) === 0)
     check('mssql auth: SQL login by default', (await authSel.inputValue()) === 'sql' && (await fieldCount('비밀번호')) === 1 && (await fieldCount('테넌트')) === 0)
+    await authSel.selectOption('integrated')
+    check('mssql auth: Windows authentication needs no user or password', await until(async () => (await fieldCount('비밀번호')) === 0 && (await fieldCount('사용자')) === 0))
     await authSel.selectOption('entra-interactive')
     check('mssql auth: browser sign-in hides password', await until(async () => (await fieldCount('비밀번호')) === 0 && (await fieldCount('테넌트 (선택)')) === 1 && (await fieldCount('계정 (선택)')) === 1
       && (await win.locator('.dialog .field', { hasText: '계정 (선택)' }).locator('input').inputValue()) === ''

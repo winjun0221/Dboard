@@ -8,6 +8,7 @@ import { formatUtc, toCell, toParam } from '../values'
 import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { errorMessage } from '../errors'
 import { mssqlAuthentication } from './mssql-auth'
+import { startSspi, useSspi } from './sspi'
 
 type Meta = { colName: string; type: { name: string }; dataLength?: number; precision?: number; scale?: number }
 type ColValue = { value: unknown; metadata: Meta }
@@ -79,7 +80,9 @@ function sslOptions(o: OpenOptions) {
 
 async function connect(o: OpenOptions): Promise<Connection> {
   const c = o.config
-  const authentication = await mssqlAuthentication(c, o.password, o.unattended)
+  // Windows 인증: Windows가 첫 토큰을 만들고, tedious는 NTLM 길로 보낸 뒤 이 연결만 SSPI로 바꾼다
+  const sspi = c.mssqlAuth === 'integrated' ? await startSspi(`MSSQLSvc/${c.host}:${c.port}`) : null
+  const authentication = sspi ? { type: 'ntlm' as const, options: { userName: '', password: '', domain: '' } } : await mssqlAuthentication(c, o.password, o.unattended)
   return new Promise((resolve, reject) => {
     const conn = new Connection({
       server: o.endpoint.host,
@@ -100,6 +103,7 @@ async function connect(o: OpenOptions): Promise<Connection> {
         appName: 'DBoard',
       },
     })
+    if (sspi) useSspi(conn, sspi)
     conn.once('connect', (err) => {
       if (err) {
         conn.close()

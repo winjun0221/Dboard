@@ -28,4 +28,16 @@ describe.skipIf(!ON)('SQL Server login methods (server)', () => {
       await m.disconnectAll()
     }
   }, 60_000)
+
+  // 이 PC의 Windows 계정으로 SSPI: 서버가 보낸 NTLM 도전에 Windows가 답하고, 도메인 없는 시험 서버가 거절해야 한다
+  it.skipIf(process.platform !== 'win32')('Windows authentication goes through the SSPI handshake', async () => {
+    const m = new Manager(memoryKeys())
+    try {
+      const e = await m.connect('sspi', resolved(config('mssql', { mssqlAuth: 'integrated', user: '' }), { password: '' })).then(() => null, (x: Error) => x)
+      expect(e).toBeInstanceOf(Error)
+      expect(e!.message).toMatch(/untrusted domain|18452/i)
+    } finally {
+      await m.disconnectAll()
+    }
+  }, 60_000)
 })

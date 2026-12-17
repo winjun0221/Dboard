@@ -10,7 +10,13 @@ import { mainOptions } from './build-options.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 process.chdir(root)
 
-const pkgs = new Set(['pretendard'])
+// 설치본에 넣을 네이티브 파일 (package.json build.extraResources) — 없으면 빌드를 멈춘다
+// (npm이 kerberos 설치 스크립트를 건너뛰면 생기지 않는다: npm install-scripts approve kerberos)
+const NATIVE = ['node_modules/kerberos/build/Release/kerberos.node']
+for (const f of NATIVE) if (!fs.existsSync(path.join(root, f))) throw new Error(`${f} 이(가) 없어요 — npm rebuild kerberos`)
+
+// kerberos: JS는 묶지 않고 네이티브 파일만 resources/native에 넣는다 (SQL Server Windows 인증)
+const pkgs = new Set(['pretendard', 'kerberos'])
 const collect = (meta) => {
   for (const input of Object.keys(meta.metafile.inputs)) {
     const m = input.replace(/\\/g, '/').match(/node_modules\/((?:@[^/]+\/)?[^/]+)\//g)

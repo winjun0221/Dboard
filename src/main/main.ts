@@ -20,6 +20,7 @@ import { insertFake, previewFake } from './fakedata'
 import { Manager, type Resolved } from './conn'
 import { setSqliteWorkerCode } from './drivers/sqlite'
 import { forgetEntraLogins, setBrowserOpener, setTokenVault } from './drivers/mssql-auth'
+import { setSspiBindingPath } from './drivers/sspi'
 import {
   allowFile, checkBool, checkCell, checkChanges, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
   checkFakeSpec, checkTask, checkName, checkObject, checkOneOf, checkPickedFile, checkRef, checkSecrets, checkSort, checkSql, checkTabKey, checkText, checkUserAction, validateForConnect,
@@ -1299,6 +1300,8 @@ async function schedulerTick() {
 app.whenReady().then(() => {
   // SQL Server Entra ID 브라우저 로그인은 기본 브라우저로
   setBrowserOpener((url) => shell.openExternal(url))
+  // SQL Server Windows 인증의 네이티브 파일: 설치본은 resources/native, 개발 중에는 node_modules
+  setSspiBindingPath(app.isPackaged ? path.join(process.resourcesPath, 'native', 'kerberos.node') : path.join(app.getAppPath(), 'node_modules', 'kerberos', 'build', 'Release', 'kerberos.node'))
   if (!firstInstance) return
   const s = readSettings()
   setLang(resolveLang(s.language, app.getLocale()))

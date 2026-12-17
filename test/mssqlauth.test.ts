@@ -7,6 +7,9 @@ import { cancelBrowserLogin, DEFAULT_CLIENT_ID, forgetEntraLogins, mssqlAuthenti
 import { checkConfig, validateForConnect } from '../src/main/guard'
 import { Store } from '../src/main/store'
 import { needsPassword, newConnection, type ConnectionConfig, type MssqlAuth } from '../src/shared/types'
+import { Connection } from 'tedious'
+import { startSspi, takeSspiToken, useSspi } from '../src/main/drivers/sspi'
+import { TYPE } from 'tedious/lib/packet'
 
 const fakeCrypto = {
   available: () => true,
@@ -178,6 +181,64 @@ describe('SQL Server login methods', () => {
       setTokenVault(null)
       forgetEntraLogins()
     }
+  })
+
+  it.skipIf(process.platform !== 'win32')('Windows authentication: Windows makes the first token and LOGIN7 carries it', async () => {
+    const login = await startSspi('MSSQLSvc/localhost:1433')
+    // Negotiate: SPNEGO(0x60…) 안에 Kerberos 또는 NTLM 협상 메시지
+    expect(login.first.length).toBeGreaterThan(20)
+    expect(login.first[0] === 0x60 || login.first.includes(Buffer.from('NTLMSSP\0'))).toBe(true)
+
+    // tedious LOGIN7에 Windows 토큰이 들어가고(NTLM 협상 메시지 대신), 다른 연결의 NTLM은 그대로
+    const sent: Buffer[] = []
+    const mk = () => new Connection({ server: '127.0.0.1', authentication: { type: 'ntlm', options: { userName: '', password: '', domain: '' } }, options: { port: 1 } })
+    const a = mk()
+    useSspi(a, { first: Buffer.from('DBOARD-SSPI-TOKEN'), step: async () => Buffer.alloc(0) })
+    const plain = mk()
+    for (const conn of [a, plain]) {
+      const x = conn as unknown as { messageIo: unknown; sendLogin7Packet(): void }
+      x.messageIo = { sendMessage: (_type: number, data: Buffer) => void sent.push(data) }
+      x.sendLogin7Packet()
+    }
+    expect(sent[0].includes(Buffer.from('DBOARD-SSPI-TOKEN'))).toBe(true)
+    expect(sent[0].includes(Buffer.from('NTLMSSP'))).toBe(false)
+    expect(sent[1].includes(Buffer.from('NTLMSSP'))).toBe(true)
+    expect(sent[1].includes(Buffer.from('DBOARD-SSPI-TOKEN'))).toBe(false)
+  })
+
+  it('Windows authentication answers the server challenge and finishes on LOGINACK', async () => {
+    const sspiToken = (b: Buffer) => Buffer.concat([Buffer.from([0xed, b.length & 0xff, b.length >> 8]), b])
+    const loginAck = () => {
+      const name = Buffer.from('Microsoft SQL Server', 'ucs2')
+      const body = Buffer.concat([Buffer.from([1]), Buffer.from([0x74, 0, 0, 4]), Buffer.from([name.length / 2]), name, Buffer.from([16, 0, 0, 1])])
+      return Buffer.concat([Buffer.from([0xad, body.length & 0xff, body.length >> 8]), body])
+    }
+    const challenge = Buffer.concat([Buffer.from('NTLMSSP\0'), Buffer.alloc(120, 7)])
+    const steps: Buffer[] = []
+    const conn = new Connection({ server: '127.0.0.1', authentication: { type: 'ntlm', options: { userName: '', password: '', domain: '' } }, options: { port: 1 } })
+    useSspi(conn, { first: Buffer.from('T1'), step: async (ch) => (steps.push(Buffer.from(ch)), Buffer.from('T2')) })
+    // 서버: 도전(SSPI) → 응답을 받으면 짧은 마무리 SSPI 토큰 + LOGINACK (tedious가 NTLM 모양으로 읽으면 실패하는 짧은 토큰)
+    const replies = [[sspiToken(challenge)], [Buffer.concat([sspiToken(Buffer.from([0xa1, 7, 0x30, 5, 0xa0, 3, 0x0a, 1, 0])), loginAck()])]]
+    const sent: [number, Buffer][] = []
+    const x = conn as unknown as { messageIo: unknown; performSentLogin7WithNTLMLogin(signal: AbortSignal): Promise<unknown> }
+    x.messageIo = { readMessage: async () => replies.shift(), sendMessage: (type: number, data: Buffer) => void sent.push([type, data]) }
+    await x.performSentLogin7WithNTLMLogin(new AbortController().signal)
+    expect(steps).toEqual([challenge])
+    expect(sent).toEqual([[TYPE.NTLMAUTH_PKT, Buffer.from('T2')]])
+    expect(replies).toHaveLength(0)
+  })
+
+  it('takes the SSPI token off the front of a server reply', () => {
+    const body = Buffer.from([0xad, 1, 2, 3])
+    const r = takeSspiToken(Buffer.concat([Buffer.from([0xed, 3, 0, 9, 8, 7]), body]))
+    expect([...r.token!]).toEqual([9, 8, 7])
+    expect(r.rest.equals(body)).toBe(true)
+    expect(takeSspiToken(body)).toEqual({ token: null, rest: body })
+  })
+
+  it('Windows authentication asks for no user or password', () => {
+    expect(needsPassword(mssql('integrated'))).toBe(false)
+    validateForConnect(mssql('integrated', { user: '' }))
   })
 
   it('browser login needs a way to open the browser', async () => {
