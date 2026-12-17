@@ -31,6 +31,8 @@ export interface OpenOptions {
   sslPassphrase?: string
   /** SSH·프록시 터널을 거침 (endpoint가 127.0.0.1 — 인증서 이름은 config.host로 확인) */
   tunneled?: boolean
+  /** 사람이 없는 연결(예약 실행): 브라우저 로그인 창을 띄우지 않는다 */
+  unattended?: boolean
 }
 
 /** 접속 정보의 SSL 인증서 파일 읽기 (비운 칸은 없음) */

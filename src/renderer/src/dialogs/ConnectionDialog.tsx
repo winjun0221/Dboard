@@ -2,14 +2,30 @@
 import { useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, FileInput, FileSpreadsheet, CircleCheck, CircleAlert, FilePlus2, FolderOpen, HardDriveDownload, LoaderCircle, Plug, Plus, ShieldCheck, Trash2 } from 'lucide-react'
-import { DEFAULT_PORTS, DRIVER_KINDS, isFileDriver, MAX_SSH_JUMPS, usesDuckdb, newConnection, type ConnectionConfig, type ConnectionInfo, type DriverKind, type ProxyConfig, type SecretsInput, type SshHop, type SshJump, type SslFiles, type SslMode } from '../../../shared/types'
+import { DEFAULT_PORTS, DRIVER_KINDS, isEntraAuth, isFileDriver, MAX_SSH_JUMPS, MSSQL_AUTHS, needsPassword, usesDuckdb, newConnection, type ConnectionConfig, type MssqlAuth, type ConnectionInfo, type DriverKind, type ProxyConfig, type SecretsInput, type SshHop, type SshJump, type SslFiles, type SslMode } from '../../../shared/types'
 import { EngineDialog, ensureDuckdbEngine } from './EngineDialog'
 import { Check, Dialog, Field, Tabs } from '../components/Dialog'
 import { DriverBadge } from '../components/DriverBadge'
 import { api, errorText } from '../api'
 import { DRIVER_LABEL } from '../format'
 import { useUi } from '../ui'
-import { t } from '../i18n'
+import { t, tk } from '../i18n'
+
+const MSSQL_AUTH_LABEL: Record<MssqlAuth, string> = {
+  sql: tk('SQL Server 로그인'),
+  windows: tk('Windows 계정 (도메인)'),
+  'entra-interactive': tk('Entra ID — 브라우저 로그인 (MFA)'),
+  'entra-password': tk('Entra ID — 비밀번호'),
+  'entra-sp': tk('Entra ID — 서비스 주체 (앱)'),
+  'entra-default': tk('Entra ID — 이 PC의 Azure 로그인'),
+}
+const MSSQL_AUTH_HINT: Partial<Record<MssqlAuth, string>> = {
+  windows: tk('도메인 계정의 아이디·비밀번호로 로그인해요 (NTLM). 지금 Windows에 로그인한 계정 그대로(비밀번호 없이)는 아직 안 돼요.'),
+  'entra-interactive': tk('연결할 때 기본 브라우저에서 Microsoft 로그인을 해요 (MFA 포함). 앱을 켜 둔 동안은 다시 묻지 않아요.'),
+  'entra-password': tk('MFA가 켜진 계정은 안 돼요. 그럴 때는 브라우저 로그인을 고르세요.'),
+  'entra-sp': tk('Entra ID에 등록한 앱의 ID와 클라이언트 비밀로 로그인해요.'),
+  'entra-default': tk('Azure CLI(az login)·Azure PowerShell·환경 변수·관리 ID 가운데 이 PC에 있는 로그인을 차례로 찾아 써요.'),
+}
 
 const COLORS = ['', '#3d6fd8', '#1f9d55', '#e48e00', '#d9443f', '#8a5cf6', '#0e9fd8', '#64748b']
 const KEEP_ALIVE = [0, 30, 60, 120, 300, 600]
@@ -150,6 +166,8 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
 
   const pickDriver = (d: DriverKind) => {
     if (d === c.driver) return
+    // 다른 종류의 연결 시험 결과는 지운다
+    setTest({ state: 'idle', text: '' })
     const fresh = newConnection(d)
     // 바꾸기 전 기본 포트·사용자였으면 새 종류의 기본값으로
     setC((x) => ({
@@ -206,6 +224,19 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
   }
 
   const pwPlaceholder = (has: boolean) => (has ? t('저장된 비밀번호 그대로') : '')
+
+  // SQL Server 로그인 방식에 따라 보이는 칸
+  const auth: MssqlAuth = c.driver === 'mssql' ? (c.mssqlAuth ?? 'sql') : 'sql'
+  const entra = c.driver === 'mssql' && isEntraAuth(auth)
+  const usesPassword = needsPassword(c)
+  const showUser = auth !== 'entra-sp' && auth !== 'entra-default'
+  const userLabel = auth === 'windows' ? t('Windows 사용자') : auth === 'entra-interactive' ? t('계정 (선택)') : auth === 'entra-password' ? t('사용자 (이메일)') : t('사용자')
+  const userPlaceholder = auth === 'windows' ? 'CORP\\kim' : entra ? 'kim@contoso.com' : undefined
+  const pickAuth = (a: MssqlAuth) => {
+    setTest({ state: 'idle', text: '' })
+    // 기본 사용자(sa)는 다른 방식에 맞지 않아 비운다
+    setC((x) => ({ ...x, mssqlAuth: a, user: a !== 'sql' && x.user === newConnection('mssql').user ? '' : a === 'sql' && !x.user ? newConnection('mssql').user : x.user }))
+  }
 
   return (
     <Dialog
@@ -297,18 +328,43 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
               <Field label={c.driver === 'oracle' ? t('서비스 이름') : t('DB')} hint={c.driver === 'postgres' ? t('비우면 postgres') : c.driver === 'mssql' ? t('비우면 master') : c.driver === 'oracle' ? t('예: ORCLPDB1, XEPDB1, FREEPDB1') : c.driver === 'clickhouse' ? t('비우면 default') : t('비워도 돼요 (탐색기에서 고름)')}>
                 <input value={c.database} onChange={(e) => set({ database: e.target.value })} />
               </Field>
-              <div className="two">
-                <Field label={t('사용자')}>
-                  <input value={c.user} onChange={(e) => set({ user: e.target.value })} autoComplete="off" />
+              {c.driver === 'mssql' && (
+                <Field label={t('인증')} hint={MSSQL_AUTH_HINT[auth] ? t(MSSQL_AUTH_HINT[auth]!) : undefined}>
+                  <select value={auth} onChange={(e) => pickAuth(e.target.value as MssqlAuth)}>
+                    {MSSQL_AUTHS.map((a) => <option key={a} value={a}>{t(MSSQL_AUTH_LABEL[a])}</option>)}
+                  </select>
                 </Field>
-                <Field label={t('비밀번호')}>
-                  <input type="password" value={secrets.password ?? ''} placeholder={pwPlaceholder(!!saved.password)} onChange={(e) => setSecrets({ ...secrets, password: e.target.value })} autoComplete="new-password" />
-                </Field>
-              </div>
-              <Check checked={c.savePassword} onChange={(v) => set({ savePassword: v })}>
-                <span className="with-icon"><ShieldCheck className="small-icon" />{t('비밀번호 저장 (Windows 계정 암호화로 저장, 끄면 연결할 때마다 물어봄)')}</span>
-              </Check>
-              <Field label={c.driver === 'mssql' ? t('암호화') : c.driver === 'clickhouse' ? t('HTTPS') : t('SSL')}>
+              )}
+              {(showUser || usesPassword) && (
+                <div className={showUser && usesPassword ? 'two' : ''}>
+                  {showUser && (
+                    <Field label={userLabel}>
+                      <input value={c.user} onChange={(e) => set({ user: e.target.value })} placeholder={userPlaceholder} autoComplete="off" />
+                    </Field>
+                  )}
+                  {usesPassword && (
+                    <Field label={auth === 'entra-sp' ? t('클라이언트 비밀') : t('비밀번호')}>
+                      <input type="password" value={secrets.password ?? ''} placeholder={pwPlaceholder(!!saved.password)} onChange={(e) => setSecrets({ ...secrets, password: e.target.value })} autoComplete="new-password" />
+                    </Field>
+                  )}
+                </div>
+              )}
+              {entra && (
+                <div className="two">
+                  <Field label={auth === 'entra-sp' ? t('테넌트 ID') : t('테넌트 (선택)')} hint={auth === 'entra-sp' ? undefined : t('비우면 회사·학교 계정 아무거나')}>
+                    <input value={c.entra?.tenant ?? ''} onChange={(e) => set({ entra: { tenant: e.target.value, clientId: c.entra?.clientId ?? '' } })} placeholder="contoso.onmicrosoft.com" className="mono" autoComplete="off" />
+                  </Field>
+                  <Field label={auth === 'entra-sp' ? t('앱(클라이언트) ID') : auth === 'entra-default' ? t('관리 ID의 클라이언트 ID (선택)') : t('앱(클라이언트) ID (선택)')} hint={auth === 'entra-sp' || auth === 'entra-default' ? undefined : t('비우면 기본 공개 앱')}>
+                    <input value={c.entra?.clientId ?? ''} onChange={(e) => set({ entra: { tenant: c.entra?.tenant ?? '', clientId: e.target.value } })} placeholder="00000000-0000-0000-0000-000000000000" className="mono" autoComplete="off" />
+                  </Field>
+                </div>
+              )}
+              {usesPassword && (
+                <Check checked={c.savePassword} onChange={(v) => set({ savePassword: v })}>
+                  <span className="with-icon"><ShieldCheck className="small-icon" />{t('비밀번호 저장 (Windows 계정 암호화로 저장, 끄면 연결할 때마다 물어봄)')}</span>
+                </Check>
+              )}
+              <Field label={c.driver === 'mssql' ? t('암호화') : c.driver === 'clickhouse' ? t('HTTPS') : t('SSL')} hint={entra && c.ssl === 'off' ? t('Entra ID 로그인은 늘 암호화해서 연결해요') : undefined}>
                 <select value={c.ssl} onChange={(e) => set({ ssl: e.target.value as SslMode })}>
                   <option value="off">{t('끔')}</option>
                   <option value="require">{t('켬 (인증서 확인 안 함)')}</option>

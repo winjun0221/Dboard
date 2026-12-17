@@ -10,7 +10,7 @@ import { resolveLang, setLang, t } from '../shared/i18n'
 import { features } from '../shared/features'
 import { isReadOnlyQuery } from '../shared/sql'
 import { decodeText, detectEncoding } from '../shared/csv'
-import { API_METHODS, dialectOf, EXTRA_KINDS, isFileDriver, type Api, type AppSettings, type ScriptEntry, type SqlFile, type ConnectionConfig, type SecretName, type SecretsInput, type MaintResult, type SavedTask, type StatementResult, type TaskRun, taskConns } from '../shared/types'
+import { API_METHODS, dialectOf, EXTRA_KINDS, isFileDriver, needsPassword, type Api, type AppSettings, type ScriptEntry, type SqlFile, type ConnectionConfig, type SecretName, type SecretsInput, type MaintResult, type SavedTask, type StatementResult, type TaskRun, taskConns } from '../shared/types'
 import { nextRun } from '../shared/schedule'
 import { maintenanceOps, maintenanceSql } from '../shared/maintenance'
 import { applyDiff, compareData, diffSql, type DataDiff } from './datacompare'
@@ -19,6 +19,7 @@ import { MasterLock } from './master'
 import { insertFake, previewFake } from './fakedata'
 import { Manager, type Resolved } from './conn'
 import { setSqliteWorkerCode } from './drivers/sqlite'
+import { setBrowserOpener } from './drivers/mssql-auth'
 import {
   allowFile, checkBool, checkCell, checkChanges, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
   checkFakeSpec, checkTask, checkName, checkObject, checkOneOf, checkPickedFile, checkRef, checkSecrets, checkSort, checkSql, checkTabKey, checkText, checkUserAction, validateForConnect,
@@ -177,7 +178,7 @@ function resolve(config: ConnectionConfig, saved: Partial<Record<SecretName, str
   const sslKey = ssl?.wallet || ssl?.key || ''
   const r: Resolved = {
     config,
-    password: pick('password', !file),
+    password: pick('password', needsPassword(config)),
     // 경유 서버는 이 PC에서 가까운 것부터 묻는다
     jumpSecrets: (ssh ? (config.ssh.jumps ?? []) : []).map((j) => ({
       password: pick(`jumpPassword:${j.id}`, j.auth === 'password'),
@@ -1245,7 +1246,7 @@ async function schedulerTick() {
         if (!store.has(id)) throw new Error(t('작업이 쓰는 접속이 지워졌어요'))
         const r = resolve(store.config(id), store.secrets(id), {}, true)
         if ('need' in r) throw new Error(t('비밀번호를 저장하지 않은 접속이라 예약 실행할 수 없어요: {name}', { name: store.config(id).name }))
-        await manager.connect(id, r)
+        await manager.connect(id, { ...r, unattended: true })
         opened.push(id)
       }
       run = await executeTask(task, 'sched-' + task.id.slice(0, 40))
@@ -1265,6 +1266,8 @@ async function schedulerTick() {
 }
 
 app.whenReady().then(() => {
+  // SQL Server Entra ID 브라우저 로그인은 기본 브라우저로
+  setBrowserOpener((url) => shell.openExternal(url))
   if (!firstInstance) return
   const s = readSettings()
   setLang(resolveLang(s.language, app.getLocale()))

@@ -102,6 +102,34 @@ export interface ConnectionConfig {
   initSql?: string
   /** 연결 유지: 쉬는 연결에 이 간격(초)마다 가벼운 쿼리를 보낸다 (0·없음 = 안 함) */
   keepAlive?: number
+  /** SQL Server 로그인 방식 (예전 접속엔 없음 = sql) */
+  mssqlAuth?: MssqlAuth
+  /** Entra ID 테넌트·앱 (SQL Server의 Entra ID 로그인에만) */
+  entra?: EntraConfig
+}
+
+/**
+ * SQL Server 로그인 방식.
+ * sql = SQL Server 로그인, windows = Windows 도메인 계정(NTLM, 사용자 = 도메인\이름),
+ * entra-interactive = 브라우저로 Entra ID 로그인(MFA), entra-password = Entra ID 아이디·비밀번호,
+ * entra-sp = 서비스 주체(앱 ID + 비밀 — 비밀은 password 비밀 값), entra-default = 이 PC의 Azure 로그인(Azure CLI·환경 변수·관리 ID 등)
+ */
+export type MssqlAuth = 'sql' | 'windows' | 'entra-interactive' | 'entra-password' | 'entra-sp' | 'entra-default'
+export const MSSQL_AUTHS = ['sql', 'windows', 'entra-interactive', 'entra-password', 'entra-sp', 'entra-default'] as const satisfies readonly MssqlAuth[]
+export const isEntraAuth = (a: MssqlAuth | undefined): boolean => !!a && a.startsWith('entra-')
+
+export interface EntraConfig {
+  /** 테넌트(디렉터리) ID 또는 도메인 ('' = 회사·학교 계정 아무거나 — 서비스 주체는 꼭 적어야 함) */
+  tenant: string
+  /** 앱(클라이언트) ID ('' = 기본 공개 앱 — 서비스 주체는 꼭 적어야 함) */
+  clientId: string
+}
+
+/** 이 접속이 DB 비밀번호(password 비밀 값)를 쓰는지: 파일 DB와 SQL Server의 브라우저·이 PC 로그인은 안 씀 */
+export function needsPassword(c: Pick<ConnectionConfig, 'driver' | 'mssqlAuth'>): boolean {
+  if (isFileDriver(c.driver)) return false
+  if (c.driver === 'mssql') return c.mssqlAuth !== 'entra-interactive' && c.mssqlAuth !== 'entra-default'
+  return true
 }
 
 /** 경유 서버의 비밀 값 이름 (경유 서버 id별) */

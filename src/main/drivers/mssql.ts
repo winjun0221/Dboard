@@ -3,10 +3,11 @@ import { Connection, Request, TYPES } from 'tedious'
 import { quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
 import { firstKeyword, splitSql } from '../../shared/sql'
-import type { Cell, ColumnInfo, DbObject, ResultColumn, SearchHit, StatementResult, TableRef } from '../../shared/types'
+import { isEntraAuth, type Cell, type ColumnInfo, type DbObject, type ResultColumn, type SearchHit, type StatementResult, type TableRef } from '../../shared/types'
 import { formatUtc, toCell, toParam } from '../values'
 import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { errorMessage } from '../errors'
+import { mssqlAuthentication } from './mssql-auth'
 
 type Meta = { colName: string; type: { name: string }; dataLength?: number; precision?: number; scale?: number }
 type ColValue = { value: unknown; metadata: Meta }
@@ -76,16 +77,18 @@ function sslOptions(o: OpenOptions) {
   }
 }
 
-function connect(o: OpenOptions): Promise<Connection> {
+async function connect(o: OpenOptions): Promise<Connection> {
   const c = o.config
+  const authentication = await mssqlAuthentication(c, o.password, o.unattended)
   return new Promise((resolve, reject) => {
     const conn = new Connection({
       server: o.endpoint.host,
-      authentication: { type: 'default', options: { userName: c.user, password: o.password } },
+      authentication,
       options: {
         port: o.endpoint.port,
         database: o.database || undefined,
-        encrypt: c.ssl !== 'off',
+        // Entra ID(Azure SQL)는 암호화가 꼭 필요하다
+        encrypt: c.ssl !== 'off' || isEntraAuth(c.mssqlAuth),
         trustServerCertificate: c.ssl !== 'verify',
         ...sslOptions(o),
         rowCollectionOnRequestCompletion: false,

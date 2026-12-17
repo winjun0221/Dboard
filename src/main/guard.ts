@@ -6,7 +6,7 @@ import { GEN_KINDS, type ColumnGen, type FakeSpec } from '../shared/fakedata'
 import type { TaskSchedule } from '../shared/schedule'
 import {
   CSV_DELIMITERS, DRIVER_KINDS, EXPORT_FORMATS, type Cell, type ConnectionConfig, type CsvReadOptions, type CsvWriteOptions, type DataQuery, type ImportOptions,
-  type DumpObject, type DumpOptions, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS } from '../shared/types'
+  type DumpObject, type DumpOptions, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS, MSSQL_AUTHS } from '../shared/types'
 
 export function checkDumpOptions(v: unknown): DumpOptions {
   const o = checkObject(v)
@@ -302,6 +302,12 @@ export function checkConfig(v: unknown): ConnectionConfig {
   }
   const keepAlive = typeof o.keepAlive === 'number' && Number.isInteger(o.keepAlive) && o.keepAlive >= 0 ? Math.min(o.keepAlive, 3600) : 0
   const color = checkText(o.color ?? '', 7)
+  const entra = checkObject(o.entra ?? {})
+  // 테넌트·앱 ID는 로그인 주소에 들어가므로 모양을 확인한다
+  const tenant = checkText(entra.tenant ?? '', 200).trim()
+  const clientId = checkText(entra.clientId ?? '', 64).trim()
+  if (tenant && !/^[\w.-]+$/.test(tenant)) throw new Error(t('테넌트는 ID(GUID)나 도메인(예: contoso.onmicrosoft.com)으로 적어 주세요'))
+  if (clientId && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(clientId)) throw new Error(t('앱(클라이언트) ID는 GUID 모양으로 적어 주세요'))
   return {
     id: o.id ? checkId(o.id) : '',
     name,
@@ -336,6 +342,8 @@ export function checkConfig(v: unknown): ConnectionConfig {
     sslFiles: { ca: sslFile(ssl.ca), cert: sslFile(ssl.cert), key: sslFile(ssl.key), wallet: sslFile(ssl.wallet) },
     initSql: checkText(o.initSql ?? '', 100_000),
     keepAlive,
+    mssqlAuth: driver === 'mssql' ? checkOneOf(o.mssqlAuth ?? 'sql', MSSQL_AUTHS) : 'sql',
+    entra: { tenant, clientId },
   }
 }
 
@@ -348,6 +356,12 @@ export function validateForConnect(c: ConnectionConfig) {
   if (!c.host) throw new Error(t('호스트를 적어 주세요'))
   if (!c.port) throw new Error(t('포트를 적어 주세요'))
   if (c.driver === 'oracle' && !c.database.trim()) throw new Error(t('Oracle 서비스 이름을 적어 주세요 (예: ORCLPDB1)'))
+  if (c.driver === 'mssql') {
+    const auth = c.mssqlAuth ?? 'sql'
+    if (auth === 'windows' && !/^[^\\]+\\.+$|@/.test(c.user.trim())) throw new Error(t('Windows 계정은 도메인\\사용자(예: CORP\\kim) 또는 kim@corp.com 모양으로 적어 주세요'))
+    if (auth === 'entra-password' && !c.user.trim()) throw new Error(t('Entra ID 사용자(이메일)를 적어 주세요'))
+    if (auth === 'entra-sp' && (!c.entra?.tenant || !c.entra.clientId)) throw new Error(t('서비스 주체는 테넌트와 앱(클라이언트) ID를 적어 주세요'))
+  }
   if (c.ssh.enabled) {
     if (!c.ssh.host || !c.ssh.user) throw new Error(t('SSH 호스트와 사용자를 적어 주세요'))
     if (c.ssh.auth === 'key' && !c.ssh.keyFile) throw new Error(t('SSH 개인 키 파일을 골라 주세요'))

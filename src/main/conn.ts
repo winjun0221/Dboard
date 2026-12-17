@@ -18,6 +18,8 @@ export interface Resolved {
   proxyPassword?: string
   /** SSL 개인 키 암호 · Oracle 지갑 암호 */
   sslPassphrase?: string
+  /** 사람이 없는 연결(예약 실행): 브라우저 로그인 창을 띄우지 않는다 */
+  unattended?: boolean
 }
 
 /** 쓰는 프록시 (없으면 null) */
@@ -116,7 +118,7 @@ export class Live {
     const endpoint = await this.endpoint()
     let s: Session
     try {
-      s = await this.mod.open({ config: c, endpoint, password: this.r.password, database: db, sslPassphrase: this.r.sslPassphrase ?? '', tunneled: this.tunneled })
+      s = await this.mod.open({ config: c, endpoint, password: this.r.password, database: db, sslPassphrase: this.r.sslPassphrase ?? '', tunneled: this.tunneled, unattended: this.r.unattended })
     } catch (e) {
       // 터널이 DB까지 잇지 못했으면 드라이버의 "연결이 끊김" 대신 그 이유를
       const why = this.tunnel?.takeError()

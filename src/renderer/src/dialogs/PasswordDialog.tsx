@@ -13,8 +13,13 @@ const LABEL: Record<string, string> = {
 }
 
 /** 비밀 값 이름 → 화면 글 (경유 서버는 몇 번째·어느 서버인지) */
-export function secretLabel(k: SecretName, config?: Pick<ConnectionConfig, 'ssh'>): string {
+export function secretLabel(k: SecretName, config?: Pick<ConnectionConfig, 'ssh'> & Partial<Pick<ConnectionConfig, 'driver' | 'mssqlAuth'>>): string {
   const m = /^jump(Password|Passphrase):(.+)$/.exec(k)
+  if (k === 'password' && config?.driver === 'mssql') {
+    if (config.mssqlAuth === 'entra-sp') return t('클라이언트 비밀')
+    if (config.mssqlAuth === 'windows') return t('Windows 비밀번호')
+    if (config.mssqlAuth === 'entra-password') return t('Entra ID 비밀번호')
+  }
   if (!m) {
     const base = t(LABEL[k] ?? k)
     const h = config?.ssh
@@ -28,7 +33,7 @@ export function secretLabel(k: SecretName, config?: Pick<ConnectionConfig, 'ssh'
 }
 
 /** 저장하지 않은 비밀번호를 연결할 때 묻는다 (이번 연결에만 쓰고 저장하지 않음) */
-export function PasswordDialog({ name, need, config, onClose, onSubmit }: { name: string; need: SecretName[]; config?: Pick<ConnectionConfig, 'ssh'>; onClose: () => void; onSubmit: (v: SecretsInput) => void }) {
+export function PasswordDialog({ name, need, config, onClose, onSubmit }: { name: string; need: SecretName[]; config?: Pick<ConnectionConfig, 'ssh'> & Partial<Pick<ConnectionConfig, 'driver' | 'mssqlAuth'>>; onClose: () => void; onSubmit: (v: SecretsInput) => void }) {
   const [v, setV] = useState<SecretsInput>({})
   return (
     <Dialog title={t('{name}에 연결', { name })} icon={KeyRound} width={460} submitLabel={t('연결')} onClose={onClose} onSubmit={() => onSubmit(Object.fromEntries(need.map((k) => [k, v[k] ?? ''])))}>

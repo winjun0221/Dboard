@@ -4,6 +4,7 @@
 // 규칙: 모듈 맨 위(불러올 때)에서 t()를 부르지 않는다 — 그때는 아직 언어가 정해지기 전이다.
 // 확인: node scripts/i18n-check.mjs (번역 안 된 한글, 영어가 없는 키, {자리} 불일치)
 import app from './locales/en/app.json'
+import auth from './locales/en/auth.json'
 import data from './locales/en/data.json'
 import dialogs from './locales/en/dialogs.json'
 import main from './locales/en/main.json'
@@ -16,7 +17,7 @@ import stage5 from './locales/en/stage5.json'
 export type Lang = 'ko' | 'en'
 export type LangSetting = 'auto' | Lang
 
-const EN: Record<string, string> = { ...main, ...dialogs, ...data, ...app, ...stage2, ...stage33, ...stage41, ...stage42, ...stage5 }
+const EN: Record<string, string> = { ...main, ...dialogs, ...data, ...app, ...stage2, ...stage33, ...stage41, ...stage42, ...stage5, ...auth }
 
 let current: Lang = 'ko'
 

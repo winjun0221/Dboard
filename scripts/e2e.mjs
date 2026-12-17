@@ -1111,6 +1111,24 @@ try {
     const failText = async () => (await win.locator('.dialog .test-fail').getAttribute('title').catch(() => '')) ?? ''
     check('connection refused shows a reason', await until(async () => (await failText()).includes('서버에 연결하지 못했어요') && (await failText()).includes('ECONNREFUSED'), 20000), JSON.stringify(await failText()))
     await shot(win, '49b-connection-refused.png')
+
+    // SQL Server 로그인 방식: 방식마다 보이는 칸, Windows 계정 모양 검사
+    await win.locator('.driver-card', { hasText: 'SQL Server' }).click()
+    const authSel = win.locator('.dialog .field').filter({ has: win.locator('.field-label', { hasText: /^인증$/ }) }).locator('select')
+    const fieldCount = (label) => win.locator('.dialog .field-label', { hasText: label }).count()
+    check('connection test result cleared when the type changes', (await win.locator('.dialog .test-fail').count()) === 0)
+    check('mssql auth: SQL login by default', (await authSel.inputValue()) === 'sql' && (await fieldCount('비밀번호')) === 1 && (await fieldCount('테넌트')) === 0)
+    await authSel.selectOption('entra-interactive')
+    check('mssql auth: browser sign-in hides password', await until(async () => (await fieldCount('비밀번호')) === 0 && (await fieldCount('테넌트 (선택)')) === 1 && (await fieldCount('계정 (선택)')) === 1
+      && (await win.locator('.dialog .field', { hasText: '계정 (선택)' }).locator('input').inputValue()) === ''
+      && (await win.locator('.dialog', { hasText: '비밀번호 저장' }).count()) === 0))
+    await shot(win, '49c-mssql-entra.png')
+    await authSel.selectOption('entra-sp')
+    check('mssql auth: service principal asks for app and secret', await until(async () => (await fieldCount('클라이언트 비밀')) === 1 && (await fieldCount('앱(클라이언트) ID')) === 1 && (await fieldCount('테넌트 ID')) === 1 && (await fieldCount('계정')) === 0))
+    await authSel.selectOption('windows')
+    await win.locator('.dialog .field', { hasText: 'Windows 사용자' }).locator('input').fill('kim')
+    await win.locator('.dialog button', { hasText: '연결 시험' }).click()
+    check('mssql auth: windows account needs a domain', await until(async () => (await failText()).includes('도메인'), 10000), JSON.stringify(await failText()))
     await win.keyboard.press('Escape')
 
     // 파일 폴더를 접속으로: CSV + JSON → 뷰 두 개 → SQL로 조인

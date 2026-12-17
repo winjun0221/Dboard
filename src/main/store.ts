@@ -4,7 +4,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { t } from '../shared/i18n'
-import { isFileDriver, isSecretName, type ConnectionConfig, type ConnectionInfo, type HistoryEntry, type SavedTask, type SecretName, type SecretsInput } from '../shared/types'
+import { isSecretName, needsPassword, type ConnectionConfig, type ConnectionInfo, type HistoryEntry, type SavedTask, type SecretName, type SecretsInput } from '../shared/types'
 import type { HostKeys } from './tunnel'
 
 export interface Crypto {
@@ -110,7 +110,7 @@ export class Store {
     // 쓰지 않게 된 비밀 값은 지운다 (SSH 끔, 인증 방식 바꿈)
     if (!config.ssh.enabled || config.ssh.auth !== 'password') delete secrets.sshPassword
     if (!config.ssh.enabled || config.ssh.auth !== 'key') delete secrets.sshPassphrase
-    if (isFileDriver(config.driver)) delete secrets.password
+    if (!needsPassword(config)) delete secrets.password
     // 없어진 경유 서버·바뀐 인증 방식의 비밀 값, 안 쓰는 프록시·SSL 비밀 값
     const jumps = new Map((config.ssh.enabled ? (config.ssh.jumps ?? []) : []).map((j) => [j.id, j.auth]))
     for (const k of Object.keys(secrets) as SecretName[]) {
