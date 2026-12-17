@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cancelBrowserLogin, DEFAULT_CLIENT_ID, mssqlAuthentication, setBrowserOpener, splitWindowsUser } from '../src/main/drivers/mssql-auth'
+import { cancelBrowserLogin, DEFAULT_CLIENT_ID, forgetEntraLogins, mssqlAuthentication, setBrowserOpener, setTokenVault, splitWindowsUser } from '../src/main/drivers/mssql-auth'
 import { checkConfig, validateForConnect } from '../src/main/guard'
 import { Store } from '../src/main/store'
 import { needsPassword, newConnection, type ConnectionConfig, type MssqlAuth } from '../src/shared/types'
@@ -127,6 +127,57 @@ describe('SQL Server login methods', () => {
     const c = mssql('entra-interactive', { user: 'sched@example.com' })
     await expect(mssqlAuthentication(c, '', true)).rejects.toThrow(/예약 실행은 로그인 창을 띄우지 않으니/)
     expect(urls).toHaveLength(0)
+  })
+
+  it('remembers browser sign-in across restarts only when asked', async () => {
+    // msal이 저장하는 모양 그대로: 계정 하나 + 아직 유효한 SQL 토큰
+    const uid = '11111111-1111-1111-1111-111111111111'
+    const tid = '22222222-2222-2222-2222-222222222222'
+    const home = `${uid}.${tid}`
+    const env = 'login.microsoftonline.com'
+    const now = Math.floor(Date.now() / 1000)
+    const cache = {
+      Account: { [`${home}-${env}-${tid}`]: { home_account_id: home, environment: env, realm: tid, local_account_id: uid, username: 'Keep@Contoso.com', authority_type: 'MSSTS', name: 'Keep' } },
+      // 계정 이름은 ID 토큰(서명은 보지 않음)에서 읽는다
+      IdToken: { [`${home}-${env}-idtoken-${DEFAULT_CLIENT_ID}-${tid}-`]: { home_account_id: home, environment: env, credential_type: 'IdToken', client_id: DEFAULT_CLIENT_ID, realm: tid, secret: ['{"alg":"none","typ":"JWT"}', JSON.stringify({ ver: '2.0', oid: uid, tid, name: 'Keep', preferred_username: 'Keep@Contoso.com' }), ''].map((x) => Buffer.from(x).toString('base64url')).join('.') } },
+      RefreshToken: {}, AppMetadata: {},
+      AccessToken: { [`${home}-${env}-accesstoken-${DEFAULT_CLIENT_ID}-${tid}-https://database.windows.net/.default`]: { home_account_id: home, environment: env, credential_type: 'AccessToken', client_id: DEFAULT_CLIENT_ID, secret: 'remembered-token', realm: tid, target: 'https://database.windows.net/.default', cached_at: String(now), expires_on: String(now + 3600), extended_expires_on: String(now + 7200), token_type: 'Bearer' } },
+    }
+    const files = new Map<string, string>()
+    const writes: string[] = []
+    setTokenVault({ read: (n) => files.get(n) ?? null, write: (n, d) => { writes.push(n); if (d === null) files.delete(n); else files.set(n, d) }, clear: () => files.clear() })
+    const urls: string[] = []
+    try {
+      forgetEntraLogins()
+      setBrowserOpener(async (url) => void urls.push(url))
+      // 앱을 다시 켠 것처럼: 저장된 것만 있고 메모리는 비었음
+      files.set('*', JSON.stringify({ cache: JSON.stringify(cache), last: {} }))
+      const read = (n: string) => files.get(n) ?? files.get('*') ?? null
+      setTokenVault({ read, write: (n, d) => { writes.push(n); if (d === null) files.delete(n); else files.set(n, d) }, clear: () => files.clear() })
+      const keep = mssql('entra-interactive', { user: 'keep@contoso.com', savePassword: true })
+      const a = await mssqlAuthentication(keep, '', true)
+      expect(a).toEqual({ type: 'azure-active-directory-access-token', options: { token: 'remembered-token' } })
+      expect(urls).toHaveLength(0)
+      // 다시 저장하면서 이 힌트의 마지막 계정을 적어 둔다
+      const name = writes.at(-1)!
+      expect(name).toMatch(/^entra-[0-9a-f]{16}$/)
+      expect(JSON.parse(files.get(name)!).last).toEqual({ 'keep@contoso.com': home })
+      // 계정을 안 적은 접속도 기억한 계정이 하나면 그것을 쓴다
+      expect((await mssqlAuthentication(mssql('entra-interactive', { user: '', savePassword: true }), '', true)).type).toBe('azure-active-directory-access-token')
+
+      // "로그인 기억"을 끈 접속은 저장한 것을 읽지도 쓰지도 않는다
+      const before = writes.length
+      await expect(mssqlAuthentication(mssql('entra-interactive', { user: 'keep@contoso.com', savePassword: false }), '', true)).rejects.toThrow(/브라우저 로그인이 필요해요/)
+      expect(writes.length).toBe(before)
+
+      // 기억한 로그인 지우기
+      forgetEntraLogins()
+      expect(files.size).toBe(0)
+      await expect(mssqlAuthentication(keep, '', true)).rejects.toThrow(/브라우저 로그인이 필요해요/)
+    } finally {
+      setTokenVault(null)
+      forgetEntraLogins()
+    }
   })
 
   it('browser login needs a way to open the browser', async () => {

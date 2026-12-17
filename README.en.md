@@ -58,7 +58,7 @@ No Java or database client (such as Oracle Instant Client) is needed. Only DuckD
 - Passwords are encrypted with your Windows account (DPAPI) and can't be read by other users or PCs. Turn off "Save password" to be asked on every connect.
 - A **master password** (Settings → Security) encrypts saved passwords once more on top of that (AES-256-GCM, scrypt) and locks DBoard when it opens and after it sits idle. If you forget it, you can unlock by deleting only the saved passwords.
 - Each SSH server's host key (jump servers too) is remembered on first connect; the connection is refused if it changes.
-- Entra ID browser sign-in happens on Microsoft's sign-in page in your default browser. DBoard never sees your Microsoft password, and tokens stay in memory only while the app is open.
+- Entra ID browser sign-in happens on Microsoft's sign-in page in your default browser. DBoard never sees your Microsoft password. With "Remember sign-in" on, tokens are saved the same way as saved passwords (Windows account encryption, master password); with it off they stay in memory only.
 - `UPDATE` and `DELETE` without `WHERE` ask for confirmation before running.
 - Edited values are sent as parameters (`?`, `$1`), never pasted into the SQL.
 

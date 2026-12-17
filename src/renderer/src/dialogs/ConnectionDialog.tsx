@@ -21,7 +21,7 @@ const MSSQL_AUTH_LABEL: Record<MssqlAuth, string> = {
 }
 const MSSQL_AUTH_HINT: Partial<Record<MssqlAuth, string>> = {
   windows: tk('도메인 계정의 아이디·비밀번호로 로그인해요 (NTLM). 지금 Windows에 로그인한 계정 그대로(비밀번호 없이)는 아직 안 돼요.'),
-  'entra-interactive': tk('연결할 때 기본 브라우저에서 Microsoft 로그인을 해요 (MFA 포함). 앱을 켜 둔 동안은 다시 묻지 않아요.'),
+  'entra-interactive': tk('연결할 때 기본 브라우저에서 Microsoft 로그인을 해요 (MFA 포함). 로그인을 기억하면 앱을 다시 켜도 묻지 않아요.'),
   'entra-password': tk('MFA가 켜진 계정은 안 돼요. 그럴 때는 브라우저 로그인을 고르세요.'),
   'entra-sp': tk('Entra ID에 등록한 앱의 ID와 클라이언트 비밀로 로그인해요.'),
   'entra-default': tk('Azure CLI(az login)·Azure PowerShell·환경 변수·관리 ID 가운데 이 PC에 있는 로그인을 차례로 찾아 써요.'),
@@ -218,6 +218,11 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
     }
   }
 
+  const forgetLogins = async () => {
+    await api.forgetEntraLogins()
+    ui.notify(t('기억한 Entra ID 로그인을 지웠어요. 다음에 연결할 때 다시 로그인해요.'), 'info')
+  }
+
   const forgetKey = async () => {
     await api.forgetHostKey(c.ssh.host, c.ssh.port)
     ui.notify(t('기억한 SSH 호스트 키를 지웠어요. 다음에 연결할 때 새로 기억해요.'), 'info')
@@ -363,6 +368,14 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
                 <Check checked={c.savePassword} onChange={(v) => set({ savePassword: v })}>
                   <span className="with-icon"><ShieldCheck className="small-icon" />{t('비밀번호 저장 (Windows 계정 암호화로 저장, 끄면 연결할 때마다 물어봄)')}</span>
                 </Check>
+              )}
+              {auth === 'entra-interactive' && (
+                <div className="row-input">
+                  <Check checked={c.savePassword} onChange={(v) => set({ savePassword: v })}>
+                    <span className="with-icon"><ShieldCheck className="small-icon" />{t('로그인 기억 (Windows 계정 암호화로 저장, 끄면 앱을 다시 켤 때마다 로그인)')}</span>
+                  </Check>
+                  <button type="button" className="btn" onClick={forgetLogins}>{t('기억한 로그인 지우기')}</button>
+                </div>
               )}
               <Field label={c.driver === 'mssql' ? t('암호화') : c.driver === 'clickhouse' ? t('HTTPS') : t('SSL')} hint={entra && c.ssl === 'off' ? t('Entra ID 로그인은 늘 암호화해서 연결해요') : undefined}>
                 <select value={c.ssl} onChange={(e) => set({ ssl: e.target.value as SslMode })}>

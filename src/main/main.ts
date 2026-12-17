@@ -19,7 +19,7 @@ import { MasterLock } from './master'
 import { insertFake, previewFake } from './fakedata'
 import { Manager, type Resolved } from './conn'
 import { setSqliteWorkerCode } from './drivers/sqlite'
-import { setBrowserOpener } from './drivers/mssql-auth'
+import { forgetEntraLogins, setBrowserOpener, setTokenVault } from './drivers/mssql-auth'
 import {
   allowFile, checkBool, checkCell, checkChanges, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
   checkFakeSpec, checkTask, checkName, checkObject, checkOneOf, checkPickedFile, checkRef, checkSecrets, checkSort, checkSql, checkTabKey, checkText, checkUserAction, validateForConnect,
@@ -67,6 +67,26 @@ const master = new MasterLock(app.getPath('userData'), {
   decrypt: (s) => safeStorage.decryptString(Buffer.from(s, 'base64')),
 })
 const store = new Store(app.getPath('userData'), master.crypto)
+
+// SQL Server Entra ID 브라우저 로그인 기억: 저장한 비밀번호와 같은 암호화(DPAPI, 마스터 비밀번호)로 앱 데이터 entra 폴더에
+const entraDir = () => path.join(app.getPath('userData'), 'entra')
+setTokenVault({
+  read: (name) => {
+    try {
+      return master.crypto.decrypt(fs.readFileSync(path.join(entraDir(), name + '.bin'), 'utf8'))
+    } catch {
+      return null
+    }
+  },
+  write: (name, data) => {
+    const f = path.join(entraDir(), name + '.bin')
+    if (data === null) return fs.rmSync(f, { force: true })
+    fs.mkdirSync(entraDir(), { recursive: true })
+    fs.writeFileSync(f + '.tmp', master.crypto.encrypt(data))
+    fs.renameSync(f + '.tmp', f)
+  },
+  clear: () => fs.rmSync(entraDir(), { recursive: true, force: true }),
+})
 const hostKeys = store.hostKeys()
 const manager = new Manager(hostKeys)
 
@@ -1058,9 +1078,20 @@ const handlers: Handlers = {
   lockState: async () => ({ enabled: master.enabled(), locked: master.locked() }),
   unlock: async (pw) => master.unlock(checkText(pw, 1024)),
   lockNow: async () => master.lock(),
-  setMasterPassword: async (pw, old) => master.setPassword(store, checkText(pw, 1024), checkText(old ?? '', 1024)),
-  disableMaster: async (pw) => master.disable(store, checkText(pw, 1024)),
-  resetMaster: async () => master.reset(store),
+  // 마스터 비밀번호를 바꾸면 기억한 Entra ID 로그인은 풀 수 없게 되므로 지운다 (다음 연결 때 다시 로그인)
+  setMasterPassword: async (pw, old) => {
+    await master.setPassword(store, checkText(pw, 1024), checkText(old ?? '', 1024))
+    forgetEntraLogins()
+  },
+  disableMaster: async (pw) => {
+    await master.disable(store, checkText(pw, 1024))
+    forgetEntraLogins()
+  },
+  resetMaster: async () => {
+    await master.reset(store)
+    forgetEntraLogins()
+  },
+  forgetEntraLogins: async () => forgetEntraLogins(),
   appInfo: async () => ({ version: app.getVersion(), secureStorage: safeStorage.isEncryptionAvailable() }),
   copyText: async (text) => clipboard.writeText(checkText(text, 200_000_000)),
   updateStatus: async () => updater.getStatus(),

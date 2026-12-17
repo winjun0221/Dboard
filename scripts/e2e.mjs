@@ -1121,7 +1121,7 @@ try {
     await authSel.selectOption('entra-interactive')
     check('mssql auth: browser sign-in hides password', await until(async () => (await fieldCount('비밀번호')) === 0 && (await fieldCount('테넌트 (선택)')) === 1 && (await fieldCount('계정 (선택)')) === 1
       && (await win.locator('.dialog .field', { hasText: '계정 (선택)' }).locator('input').inputValue()) === ''
-      && (await win.locator('.dialog', { hasText: '비밀번호 저장' }).count()) === 0))
+      && (await win.locator('.dialog', { hasText: '비밀번호 저장' }).count()) === 0 && (await win.locator('.dialog', { hasText: '로그인 기억' }).count()) === 1))
     await shot(win, '49c-mssql-entra.png')
     await authSel.selectOption('entra-sp')
     check('mssql auth: service principal asks for app and secret', await until(async () => (await fieldCount('클라이언트 비밀')) === 1 && (await fieldCount('앱(클라이언트) ID')) === 1 && (await fieldCount('테넌트 ID')) === 1 && (await fieldCount('계정')) === 0))
