@@ -6,6 +6,7 @@ import { dialectOf, isFileDriver, type ConnectionConfig, type ProxyConfig } from
 import type { DriverModule, Endpoint, Session } from './drivers/base'
 import { driverOf } from './drivers'
 import { openChain, openProxyForward, type HopSpec, type HostKeys, type SshSecrets, type Tunnel } from './tunnel'
+import { errorMessage } from './errors'
 
 export interface Resolved {
   config: ConnectionConfig
@@ -146,7 +147,7 @@ export class Live {
         await s.exec(st.text)
       } catch (e) {
         const head = st.text.length > 80 ? st.text.slice(0, 80) + '…' : st.text
-        throw new Error(t('연결 후 실행할 SQL이 실패했어요 ({sql}): {error}', { sql: head, error: e instanceof Error ? e.message : String(e) }))
+        throw new Error(t('연결 후 실행할 SQL이 실패했어요 ({sql}): {error}', { sql: head, error: errorMessage(e) }))
       }
     }
   }

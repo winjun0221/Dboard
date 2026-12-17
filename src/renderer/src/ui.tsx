@@ -42,7 +42,8 @@ export function UiProvider({ children }: { children: ReactNode }) {
 
   const notify = useCallback((text: string, kind: Toast['kind'] = 'info') => {
     const id = ++seq.current
-    setToasts((t) => [...t.slice(-4), { id, text, kind }])
+    // 같은 알림이 이미 떠 있으면 쌓지 않고 새것으로 바꾼다 (여러 탭이 같은 이유로 실패할 때 등)
+    setToasts((t) => [...t.filter((x) => !(x.text === text && x.kind === kind)).slice(-4), { id, text, kind }])
     window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' || kind === 'warn' ? 10000 : 4500)
   }, [])
 

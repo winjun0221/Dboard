@@ -2,6 +2,7 @@
 import { likeCond, placeholder, qualify, quoteIdent } from '../shared/dialect'
 import type { DataHit, SearchHit } from '../shared/types'
 import type { DriverModule, MetaOptions, Session } from './drivers/base'
+import { errorMessage } from './errors'
 
 /** 글이 들어 있을 만한 열 타입 */
 const TEXTY = /char|text|clob|json|uuid|xml|string|enum|\bset\b|\bname\b|citext|uniqueidentifier/i
@@ -39,7 +40,7 @@ export async function searchData(mod: DriverModule, s: Session, db: string, sche
       const count = Number(r.rows[0]?.[0] ?? 0)
       if (count > 0) out.push({ table: obj.name, columns: cols.map((c) => c.name), count, error: null })
     } catch (e) {
-      out.push({ table: obj.name, columns: [], count: 0, error: e instanceof Error ? e.message : String(e) })
+      out.push({ table: obj.name, columns: [], count: 0, error: errorMessage(e) })
     }
   }
   return out

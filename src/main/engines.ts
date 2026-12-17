@@ -7,6 +7,7 @@ import path from 'node:path'
 import { gunzipSync } from 'fflate'
 import { t } from '../shared/i18n'
 import type { EngineStatus } from '../shared/types'
+import { errorMessage } from './errors'
 
 export const DUCKDB_ENGINE = {
   /** @duckdb/node-api와 같은 판이어야 한다 (package.json의 판 그대로 — test/stage33.test.ts가 확인) */
@@ -142,7 +143,7 @@ export function installDuckdb(fetchFn: FetchFn): Promise<void> {
       }
       globalThis.__dboardDuckdbBinding = installFromTgz(all, state.source.integrity)
     } catch (e) {
-      state.error = e instanceof Error ? e.message : String(e)
+      state.error = errorMessage(e)
       throw e
     } finally {
       state.progress = null

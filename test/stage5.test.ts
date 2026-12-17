@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import net from 'node:net'
 import iconv from 'iconv-lite'
 import { describe, expect, it } from 'vitest'
 import { Manager } from '../src/main/conn'
@@ -15,6 +16,7 @@ import { lintSql } from '../src/shared/sqllint'
 import { describeSchedule, nextRun, NO_SCHEDULE } from '../src/shared/schedule'
 import { MasterLock } from '../src/main/master'
 import { Store } from '../src/main/store'
+import { errorMessage } from '../src/main/errors'
 import { config, memoryKeys, resolved } from './exercise'
 
 const tmp = (p = 'dboard-5-') => fs.mkdtempSync(path.join(os.tmpdir(), p))
@@ -226,4 +228,37 @@ describe('master password', () => {
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
+})
+
+describe('error text', () => {
+  it('never empty: AggregateError from localhost (::1 and 127.0.0.1) gets the inner errors and a hint', async () => {
+    const refused = (addr: string) => Object.assign(new Error(`connect ECONNREFUSED ${addr}`), { code: 'ECONNREFUSED' })
+    const agg = Object.assign(new AggregateError([refused('::1:5432'), refused('127.0.0.1:5432')], ''), { code: 'ECONNREFUSED' })
+    const m = errorMessage(agg)
+    expect(m).toContain('서버에 연결하지 못했어요')
+    expect(m).toContain('connect ECONNREFUSED ::1:5432\nconnect ECONNREFUSED 127.0.0.1:5432')
+    expect(m.split('서버에 연결하지 못했어요').length).toBe(2)
+    expect(errorMessage(Object.assign(new Error(''), { code: 'EPIPE' }))).toBe('Error: EPIPE')
+    expect(errorMessage(new Error(''))).toBe('알 수 없는 오류예요 (자세한 내용이 없어요)')
+    expect(errorMessage('')).toBe('알 수 없는 오류예요 (자세한 내용이 없어요)')
+    expect(errorMessage(new Error('보통 오류'))).toBe('보통 오류')
+    expect(errorMessage(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' }))).toMatch(/^서버에 연결하지 못했어요.*\nconnect ECONNREFUSED 127\.0\.0\.1:1$/)
+    // 실제: 꺼진 포트로 localhost 연결 (PostgreSQL 드라이버)
+    const port = await new Promise<number>((ok) => {
+      const srv = net.createServer().listen(0, '127.0.0.1', () => {
+        const p = (srv.address() as net.AddressInfo).port
+        srv.close(() => ok(p))
+      })
+    })
+    const m2 = new Manager(memoryKeys())
+    const err = await m2.connect('x', resolved(config('postgres', { host: 'localhost', port }))).then(() => null, (e: unknown) => e)
+    await m2.disconnectAll()
+    expect(err).not.toBeNull()
+    const text = errorMessage(err)
+    expect(text.trim()).not.toBe('')
+    expect(text).toContain('ECONNREFUSED')
+    expect(text.split('서버에 연결하지 못했어요').length).toBe(2)
+    // 화면까지 가는 글(IPC가 한 번 더 errorMessage)도 같은 모양
+    expect(errorMessage(new Error(text))).toBe(text)
+  }, 30_000)
 })

@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api, AppSettings, TableRef } from '../../shared/types'
+import { t } from './i18n'
 
 declare global {
   interface Window {
@@ -44,7 +45,9 @@ export function useRefreshConn() {
 }
 
 export function errorText(e: unknown): string {
-  return e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e)
+  const s = e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e ?? '')
+  // 빈 오류 알림이 뜨지 않게 (메인은 errorMessage로 글을 채우지만, 혹시 비어 오면)
+  return s.trim() ? s : t('알 수 없는 오류예요 (자세한 내용이 없어요)')
 }
 
 /** 자동 업데이트 상태: 받는 중이면 1초, 아니면 30초마다 */

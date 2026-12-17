@@ -3,6 +3,7 @@
 import net from 'node:net'
 import { t, tk } from '../shared/i18n'
 import type { ProxyConfig } from '../shared/types'
+import { errorMessage } from './errors'
 
 const TIMEOUT = 20_000
 const SOCKS_UNKNOWN = tk('알 수 없는 오류')
@@ -122,7 +123,7 @@ export function proxyConnect(p: ProxyConfig, password: string, host: string, por
       reject(e)
     }
     sock.setTimeout(TIMEOUT, () => fail(new Error(t('프록시 응답이 없어요 (시간 초과)'))))
-    sock.once('error', (e) => fail(new Error(t('프록시 연결 실패 ({host}:{port}): {error}', { host: p.host, port: p.port, error: e.message }))))
+    sock.once('error', (e) => fail(new Error(t('프록시 연결 실패 ({host}:{port}): {error}', { host: p.host, port: p.port, error: errorMessage(e) }))))
     sock.once('connect', () => {
       void (p.type === 'socks5' ? socks5(sock, p, password, host, port) : httpConnect(sock, p, password, host, port)).then(
         () => {

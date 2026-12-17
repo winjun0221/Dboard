@@ -4,6 +4,7 @@ import { alignDesign, describeDiff, normViewSql, orderByParents } from '../share
 import { t } from '../shared/i18n'
 import type { CompareItem, CompareResult, Dialect, TableDesign } from '../shared/types'
 import type { DriverModule, MetaOptions, Session } from './drivers/base'
+import { errorMessage } from './errors'
 
 export interface Side {
   mod: DriverModule
@@ -13,7 +14,7 @@ export interface Side {
   o: MetaOptions
 }
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const msg = (e: unknown) => (errorMessage(e))
 
 export async function compareSchemas(src: Side, dst: Side): Promise<CompareResult> {
   const d: Dialect = dst.mod.dialect

@@ -9,6 +9,7 @@ import type { Cell, ColumnInfo, DbObject, DesignIndex, ForeignKeyInfo, IndexInfo
 import { duckdbReady } from '../engines'
 import { toCell, toHex, toParam } from '../values'
 import { bool, elapsed, groupColumns, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
+import { errorMessage } from '../errors'
 
 export type Api = typeof import('@duckdb/node-api')
 let apiPromise: Promise<Api> | null = null
@@ -77,7 +78,7 @@ function toDuckCell(api: Api, v: unknown, binLimit: number): Cell {
 }
 
 /** 오류 글: DuckDB는 줄을 나눠 LINE·^ 표시까지 준다 */
-export const duckError = (e: unknown) => new Error(e instanceof Error ? e.message : String(e))
+export const duckError = (e: unknown) => new Error(errorMessage(e))
 
 export class DuckSession extends Session {
   readonly dialect = 'duckdb' as const

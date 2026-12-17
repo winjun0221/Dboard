@@ -10,6 +10,7 @@ import type { Cell, ColumnInfo, DbObject, IndexInfo, ResultColumn, StatementResu
 import { chUnwrap } from '../../shared/alter'
 import { toCell } from '../values'
 import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { errorMessage } from '../errors'
 
 const q = (n: string) => quoteIdent('clickhouse', n)
 const FORMAT = 'JSONCompactEachRowWithNamesAndTypes'
@@ -40,7 +41,8 @@ type ChError = Error & { code?: string; type?: string }
 const chError = (e: unknown): Error => {
   const err = e as ChError
   if (!(err instanceof Error)) return new Error(String(e))
-  return new Error(err.type ? `${err.message.trim()}\n(${err.type})` : err.message)
+  const msg = errorMessage(err)
+  return Object.assign(new Error(err.type ? `${msg.trim()}\n(${err.type})` : msg), { code: err.code })
 }
 
 function httpsAgent(o: OpenOptions) {

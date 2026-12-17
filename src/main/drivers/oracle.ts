@@ -8,6 +8,7 @@ import { isPlsql } from '../../shared/sql'
 import type { Cell, ColumnInfo, DbObject, DesignIndex, IndexInfo, ResultColumn, SearchKind, StatementResult, TableDesign, TableRef } from '../../shared/types'
 import { toCell, toParam } from '../values'
 import { bool, elapsed, fkAction, groupColumns, groupForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { errorMessage } from '../errors'
 
 const q = (n: string) => quoteIdent('oracle', n)
 const pad = (n: number, w = 2) => String(n).padStart(w, '0')
@@ -54,7 +55,7 @@ type OraError = Error & { offset?: number; errorNum?: number }
 function oraError(e: unknown, sql?: string): Error {
   const err = e as OraError
   if (!(err instanceof Error)) return new Error(String(e))
-  const msg = err.message.replace(/\nHelp: https:\/\/docs\.oracle\.com\/\S+/g, '')
+  const msg = errorMessage(err).replace(/\nHelp: https:\/\/docs\.oracle\.com\/\S+/g, '')
   if (sql && typeof err.offset === 'number' && err.offset > 0) {
     const line = sql.slice(0, err.offset).split('\n').length
     return new Error(`${msg}\n${t('위치: {line}번째 줄', { line })}`)

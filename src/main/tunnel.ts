@@ -11,6 +11,7 @@ import { t } from '../shared/i18n'
 import type { ProxyConfig, SshHop } from '../shared/types'
 import type { Endpoint } from './drivers/base'
 import { proxyConnect } from './proxy'
+import { errorMessage } from './errors'
 
 export interface HostKeys {
   get(hostPort: string): string | undefined
@@ -91,7 +92,7 @@ function sshConnect(spec: HopSpec, sock: Duplex | undefined, keys: HostKeys): Pr
       client.end()
       if (mismatch) reject(new Error(t('SSH 서버 {server}의 호스트 키가 처음과 달라요. 서버를 바꾼 게 아니라면 연결하지 마세요.\n저장된 키: {known}\n받은 키: {got}', { server: hostPort, ...mismatch })))
       else if (cfg.auth === 'agent' && /authentication methods failed/i.test(e.message)) reject(new Error(t('SSH 연결 실패 ({server}): SSH 에이전트의 키로 로그인하지 못했어요. 에이전트(OpenSSH agent·Pageant)가 켜져 있고 키가 들어 있는지, 서버에 그 공개 키가 등록돼 있는지 확인해 주세요.', { server: hostPort })))
-      else reject(new Error(t('SSH 연결 실패 ({server}): {error}', { server: hostPort, error: e.message })))
+      else reject(new Error(t('SSH 연결 실패 ({server}): {error}', { server: hostPort, error: errorMessage(e) })))
     })
     client.on('ready', () => {
       if (settled) return
@@ -193,7 +194,7 @@ function makeTunnel(server: net.Server, newHostKey: string | null, shutdown: () 
     close: markClosed,
     markClosed,
     setError(e) {
-      error = e.message
+      error = errorMessage(e)
     },
   }
 }
@@ -213,7 +214,7 @@ export async function openChain(hops: HopSpec[], target: Endpoint, keys: HostKey
         const prev = hops[i - 1].hop
         const next = hops[i].hop
         sock = await forward(clients[i - 1], next.host, next.port).catch((e: Error) => {
-          throw new Error(t('SSH 서버 {from}에서 {to}로 가지 못했어요: {error}', { from: label(prev), to: label(next), error: e.message }))
+          throw new Error(t('SSH 서버 {from}에서 {to}로 가지 못했어요: {error}', { from: label(prev), to: label(next), error: errorMessage(e) }))
         })
       }
       const { client, newHostKey } = await sshConnect(hops[i], sock, keys)
@@ -231,7 +232,7 @@ export async function openChain(hops: HopSpec[], target: Endpoint, keys: HostKey
     server = await listen(
       () =>
         forward(last, target.host, target.port).catch((e: Error) => {
-          throw new Error(t('SSH 서버에서 DB({host}:{port})로 가지 못했어요: {error}', { host: target.host, port: target.port, error: e.message }))
+          throw new Error(t('SSH 서버에서 DB({host}:{port})로 가지 못했어요: {error}', { host: target.host, port: target.port, error: errorMessage(e) }))
         }),
       (e) => tunnel?.setError(e),
     )

@@ -6,6 +6,7 @@ import { firstKeyword, splitSql } from '../../shared/sql'
 import type { Cell, ColumnInfo, DbObject, ResultColumn, SearchHit, StatementResult, TableRef } from '../../shared/types'
 import { formatUtc, toCell, toParam } from '../values'
 import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { errorMessage } from '../errors'
 
 type Meta = { colName: string; type: { name: string }; dataLength?: number; precision?: number; scale?: number }
 type ColValue = { value: unknown; metadata: Meta }
@@ -58,7 +59,7 @@ function mssqlError(e: unknown): Error {
   const err = e as TdsError
   if (!(err instanceof Error)) return new Error(String(e))
   // 여러 오류가 한꺼번에 오면 모두 보여 준다 (AggregateError)
-  const msgs = err.errors?.length ? err.errors.map((x) => x.message) : [err.message]
+  const msgs = err.errors?.length ? err.errors.map(errorMessage) : [errorMessage(err)]
   const line = err.lineNumber ? '\n' + t('위치: {line}번째 줄', { line: err.lineNumber }) : ''
   const out = new Error(msgs.join('\n') + line) as TdsError
   out.code = err.code

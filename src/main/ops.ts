@@ -11,6 +11,7 @@ import { t } from '../shared/i18n'
 import type { Cell, CsvPreview, CsvReadOptions, CsvWriteOptions, DataQuery, ImportOptions, RowChange, SortKey, TableData, TableKey, TableRef } from '../shared/types'
 import { elapsed, type Session } from './drivers/base'
 import type { Live } from './conn'
+import { errorMessage } from './errors'
 
 const keyCache = new Map<string, TableKey>()
 /** 가져오기: 한 번에 넣는 행 수 (실패하면 몇 번째 행인지 알린다) */
@@ -172,7 +173,7 @@ export async function importCsv(live: Live, ref: TableRef, file: string, o: Impo
       try {
         await tx.insertMany(ref, cols, chunk)
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
+        const msg = errorMessage(e)
         // ClickHouse는 트랜잭션이 없어 앞에서 넣은 행은 남는다
         if (noTx) throw new Error(t('{from}~{to}번째 행을 넣다가 실패했어요. 그 앞의 {done}행은 이미 들어갔어요 (트랜잭션이 없는 DB).\n{error}', { from: done + 1, to: done + chunk.length, done, error: msg }))
         throw new Error(t('{from}~{to}번째 행을 넣다가 실패해서 하나도 넣지 않았어요.\n{error}', { from: done + 1, to: done + chunk.length, error: msg }))

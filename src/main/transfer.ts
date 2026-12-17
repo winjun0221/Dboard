@@ -6,6 +6,7 @@ import { t } from '../shared/i18n'
 import type { Cell, TransferOptions, TransferResult } from '../shared/types'
 import type { DriverModule, MetaOptions, Session } from './drivers/base'
 import { runStatements } from './dump'
+import { errorMessage } from './errors'
 
 export interface TransferSide {
   mod: DriverModule
@@ -15,7 +16,7 @@ export interface TransferSide {
   o: MetaOptions
 }
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const msg = (e: unknown) => (errorMessage(e))
 
 export async function transferData(src: TransferSide, dst: TransferSide, tables: string[], o: TransferOptions, isCancelled: () => boolean): Promise<TransferResult> {
   const t0 = performance.now()

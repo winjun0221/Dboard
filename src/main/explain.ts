@@ -5,6 +5,7 @@ import { findParams, firstKeyword, mask, splitSql } from '../shared/sql'
 import type { LintIssue } from '../shared/sqllint'
 import type { ExplainResult } from '../shared/types'
 import type { Session } from './drivers/base'
+import { errorMessage } from './errors'
 
 export async function explain(s: Session, sql: string): Promise<ExplainResult> {
   const text = sql.trim().replace(/;+\s*$/, '')
@@ -84,7 +85,7 @@ export async function checkStatements(s: Session, text: string): Promise<{ check
     try {
       await explain(s, st.text)
     } catch (e) {
-      out.issues.push({ from: st.from, to: st.to, severity: 'error', message: e instanceof Error ? e.message : String(e) })
+      out.issues.push({ from: st.from, to: st.to, severity: 'error', message: errorMessage(e) })
     }
   }
   return out

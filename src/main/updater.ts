@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { UpdateStatus } from '../shared/types'
 import { t } from '../shared/i18n'
+import { errorMessage } from './errors'
 
 /** 아직 정하지 않은 기본 주소 (package.json build.publish의 자리 표시) */
 const PLACEHOLDER = 'example.invalid'
@@ -114,7 +115,7 @@ export function settingsChanged(): void {
 }
 
 function shortError(e: unknown): string {
-  const m = e instanceof Error ? e.message : String(e)
+  const m = errorMessage(e)
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION/i.test(m)) return t('업데이트 서버에 연결하지 못했어요')
   if (/404/.test(m)) return t('업데이트 주소에 latest.yml이 없어요')
   return m.split('\n')[0].slice(0, 300)

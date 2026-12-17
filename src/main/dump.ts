@@ -8,6 +8,7 @@ import { t } from '../shared/i18n'
 import { ddlReferences, isPlsql, referencedTables, splitSql } from '../shared/sql'
 import type { Cell, ColumnInfo, Dialect, DumpObject, DumpOptions, SqlFileResult, TableRef } from '../shared/types'
 import type { DriverModule, Session } from './drivers/base'
+import { errorMessage } from './errors'
 
 /** INSERT 한 문장이 이보다 길어지면 끊는다 */
 const MAX_STATEMENT = 1_000_000
@@ -279,7 +280,7 @@ export async function runSqlFile(s: Session, d: Dialect, file: string): Promise<
     } catch (e) {
       await s.run(d === 'mssql' ? 'IF @@TRANCOUNT > 0 ROLLBACK' : 'ROLLBACK', 1).catch(() => undefined)
       const line = text.slice(0, list[i].from).split('\n').length
-      const msg = e instanceof Error ? e.message : String(e)
+      const msg = errorMessage(e)
       throw new Error(t('{name}: {n}번째 문장({line}번째 줄)에서 멈췄어요. 앞의 {done}개는 실행됐어요(트랜잭션 안이면 되돌렸어요).\n{error}', { name: path.basename(file), n: i + 1, line, done: i, error: msg }))
     }
   }
@@ -298,7 +299,7 @@ export async function runStatements(s: Session, d: Dialect, list: string[]): Pro
     } catch (e) {
       await s.run(d === 'mssql' ? 'IF @@TRANCOUNT > 0 ROLLBACK' : 'ROLLBACK', 1).catch(() => undefined)
       const sql = list[i].length > 300 ? list[i].slice(0, 300) + '…' : list[i]
-      throw new Error(t('{n}번째 문장에서 멈췄어요. 앞의 {done}개는 실행됐어요(트랜잭션 안이면 되돌렸어요).\n{sql}\n{error}', { n: i + 1, done: i, sql, error: e instanceof Error ? e.message : String(e) }))
+      throw new Error(t('{n}번째 문장에서 멈췄어요. 앞의 {done}개는 실행됐어요(트랜잭션 안이면 되돌렸어요).\n{sql}\n{error}', { n: i + 1, done: i, sql, error: errorMessage(e) }))
     }
   }
 }

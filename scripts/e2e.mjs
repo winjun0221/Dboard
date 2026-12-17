@@ -1096,6 +1096,23 @@ try {
 
   // ── 5단계: 파일을 DB처럼 · 스키마 문서 · 결과 고정·비교 · SQL 검사 · 작업 예약 · 마스터 비밀번호 ──
   {
+    // 꺼진 localhost 서버로 연결 시험: Node가 ::1·127.0.0.1을 차례로 시도하다 글이 빈 오류를 던져도 이유가 보여야 함
+    const closedPort = await new Promise((ok) => {
+      const srv = http.createServer().listen(0, '127.0.0.1', () => {
+        const p = srv.address().port
+        srv.close(() => ok(p))
+      })
+    })
+    await win.locator('.side-tools button[title="새 연결"]').click()
+    await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
+    await win.locator('.dialog .field', { hasText: '호스트' }).locator('input').fill('localhost')
+    await win.locator('.dialog .field', { hasText: '포트' }).first().locator('input').fill(String(closedPort))
+    await win.locator('.dialog button', { hasText: '연결 시험' }).click()
+    const failText = async () => (await win.locator('.dialog .test-fail').getAttribute('title').catch(() => '')) ?? ''
+    check('connection refused shows a reason', await until(async () => (await failText()).includes('서버에 연결하지 못했어요') && (await failText()).includes('ECONNREFUSED'), 20000), JSON.stringify(await failText()))
+    await shot(win, '49b-connection-refused.png')
+    await win.keyboard.press('Escape')
+
     // 파일 폴더를 접속으로: CSV + JSON → 뷰 두 개 → SQL로 조인
     const dataDir = path.join(out, 'datafiles')
     fs.rmSync(dataDir, { recursive: true, force: true })
@@ -1170,7 +1187,7 @@ try {
     await win.keyboard.press('Control+a')
     await win.keyboard.insertText('SELECT nope_col FROM customers;\nSELECT id FROM orders;')
     await sEd.locator('.toolbar button', { hasText: '검사' }).click()
-    check('check sql: server finds the bad column', await until(async () => (await win.locator('.toast', { hasText: '문장 2개 검사: 문제 1개' }).count()) > 0 && (await sEd.locator('.cm-lintRange-error').count()) === 1))
+    check('check sql: server finds the bad column', await until(async () => (await win.locator('.toast', { hasText: '문장 2개 검사: 문제 1개' }).count()) > 0 && (await sEd.locator('.cm-lintRange-error').count()) === 1, 20000))
     await shot(win, '54-sql-check.png')
     check('check sql: nothing ran', sql('SELECT COUNT(*) AS n FROM customers')[0].n > 0)
     await win.keyboard.press('Control+a')

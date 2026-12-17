@@ -35,6 +35,7 @@ import * as ops from './ops'
 import { Store } from './store'
 import { keyNeedsPassphrase } from './tunnel'
 import * as updater from './updater'
+import { errorMessage } from './errors'
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL
 let win: BrowserWindow | null = null
@@ -562,7 +563,7 @@ const handlers: Handlers = {
       dataDiffs.delete(checkText(token, 64))
       return r
     } catch (e) {
-      store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: e instanceof Error ? e.message : String(e) })
+      store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: errorMessage(e) })
       throw e
     } finally {
       transfers.delete(key)
@@ -647,7 +648,7 @@ const handlers: Handlers = {
       store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: null })
     } catch (e) {
       // 오류 글에 비밀번호가 섞이지 않게
-      const msg = hide(e instanceof Error ? e.message : String(e))
+      const msg = hide(errorMessage(e))
       store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: msg })
       throw new Error(msg)
     } finally {
@@ -727,7 +728,7 @@ const handlers: Handlers = {
       await dump.runStatements(s, live.mod.dialect, list)
       store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: null })
     } catch (e) {
-      store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: e instanceof Error ? e.message : String(e) })
+      store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: errorMessage(e) })
       throw e
     } finally {
       await manager.closeEditor(key)
@@ -798,7 +799,7 @@ const handlers: Handlers = {
         try {
           for (const x of sql) results.push(...(await s.run(x, 1000)))
         } catch (e) {
-          error = e instanceof Error ? e.message : String(e)
+          error = errorMessage(e)
         }
         const ms = Math.round(performance.now() - t0)
         out.push({ op: op.id, sql, ms, results, error })
@@ -829,7 +830,7 @@ const handlers: Handlers = {
       store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows, error: null })
       return res
     } catch (e) {
-      store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: e instanceof Error ? e.message : String(e) })
+      store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: errorMessage(e) })
       throw e
     }
   },
@@ -983,7 +984,7 @@ const handlers: Handlers = {
       store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: null })
       return r
     } catch (e) {
-      store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: e instanceof Error ? e.message : String(e) })
+      store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: errorMessage(e) })
       throw e
     } finally {
       await manager.closeEditor(key)
@@ -1089,7 +1090,7 @@ function registerIpc() {
       try {
         return { ok: true, data: await fn(...args) }
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+        return { ok: false, error: errorMessage(err) }
       }
     })
   }
@@ -1209,7 +1210,7 @@ async function executeTask(task: SavedTask, key: string): Promise<TaskRun> {
     }
     run = { at: Date.now(), ok, message, ms: Math.round(performance.now() - t0) }
   } catch (e) {
-    run = { at: Date.now(), ok: false, message: e instanceof Error ? e.message : String(e), ms: Math.round(performance.now() - t0) }
+    run = { at: Date.now(), ok: false, message: errorMessage(e), ms: Math.round(performance.now() - t0) }
   } finally {
     transfers.delete(key)
     transferCancels.delete(key)
@@ -1249,7 +1250,7 @@ async function schedulerTick() {
       }
       run = await executeTask(task, 'sched-' + task.id.slice(0, 40))
     } catch (e) {
-      run = { at: Date.now(), ok: false, message: e instanceof Error ? e.message : String(e), ms: 0 }
+      run = { at: Date.now(), ok: false, message: errorMessage(e), ms: 0 }
     } finally {
       for (const id of opened) await manager.disconnect(id).catch(() => undefined)
       scheduledRunning.delete(task.id)

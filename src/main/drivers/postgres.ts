@@ -6,6 +6,7 @@ import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, ResultColumn, StatementResult, TableRef } from '../../shared/types'
 import { toCell, toParam } from '../values'
 import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { errorMessage } from '../errors'
 
 /**
  * 값 변환: 참·거짓과 작은 정수·실수만 JS 값으로, 나머지(날짜·bigint·numeric·json·배열 등)는 DB가 준 글자 그대로.
@@ -44,7 +45,7 @@ type PgError = Error & { detail?: string; hint?: string; position?: string; wher
 function pgError(e: unknown, sql?: string): Error {
   const err = e as PgError
   if (!(err instanceof Error)) return new Error(String(e))
-  const parts = [err.message]
+  const parts = [errorMessage(err)]
   if (err.detail) parts.push(err.detail)
   if (err.hint) parts.push(t('힌트: {hint}', { hint: err.hint }))
   if (err.position && sql) {
@@ -52,7 +53,8 @@ function pgError(e: unknown, sql?: string): Error {
     const line = sql.slice(0, pos).split('\n').length
     parts.push(t('위치: {line}번째 줄', { line }))
   }
-  return new Error(parts.join('\n'))
+  // code는 남긴다 (연결이 끊긴 오류인지 볼 때)
+  return Object.assign(new Error(parts.join('\n')), { code: (err as { code?: string }).code })
 }
 
 function clientOf(o: OpenOptions): pg.Client {
