@@ -1,5 +1,6 @@
 // 실행 전 SQL 검사 (입력하는 동안, 서버 없이): 탐색기 정보(표 → 열)로 없는 표·없는 열에 밑줄.
 // 문자열·주석은 가리고(mask) 낱말을 훑는다. 모르는 경우(다른 스키마로 쓴 이름·함수·시스템 표·임시 표)는 건드리지 않는다
+import { isNosql } from './nosql'
 import { t } from './i18n'
 import { mask, splitSql } from './sql'
 import type { Dialect } from './types'
@@ -36,7 +37,7 @@ function tokens(masked: string, base: number): Tok[] {
 /** 표 이름 뒤에 올 수 있는 낱말 (별칭이 아님) */
 const STOP = new Set(['WHERE', 'ON', 'USING', 'JOIN', 'INNER', 'LEFT', 'RIGHT', 'FULL', 'CROSS', 'OUTER', 'NATURAL', 'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'OFFSET', 'FETCH', 'UNION', 'EXCEPT', 'INTERSECT', 'MINUS', 'SET', 'VALUES', 'SELECT', 'WINDOW', 'FOR', 'WITH', 'AS', 'TABLESAMPLE', 'PIVOT', 'UNPIVOT', 'LATERAL', 'APPLY', 'RETURNING', 'QUALIFY', 'DEFAULT', 'OUTPUT', 'PARTITION', 'SAMPLE', 'FINAL', 'PREWHERE', 'FORMAT', 'SETTINGS', 'CONNECT', 'START', 'MODEL', 'NOLOCK', 'GO'])
 /** 시스템 표·가짜 표 (검사하지 않음) */
-const SYSTEM = /^(dual|sysdate|information_schema|pg_|sqlite_|sys|mysql|performance_schema|duckdb_|system|all_|user_|dba_|v\$|gv\$)/i
+const SYSTEM = /^(dual|sysdate|information_schema|pg_|sqlite_|sys|mysql|performance_schema|duckdb_|system|all_|user_|dba_|v\$|gv\$|rdb\$|mon\$|sec\$)/i
 
 const tableKey = (name: string) => name.toLowerCase()
 
@@ -52,6 +53,7 @@ function madeHere(masked: string): Set<string> {
 
 /** schema: 표 이름 → 열 이름들 (자동 완성이 쓰는 것). 비어 있으면 검사하지 않는다 */
 export function lintSql(text: string, d: Dialect, schema: Record<string, string[]> | undefined): LintIssue[] {
+  if (isNosql(d)) return []
   if (!schema || !Object.keys(schema).length) return []
   const tables = new Map<string, string[]>()
   for (const [k, cols] of Object.entries(schema)) tables.set(tableKey(k.split('.').pop()!), cols.map((c) => c.toLowerCase()))

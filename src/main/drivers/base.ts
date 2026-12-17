@@ -9,7 +9,7 @@ import { t } from '../../shared/i18n'
 import { firstKeyword, mask } from '../../shared/sql'
 import type {
   DbUser, LockWait, TablePartitions, TablespaceInfo,
-  Cell, ColumnInfo, ConnectionConfig, DatabaseList, DbObject, DesignForeignKey, DesignIndex, Dialect, ExtraKind, ExtraObject, FkAction, SearchHit, ServerSession, ServerStats, ForeignKeyInfo, IndexInfo, ObjectKind, ResultColumn, StatementResult, TableDesign, TableRef,
+  Cell, ColumnInfo, ConnectionConfig, DatabaseList, DataQuery, DbObject, DesignForeignKey, DesignIndex, Dialect, ExtraKind, ExtraObject, FkAction, SearchHit, ServerSession, ServerStats, ForeignKeyInfo, IndexInfo, ObjectKind, ResultColumn, StatementResult, TableDesign, TableRef,
 } from '../../shared/types'
 
 /** 사용자가 직접 쓴 트랜잭션 문장 (수동 커밋에서 감싸지 않고 그대로) */
@@ -59,7 +59,7 @@ export function tlsServerName(o: OpenOptions): string | undefined {
 }
 
 const LOST_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED', 'ECONNABORTED', 'ENOTCONN', 'EHOSTUNREACH', 'PROTOCOL_CONNECTION_LOST', 'ESOCKET', 'ECLOSE', 'ERR_STREAM_DESTROYED'])
-const LOST_TEXT = /Connection terminated|connection is closed|Connection lost|connection in closed state|socket hang up|Client has encountered a connection error|NJS-500|NJS-501|NJS-003|DPI-1010|DPI-1080|ORA-03113|ORA-03114|ORA-03135|ORA-02396|ORA-01012/i
+const LOST_TEXT = /Connection terminated|connection is closed|Connection lost|connection in closed state|socket hang up|Client has encountered a connection error|NJS-500|NJS-501|NJS-003|DPI-1010|DPI-1080|ORA-03113|ORA-03114|ORA-03135|ORA-02396|ORA-01012|Firebird server was lost/i
 
 /** 연결이 끊겨서 난 오류인지 (그 연결은 버리고 다음에 새로 연다) */
 export function isConnectionLost(e: unknown): boolean {
@@ -159,8 +159,8 @@ export abstract class Session {
     if (on === this.manual) return
     if (on && !features(this.dialect).transactions) throw new Error(t('이 DB는 트랜잭션이 없어서 수동 커밋을 쓸 수 없어요'))
     await this.lock(async () => {
-      if (this.dialect === 'oracle') {
-        // Oracle은 트랜잭션이 저절로 열린다: 드라이버가 수동이면 자동 커밋을 끈다
+      if (this.dialect === 'oracle' || this.dialect === 'firebird') {
+        // Oracle·Firebird는 드라이버가 트랜잭션을 연다: 수동이면 자동 커밋을 끈다
         if (!on) await this.execRaw('ROLLBACK', [])
       } else if (this.dialect === 'mysql') {
         if (!on) await this.execRaw('ROLLBACK', [])
@@ -211,7 +211,7 @@ export abstract class Session {
     return this.lock(async () => {
       const word = commit ? 'COMMIT' : 'ROLLBACK'
       if (this.dialect === 'mssql') await this.execRaw(`IF @@TRANCOUNT > 0 ${word} TRANSACTION`, [])
-      else if (this.dialect === 'mysql' || this.dialect === 'oracle') await this.execRaw(word, [])
+      else if (this.dialect === 'mysql' || this.dialect === 'oracle' || this.dialect === 'firebird') await this.execRaw(word, [])
       else if (this.dialect === 'clickhouse') return
       else if (this.txOpen) {
         await this.execRaw(word, [])
@@ -316,6 +316,11 @@ export interface DriverModule {
   source(s: Session, db: string, schema: string, kind: ExtraKind, id: string): Promise<string>
   /** 표 설계 화면: 열(기본값은 SQL 식)·기본 키·인덱스(기본 키 말고)·외래 키(ON DELETE·UPDATE) */
   design(s: Session, ref: TableRef): Promise<TableDesign>
+  /** SQL이 아닌 DB(Redis·MongoDB): 표 데이터·행 수를 드라이버가 직접 읽는다 (filter는 DB 말로 쓴 조건 — MongoDB는 찾기 조건 객체) */
+  nosql?: {
+    data(s: Session, ref: TableRef, q: DataQuery): Promise<{ columns: ResultColumn[]; rows: Cell[][]; hasMore: boolean }>
+    count(s: Session, ref: TableRef, filter: string): Promise<number>
+  }
 }
 
 /** 시스템 표의 참조 동작 글자(NO_ACTION, SET NULL, c 등) → FkAction */

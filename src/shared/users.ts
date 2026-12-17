@@ -95,5 +95,22 @@ export function userSql(d: Dialect, a: UserAction, mask: boolean): string[] {
     const target = `${q(a.db)}.${a.table ? q(a.table) : '*'}`
     return [a.kind === 'grant' ? `GRANT ${p} ON ${target} TO ${user}` : `REVOKE ${p} ON ${target} FROM ${user}`]
   }
+  if (d === 'firebird') {
+    // 따옴표 없이 만든 이름은 대문자 (로그인할 때도 대문자로 맞춰진다) — 그 밖의 글자가 있으면 따옴표로
+    const user = /^[A-Za-z][A-Za-z0-9_$]*$/.test(a.name) ? a.name.toUpperCase() : q(a.name)
+    if (a.kind === 'create') {
+      if (!a.password) throw new Error(t('비밀번호를 적어 주세요'))
+      return [`CREATE USER ${user} PASSWORD ${pw(a.password)}`]
+    }
+    if (a.kind === 'drop') return [`DROP USER ${user}`]
+    if (a.kind === 'password') return [`ALTER USER ${user} PASSWORD ${pw(a.password)}`]
+    const p = a.privileges.includes('ALL') ? 'ALL' : a.privileges.join(', ')
+    const verb = a.kind === 'grant' ? 'GRANT' : 'REVOKE'
+    const to = a.kind === 'grant' ? 'TO' : 'FROM'
+    if (a.table) return [`${verb} ${p} ON TABLE ${q(a.table)} ${to} USER ${user}`]
+    // DB 전체: 표·뷰마다 (시스템 표 빼고)
+    const stmt = `'${verb} ${p} ON "' || REPLACE(n, '"', '""') || '" ${to} USER ${user.replace(/'/g, "''")}'`
+    return [`EXECUTE BLOCK AS DECLARE n VARCHAR(63); BEGIN FOR SELECT TRIM(RDB$RELATION_NAME) FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 INTO :n DO EXECUTE STATEMENT ${stmt}; END`]
+  }
   throw new Error(t('이 DB에는 사용자가 없어요'))
 }

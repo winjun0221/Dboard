@@ -1,6 +1,7 @@
 // SQL 글 나누기: 문장 경계(;, SQL Server의 GO, MySQL의 DELIMITER, 빈 줄), 커서 아래 문장, 위험한 문장 알아보기
 // 글자 그대로인 부분(문자열·주석·따옴표 이름·PostgreSQL $$ 본문)은 먼저 공백으로 가린 뒤(mask) 나머지만 본다.
 import type { Dialect } from './types'
+import { firstCommand, isDangerousCommand, isNosql, isReadOnlyCommand, maskNosql, splitNosql } from './nosql'
 
 export interface Stmt {
   /** 원래 글에서 문장 처음 (앞 공백 뺌) */
@@ -27,6 +28,7 @@ const Q_CLOSE: Record<string, string> = { '[': ']', '{': '}', '<': '>', '(': ')'
 
 /** 같은 길이의 글: 문자열·주석·따옴표 이름은 공백(줄바꿈도 공백으로 — 안의 빈 줄·GO 줄에 속지 않게) */
 export function mask(src: string, d: Dialect): string {
+  if (isNosql(d)) return maskNosql(src, d)
   const out = src.split('')
   const blank = (a: number, b: number) => {
     for (let k = a; k < b && k < out.length; k++) out[k] = ' '
@@ -38,7 +40,7 @@ export function mask(src: string, d: Dialect): string {
     const c = src[i]
     const c2 = src[i + 1]
     // Oracle q'X…X' (N q'…'도). 앞이 이름 글자면 아님
-    if (d === 'oracle' && (c === 'q' || c === 'Q') && c2 === "'" && !(isIdent(src[i - 1]) && !/[nN]/.test(src[i - 1] ?? '')) && i + 2 < n) {
+    if ((d === 'oracle' || d === 'firebird') && (c === 'q' || c === 'Q') && c2 === "'" && !(isIdent(src[i - 1]) && !/[nN]/.test(src[i - 1] ?? '')) && i + 2 < n) {
       const open = src[i + 2]
       const close = Q_CLOSE[open] ?? open
       const end = src.indexOf(close + "'", i + 3)
@@ -124,6 +126,8 @@ const END_IGNORE = new Set(['IF', 'LOOP', 'WHILE', 'REPEAT'])
 const PLSQL_HEAD = /^\s*(?:DECLARE|BEGIN)\b|^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:PROCEDURE|FUNCTION|PACKAGE|TRIGGER|TYPE\s+BODY|LIBRARY)\b/i
 /** PL/SQL 머리(PROCEDURE p … IS)를 여는 낱말 — 그 뒤 첫 AS·IS가 선언부를 연다 */
 const PLSQL_HEADER_WORDS = new Set(['PROCEDURE', 'FUNCTION', 'PACKAGE', 'TRIGGER', 'BODY'])
+/** Firebird PSQL 단위: EXECUTE BLOCK, CREATE [OR ALTER]·ALTER·RECREATE PROCEDURE·FUNCTION·TRIGGER·PACKAGE [BODY] — 머리 뒤 AS가 블록을 연다 */
+const FB_PSQL_HEAD = /^\s*(?:EXECUTE\s+BLOCK|(?:CREATE(?:\s+OR\s+ALTER)?|ALTER|RECREATE)\s+(?:PROCEDURE|FUNCTION|TRIGGER|PACKAGE))\b/i
 
 /** Oracle: PL/SQL 블록·프로시저·함수·패키지·트리거인지 */
 export function isPlsql(sql: string): boolean {
@@ -138,6 +142,7 @@ function nextToken(m: string, i: number): string {
 
 /** 문장들로 나누기. 주석만 있는 조각은 뺀다 */
 export function splitSql(src: string, d: Dialect, opts: SplitOptions = {}): Stmt[] {
+  if (isNosql(d)) return splitNosql(src, d)
   const m = mask(src, d)
   const semicolon = opts.semicolon ?? d !== 'mssql'
   const out: Stmt[] = []
@@ -145,10 +150,11 @@ export function splitSql(src: string, d: Dialect, opts: SplitOptions = {}): Stmt
   let depth = 0
   let block = 0
   let delim = ';'
-  // Oracle PL/SQL: 이 문장이 PL/SQL 단위인지(null = 아직 모름), 머리(PROCEDURE …) 안인지, 선언부(AS·IS·DECLARE)가 BEGIN을 기다리는지
+  // Oracle PL/SQL·Firebird PSQL: 이 문장이 PL/SQL 단위인지(null = 아직 모름), 머리(PROCEDURE …) 안인지,
+  // 열린 블록마다 선언부(AS·IS·DECLARE)라서 BEGIN을 기다리는지 (안쪽 루틴이 있어도 바깥 선언부가 BEGIN을 기다리게 쌓아 둠)
   let plsql: boolean | null = null
   let header = false
-  let declPending = false
+  let awaiting: boolean[] = []
 
   const push = (a: number, b: number, end: number) => {
     let x = a
@@ -158,7 +164,7 @@ export function splitSql(src: string, d: Dialect, opts: SplitOptions = {}): Stmt
     if (m.slice(x, y).trim()) out.push({ from: x, to: y, end: Math.max(end, y), text: src.slice(x, y) })
     plsql = null
     header = false
-    declPending = false
+    awaiting = []
   }
   const reset = () => {
     depth = 0
@@ -174,9 +180,15 @@ export function splitSql(src: string, d: Dialect, opts: SplitOptions = {}): Stmt
       if (eol < 0) eol = n
       const line = m.slice(i, eol)
       const rawLine = src.slice(i, eol)
-      if (d === 'mysql' && /^\s*DELIMITER\s+\S+\s*$/i.test(line)) {
+      // MySQL DELIMITER $$ · Firebird SET TERM ^ ; (줄 끝은 예전 구분자)
+      const term = d === 'firebird' ? /^\s*SET\s+TERM\s+(\S+)/i.exec(line) : null
+      if ((d === 'mysql' && /^\s*DELIMITER\s+\S+\s*$/i.test(line)) || term) {
         push(start, i, i)
-        delim = rawLine.trim().split(/\s+/)[1]
+        if (term) {
+          // SET TERM ^ ; · SET TERM ^; (끝에 붙은 예전 구분자는 뗀다)
+          const tok = rawLine.trim().split(/\s+/)[2] ?? delim
+          delim = tok.length > delim.length && tok.endsWith(delim) ? tok.slice(0, -delim.length) : tok
+        } else delim = rawLine.trim().split(/\s+/)[1]
         start = eol + 1
         i = eol + 1
         reset()
@@ -210,23 +222,35 @@ export function splitSql(src: string, d: Dialect, opts: SplitOptions = {}): Stmt
       while (j < n && isIdent(m[j]) && !(delim !== ';' && m.startsWith(delim, j))) j++
       const w = m.slice(i, j).toUpperCase()
       if (d === 'oracle' && plsql === null) plsql = PLSQL_HEAD.test(m.slice(i, i + 300))
+      if (d === 'firebird' && plsql === null) plsql = FB_PSQL_HEAD.test(m.slice(i, i + 300))
       if (plsql) {
         // PL/SQL: 머리 뒤의 AS·IS와 DECLARE가 블록을 열고, 이어지는 BEGIN은 같은 블록 (END 하나로 닫힌다)
-        if (PLSQL_HEADER_WORDS.has(w)) header = true
-        else if ((w === 'AS' || w === 'IS') && header && depth === 0) {
+        if (PLSQL_HEADER_WORDS.has(w) || (d === 'firebird' && w === 'BLOCK')) header = true
+        else if (d === 'firebird' && w === 'DECLARE') {
+          // Firebird: DECLARE VARIABLE·커서는 선언부의 한 줄, DECLARE PROCEDURE·FUNCTION(안쪽 루틴)은 머리
+          if (['PROCEDURE', 'FUNCTION'].includes(nextToken(m, j))) header = true
+        } else if ((w === 'AS' || w === 'IS') && header && depth === 0) {
           block++
+          awaiting.push(true)
           header = false
-          declPending = true
         } else if (w === 'DECLARE') {
           block++
-          declPending = true
+          awaiting.push(true)
         } else if (w === 'BEGIN') {
-          if (declPending) declPending = false
-          else block++
-        } else if (w === 'CASE') block++
-        else if (w === 'END') {
-          if (!END_IGNORE.has(nextToken(m, j)) && block > 0) block--
-          declPending = false
+          if (awaiting.length && awaiting[awaiting.length - 1]) awaiting[awaiting.length - 1] = false
+          else {
+            block++
+            awaiting.push(false)
+          }
+        } else if (w === 'CASE') {
+          block++
+          awaiting.push(false)
+        } else if (w === 'END') {
+          // Firebird PSQL에는 END IF·END LOOP가 없다 (END 뒤에 IF·WHILE 문이 바로 올 수 있다)
+          if ((d === 'firebird' || !END_IGNORE.has(nextToken(m, j))) && block > 0) {
+            block--
+            awaiting.pop()
+          }
         }
         i = j
         continue
@@ -263,12 +287,14 @@ export function statementAt(src: string, offset: number, d: Dialect): Stmt | nul
 
 /** 주석 뒤 첫 낱말 (대문자) */
 export function firstKeyword(sql: string, d: Dialect): string {
+  if (isNosql(d)) return firstCommand(sql, d)
   const r = /^\s*([\p{L}_]+)/u.exec(mask(sql, d))
   return (r?.[1] ?? '').toUpperCase()
 }
 
 /** WHERE 없는 UPDATE·DELETE (괄호 밖 기준) */
 export function isDangerous(sql: string, d: Dialect): boolean {
+  if (isNosql(d)) return isDangerousCommand(sql, d)
   const kw = firstKeyword(sql, d)
   if (kw !== 'UPDATE' && kw !== 'DELETE') return false
   const m = mask(sql, d)
@@ -286,6 +312,7 @@ const ROW_WORDS = new Set(['SELECT', 'WITH', 'SHOW', 'VALUES', 'TABLE', 'PRAGMA'
 
 /** 다시 실행해도 안전한(행만 읽는) 문장인지 — 'CSV로 전부 내보내기'에서 다시 실행할 때만 쓴다 */
 export function isReadOnlyQuery(sql: string, d: Dialect): boolean {
+  if (isNosql(d)) return isReadOnlyCommand(sql, d)
   if (!ROW_WORDS.has(firstKeyword(sql, d))) return false
   // WITH … DELETE, SELECT … INTO 같은 쓰기 문장은 제외
   return !/\b(INSERT|UPDATE|DELETE|MERGE|INTO|CREATE|DROP|ALTER|TRUNCATE|CALL|EXEC|EXECUTE)\b/i.test(mask(sql, d))
@@ -368,6 +395,8 @@ export interface QueryParam {
 
 /** 쿼리 변수 찾기. 문자열·주석 안은 빼고, PostgreSQL ::타입 변환과 := 대입도 변수가 아니다 */
 export function findParams(src: string, d: Dialect): QueryParam[] {
+  // Redis·MongoDB 명령에는 쿼리 변수가 없다 (MongoDB 객체의 {a: b}를 변수로 보지 않게)
+  if (isNosql(d)) return []
   const m = mask(src, d)
   const out: QueryParam[] = []
   const re = /\$\{([A-Za-z_][\w.]*)\}|(?<![:\w$@]):([A-Za-z_]\w*)/g

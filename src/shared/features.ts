@@ -26,9 +26,15 @@ export interface Features {
   designIndexes: boolean
   /** 잠금 대기 보기 (세션 관리자의 "잠금 대기" 탭) */
   locks: boolean
+  /** SQL DB (Redis·MongoDB는 아님: 표 설계·덤프·비교·옮기기·ER·쿼리 빌더·SQL 검사 같은 SQL 기능을 숨긴다) */
+  sql: boolean
+  /** 표 이름 바꾸기 (Firebird는 못 함) */
+  renameTable: boolean
 }
 
-const BASE: Features = { transactions: true, transactionalDdl: true, editRows: true, rowid: '', foreignKeys: true, server: true, cancelQuery: true, renameView: true, schemaPicker: false, autoIncrement: true, designIndexes: true, locks: true }
+const BASE: Features = { transactions: true, transactionalDdl: true, editRows: true, rowid: '', foreignKeys: true, server: true, cancelQuery: true, renameView: true, schemaPicker: false, autoIncrement: true, designIndexes: true, locks: true, sql: true, renameTable: true }
+
+const NOSQL: Features = { transactions: false, transactionalDdl: false, editRows: false, rowid: '', foreignKeys: false, server: false, cancelQuery: false, renameView: false, schemaPicker: false, autoIncrement: false, designIndexes: false, locks: false, sql: false, renameTable: false }
 
 export const FEATURES: Record<Dialect, Features> = {
   sqlite: { ...BASE, rowid: '_rowid_', server: false, renameView: false, locks: false },
@@ -38,6 +44,10 @@ export const FEATURES: Record<Dialect, Features> = {
   oracle: { ...BASE, transactionalDdl: false, rowid: 'ROWID', schemaPicker: true },
   clickhouse: { ...BASE, transactions: false, transactionalDdl: false, editRows: false, foreignKeys: false, autoIncrement: false, designIndexes: false, locks: false },
   duckdb: { ...BASE, rowid: 'rowid', server: false, schemaPicker: true, autoIncrement: false, locks: false },
+  redis: { ...NOSQL },
+  mongodb: { ...NOSQL },
+  // Firebird: DDL도 트랜잭션, 표·뷰 이름 바꾸기 없음, 잠금 대기를 볼 시스템 표가 없음
+  firebird: { ...BASE, locks: false, renameView: false, renameTable: false },
 }
 
 export const features = (d: Dialect): Features => FEATURES[d]
@@ -56,5 +66,15 @@ export function defaultPlace(c: Pick<ConnectionConfig, 'driver' | 'database' | '
   if (k === 'clickhouse') return { db: c.database || 'default', schema: '' }
   if (k === 'duckdb') return { db: duckCatalog(c.file), schema: 'main' }
   if (k === 'files') return { db: 'memory', schema: 'main' }
+  // Redis DB = 번호 (db0…), MongoDB는 기본 DB 칸 (없으면 test — mongosh와 같음)
+  if (k === 'redis') return { db: redisDbName(c.database), schema: '' }
+  if (k === 'mongodb') return { db: c.database || 'test', schema: '' }
+  // Firebird: DB = 접속한 DB 파일(별칭) 하나, 스키마 없음 (5.0까지)
+  if (k === 'firebird') return { db: c.database, schema: '' }
   return { db: c.database, schema: '' }
 }
+
+/** Redis DB 이름: '3' · 'db3' → db3 (없으면 db0) */
+export const redisDbName = (v: string) => `db${Number(/^(?:db)?(\d+)$/i.exec(v.trim())?.[1] ?? 0)}`
+/** Redis DB 이름 → 번호 */
+export const redisDbIndex = (name: string) => Number(/^(?:db)?(\d+)$/i.exec(name.trim())?.[1] ?? 0)

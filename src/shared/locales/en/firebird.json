@@ -1,0 +1,19 @@
+{
+  "다른 연결(편집기 탭 등)이 이 개체를 쓰고 있어요. 그 연결을 끊거나 탭을 닫은 뒤 다시 해 보세요.": "Another connection (such as an editor tab) is using this object. Disconnect it or close the tab, then try again.",
+  "트랜잭션이 이미 열려 있어요. COMMIT이나 ROLLBACK 뒤에 SET TRANSACTION을 써 주세요": "A transaction is already open. Use SET TRANSACTION after COMMIT or ROLLBACK",
+  "Firebird DB 파일 경로나 별칭을 적어 주세요 (예: /var/lib/firebird/data/shop.fdb)": "Enter the Firebird database file path or alias (e.g. /var/lib/firebird/data/shop.fdb)",
+  "지금 값: {n}": "Current value: {n}",
+  "외부 함수(UDF): {module} · {entry}": "External function (UDF): {module} · {entry}",
+  "계획이 없어요 (표를 읽지 않는 문장)": "No plan (the statement doesn't read any table)",
+  "Firebird 3.0 이상 서버에 바로 연결해요 (클라이언트 라이브러리 필요 없음). 서버 없이 파일만 여는 embedded는 안 돼요.": "Connects directly to Firebird 3.0+ servers (no client library needed). Embedded mode (opening a file without a server) isn't supported.",
+  "DB 파일 (서버 경로 또는 별칭)": "Database file (server path or alias)",
+  "예: /var/lib/firebird/data/shop.fdb 또는 서버에 등록한 별칭": "e.g. /var/lib/firebird/data/shop.fdb or an alias registered on the server",
+  "Firebird에는 RESTRICT가 없어요 (NO ACTION이 같은 뜻이에요)": "Firebird has no RESTRICT (NO ACTION means the same)",
+  "Firebird는 표 이름을 바꿀 수 없어요. 새 표를 만들어 데이터를 옮겨 주세요.": "Firebird can't rename tables. Create a new table and move the data.",
+  "Firebird는 이미 있는 열을 자동 증가(IDENTITY)로 바꿀 수 없어요. 새 열을 만들어 옮겨 주세요.": "Firebird can't turn an existing column into an auto-increment (IDENTITY) column. Create a new column and move the data.",
+  "Firebird는 표·뷰 이름을 바꿀 수 없어요": "Firebird can't rename tables or views",
+  "인덱스 통계 갱신 (SET STATISTICS)": "Update index statistics (SET STATISTICS)",
+  "실행 계획이 쓰는 인덱스 선택도를 새로 계산해요": "Recalculates the index selectivity used by query plans",
+  "인덱스 다시 만들기 (INACTIVE → ACTIVE)": "Rebuild indexes (INACTIVE → ACTIVE)",
+  "제약이 아닌 인덱스를 껐다 켜서 새로 만들어요. 그동안 그 인덱스를 못 써요": "Turns non-constraint indexes off and on to rebuild them. They can't be used in the meantime"
+}

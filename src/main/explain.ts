@@ -2,12 +2,15 @@
 // SQLite EXPLAIN QUERY PLAN(나무로 다시 그림) · PostgreSQL EXPLAIN · MySQL EXPLAIN FORMAT=TREE(안 되면 표: MariaDB 등) · SQL Server SHOWPLAN_TEXT
 // · Oracle EXPLAIN PLAN + DBMS_XPLAN · ClickHouse·DuckDB EXPLAIN
 import { findParams, firstKeyword, mask, splitSql } from '../shared/sql'
+import { t } from '../shared/i18n'
+import { isNosql } from '../shared/nosql'
 import type { LintIssue } from '../shared/sqllint'
 import type { ExplainResult } from '../shared/types'
 import type { Session } from './drivers/base'
 import { errorMessage } from './errors'
 
 export async function explain(s: Session, sql: string): Promise<ExplainResult> {
+  if (isNosql(s.dialect)) throw new Error(t('이 DB에서는 쓸 수 없는 기능이에요'))
   const text = sql.trim().replace(/;+\s*$/, '')
   switch (s.dialect) {
     case 'sqlite': {
@@ -48,6 +51,12 @@ export async function explain(s: Session, sql: string): Promise<ExplainResult> {
     case 'clickhouse': {
       const [r] = await s.runManaged('EXPLAIN ' + text, 100_000)
       return { text: (r?.rows ?? []).map((x) => String(x[0] ?? '')).join('\n'), result: null }
+    }
+    case 'firebird': {
+      // 준비할 때 서버가 주는 PLAN 글 (실행하지 않음)
+      const plan = (s as Session & { plan?: (sql: string) => Promise<string> }).plan
+      if (!plan) throw new Error(t('이 DB에서는 쓸 수 없는 기능이에요'))
+      return { text: (await plan.call(s, text)) || t('계획이 없어요 (표를 읽지 않는 문장)'), result: null }
     }
     case 'duckdb': {
       // explain_key·explain_value 두 열 (값이 상자 그림 글)

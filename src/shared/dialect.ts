@@ -17,6 +17,8 @@ export function quoteIdent(d: Dialect, name: string): string {
 export function qualify(d: Dialect, ref: TableRef): string {
   const q = (n: string) => quoteIdent(d, n)
   if (d === 'sqlite' || d === 'mysql' || d === 'clickhouse') return ref.db ? `${q(ref.db)}.${q(ref.table)}` : q(ref.table)
+  // Firebird: 연결 = DB 하나, 이름 앞에 DB를 붙이지 않는다
+  if (d === 'firebird') return q(ref.table)
   if (d === 'postgres' || d === 'oracle') return ref.schema ? `${q(ref.schema)}.${q(ref.table)}` : q(ref.table)
   if (d === 'duckdb') return [ref.db, ref.db || ref.schema ? ref.schema || 'main' : '', ref.table].filter(Boolean).map(q).join('.')
   return [ref.db, ref.schema || 'dbo', ref.table].filter((x, i) => x || i > 0).map(q).join('.')
@@ -34,7 +36,7 @@ export function placeholder(d: Dialect, n: number): string {
 export function literal(d: Dialect, v: Cell): string {
   if (v === null) return 'NULL'
   if (typeof v === 'number') return Number.isFinite(v) ? String(v) : `'${String(v)}'`
-  if (typeof v === 'boolean') return d === 'postgres' || d === 'duckdb' || d === 'clickhouse' ? (v ? 'TRUE' : 'FALSE') : v ? '1' : '0'
+  if (typeof v === 'boolean') return d === 'postgres' || d === 'duckdb' || d === 'clickhouse' || d === 'firebird' ? (v ? 'TRUE' : 'FALSE') : v ? '1' : '0'
   if (isBin(v)) {
     if (d === 'postgres') return `'\\x${v.bin}'::bytea`
     if (d === 'mssql') return '0x' + v.bin
@@ -72,7 +74,7 @@ export function selectPage(d: Dialect, ref: TableRef, q: { filter: string; order
   if (d === 'mssql') {
     return `${base} ORDER BY ${ob || '(SELECT NULL)'} OFFSET ${q.offset} ROWS FETCH NEXT ${q.limit + 1} ROWS ONLY`
   }
-  if (d === 'oracle') return `${base}${ob ? ' ORDER BY ' + ob : ''} OFFSET ${q.offset} ROWS FETCH NEXT ${q.limit + 1} ROWS ONLY`
+  if (d === 'oracle' || d === 'firebird') return `${base}${ob ? ' ORDER BY ' + ob : ''} OFFSET ${q.offset} ROWS FETCH NEXT ${q.limit + 1} ROWS ONLY`
   return `${base}${ob ? ' ORDER BY ' + ob : ''} LIMIT ${q.limit + 1}${q.offset ? ' OFFSET ' + q.offset : ''}`
 }
 
@@ -84,7 +86,7 @@ export function selectAll(d: Dialect, ref: TableRef, filter: string, order: Sort
 /** 탐색기 "SELECT 앞 100행" 같은 문장 */
 export function selectTop(d: Dialect, name: string, n: number): string {
   if (d === 'mssql') return `SELECT TOP ${n} * FROM ${name}`
-  if (d === 'oracle') return `SELECT * FROM ${name} FETCH FIRST ${n} ROWS ONLY`
+  if (d === 'oracle' || d === 'firebird') return `SELECT * FROM ${name} FETCH FIRST ${n} ROWS ONLY`
   return `SELECT * FROM ${name} LIMIT ${n}`
 }
 
@@ -96,7 +98,8 @@ export function countSql(d: Dialect, ref: TableRef, filter: string): string {
 export function beginSql(d: Dialect): string {
   if (d === 'mssql') return 'BEGIN TRANSACTION'
   if (d === 'mysql') return 'START TRANSACTION'
-  if (d === 'oracle' || d === 'clickhouse') return ''
+  // Firebird: 트랜잭션은 드라이버가 연다 (BEGIN 문이 없다)
+  if (d === 'oracle' || d === 'clickhouse' || d === 'firebird') return ''
   return 'BEGIN'
 }
 
@@ -105,6 +108,7 @@ export function maxParams(d: Dialect): number {
   if (d === 'mssql') return 2000
   if (d === 'sqlite' || d === 'oracle') return 30000
   if (d === 'clickhouse') return 20000
+  if (d === 'firebird') return 1000
   return 60000
 }
 
@@ -113,7 +117,7 @@ export function likeCond(d: Dialect, col: string, p: string): string {
   if (d === 'postgres') return `${col}::text ILIKE ${p}`
   if (d === 'duckdb') return `CAST(${col} AS VARCHAR) ILIKE ${p} ESCAPE '\\'`
   if (d === 'clickhouse') return `toString(${col}) ILIKE ${p}`
-  if (d === 'oracle') return `UPPER(${col}) LIKE UPPER(${p}) ESCAPE '\\'`
+  if (d === 'oracle' || d === 'firebird') return `UPPER(${col}) LIKE UPPER(${p}) ESCAPE '\\'`
   if (d === 'mysql') return `${col} LIKE ${p}`
   return `${col} LIKE ${p} ESCAPE '\\'`
 }
@@ -121,4 +125,10 @@ export function likeCond(d: Dialect, col: string, p: string): string {
 /** 이름 앞뒤 따옴표 없이 보여 줄 표 이름 (탭 제목 등) */
 export function displayName(ref: TableRef): string {
   return ref.schema ? `${ref.schema}.${ref.table}` : ref.table
+}
+
+/** Firebird: IDENTITY 열을 지금 가장 큰 값 다음부터 (데이터를 옮기거나 덤프를 넣은 뒤) — 표·열 이름은 따옴표까지 */
+export function firebirdRestartIdentity(table: string, column: string): string {
+  const stmt = `ALTER TABLE ${table} ALTER COLUMN ${column} RESTART WITH `
+  return `EXECUTE BLOCK AS DECLARE m BIGINT; BEGIN SELECT COALESCE(MAX(${column}), 0) FROM ${table} INTO :m; EXECUTE STATEMENT '${stmt.replace(/'/g, "''")}' || (m + 1); END`
 }

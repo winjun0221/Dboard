@@ -1,6 +1,6 @@
 # DBoard
 
-A database tool for Windows. Connect to SQLite, MySQL, MariaDB, PostgreSQL, SQL Server, Oracle, ClickHouse and DuckDB to browse tables, run SQL and edit data.
+A database tool for Windows. Connect to SQLite, MySQL, MariaDB, PostgreSQL, SQL Server, Oracle, ClickHouse, DuckDB and Firebird to browse tables, run SQL and edit data. Redis and MongoDB work too: browse keys and documents and run commands.
 
 [한국어](README.md)
 
@@ -26,6 +26,9 @@ No Java or database client (such as Oracle Instant Client) is needed. Only DuckD
 | Oracle | Oracle 12.1 or later (connect by service name, no Instant Client needed) |
 | ClickHouse | over the HTTP port (8123, 8443 for HTTPS). It has no transactions or foreign keys, so rows can't be edited in the table view (import and SQL work) |
 | DuckDB | a single file (`.duckdb`). The engine is downloaded on the first connection (official npm package, checksum verified) |
+| Firebird | Firebird 3.0 or later servers (connect by database file path or alias, no client library needed — embedded mode without a server isn't supported) |
+| Redis | Redis-compatible servers such as Valkey. Keys appear as tables by type (string, hash, list, set, sorted set, stream), and the editor takes commands like redis-cli (the key view is read-only) |
+| MongoDB | connects directly to a single server. Collection documents appear as tables (with a find filter), and the editor takes mongosh-style `db.collection.find({ … })` (the document view is read-only) |
 | CSV · Excel files | **Files as a database**: CSV, TSV, Parquet, JSON and Excel (xlsx) files in a folder (or a single file) appear as tables (views). Query and join them with SQL and transfer them to another database (with the DuckDB engine; files are never changed) |
 
 ## Features
@@ -86,7 +89,7 @@ Requires Node.js 24.
 npm install
 npm run dev        # run in development
 npm test           # tests
-npm run test:db    # real-server tests against MySQL, MariaDB, PostgreSQL, SQL Server, Oracle and ClickHouse in Docker
+npm run test:db    # real-server tests against MySQL, MariaDB, PostgreSQL, SQL Server, Oracle, ClickHouse, Firebird, Redis and MongoDB in Docker
 npm run e2e        # UI tests that launch the app
 npm run dist       # installer → release/
 ```

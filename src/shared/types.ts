@@ -6,10 +6,10 @@ import type { TaskSchedule } from './schedule'
 
 /** 접속 종류. mariadb는 mysql 드라이버를 쓰고, MySQL·PostgreSQL 호환 DB(TiDB·CockroachDB 등)도 같은 종류로 붙는다 */
 /** files = 폴더의 CSV·Parquet·JSON·엑셀을 DuckDB 메모리 DB의 뷰로 (방언은 duckdb) */
-export type DriverKind = 'sqlite' | 'mysql' | 'mariadb' | 'postgres' | 'mssql' | 'oracle' | 'clickhouse' | 'duckdb' | 'files'
+export type DriverKind = 'sqlite' | 'mysql' | 'mariadb' | 'postgres' | 'mssql' | 'oracle' | 'clickhouse' | 'duckdb' | 'files' | 'redis' | 'mongodb' | 'firebird'
 /** SQL 방언 (따옴표·페이지·시스템 표 읽는 방법) */
-export type Dialect = 'sqlite' | 'mysql' | 'postgres' | 'mssql' | 'oracle' | 'clickhouse' | 'duckdb'
-export const DRIVER_KINDS: readonly DriverKind[] = ['sqlite', 'mysql', 'mariadb', 'postgres', 'mssql', 'oracle', 'clickhouse', 'duckdb', 'files']
+export type Dialect = 'sqlite' | 'mysql' | 'postgres' | 'mssql' | 'oracle' | 'clickhouse' | 'duckdb' | 'redis' | 'mongodb' | 'firebird'
+export const DRIVER_KINDS: readonly DriverKind[] = ['sqlite', 'mysql', 'mariadb', 'postgres', 'mssql', 'oracle', 'clickhouse', 'duckdb', 'files', 'redis', 'mongodb', 'firebird']
 export const dialectOf = (k: DriverKind): Dialect => (k === 'mariadb' ? 'mysql' : k === 'files' ? 'duckdb' : k)
 /** DuckDB 엔진을 쓰는 종류 (처음 쓸 때 엔진 받기) */
 export const usesDuckdb = (k: DriverKind) => k === 'duckdb' || k === 'files'
@@ -968,12 +968,12 @@ export const API_METHODS = [
 type Missing = Exclude<keyof Api, (typeof API_METHODS)[number]>
 export const API_COMPLETE: Missing extends never ? true : Missing = true
 
-export const DEFAULT_PORTS: Record<DriverKind, number> = { sqlite: 0, mysql: 3306, mariadb: 3306, postgres: 5432, mssql: 1433, oracle: 1521, clickhouse: 8123, duckdb: 0, files: 0 }
+export const DEFAULT_PORTS: Record<DriverKind, number> = { sqlite: 0, mysql: 3306, mariadb: 3306, postgres: 5432, mssql: 1433, oracle: 1521, clickhouse: 8123, duckdb: 0, files: 0, redis: 6379, mongodb: 27017, firebird: 3050 }
 
 /** 파일 하나가 DB인 종류 (호스트·포트·비밀번호·SSH 없음) */
 export const isFileDriver = (k: DriverKind): boolean => k === 'sqlite' || k === 'duckdb' || k === 'files'
 
-const DEFAULT_USERS: Record<DriverKind, string> = { sqlite: '', duckdb: '', files: '', mysql: 'root', mariadb: 'root', postgres: 'postgres', mssql: 'sa', oracle: 'system', clickhouse: 'default' }
+const DEFAULT_USERS: Record<DriverKind, string> = { sqlite: '', duckdb: '', files: '', mysql: 'root', mariadb: 'root', postgres: 'postgres', mssql: 'sa', oracle: 'system', clickhouse: 'default', redis: '', mongodb: '', firebird: 'SYSDBA' }
 
 export function newConnection(driver: DriverKind = 'postgres'): ConnectionConfig {
   return {

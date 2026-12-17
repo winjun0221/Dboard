@@ -1,7 +1,7 @@
 // 데이터 옮기기: 원본 표의 행을 대상 DB 표로 (다른 종류 DB도). 대상에 표가 없으면 타입을 맞춰 만들고, 같은 이름의 열만 옮긴다
 import { designSql, tableName } from '../shared/alter'
 import { convertDesign, orderByParents } from '../shared/compare'
-import { quoteIdent } from '../shared/dialect'
+import { firebirdRestartIdentity, quoteIdent } from '../shared/dialect'
 import { t } from '../shared/i18n'
 import type { Cell, TransferOptions, TransferResult } from '../shared/types'
 import type { DriverModule, MetaOptions, Session } from './drivers/base'
@@ -94,6 +94,10 @@ export async function transferData(src: TransferSide, dst: TransferSide, tables:
             const gen = String(x[1]) === 'ALWAYS' ? 'ALWAYS' : String(x[2]) === 'YES' ? 'BY DEFAULT ON NULL' : 'BY DEFAULT'
             await dst.s.exec(`ALTER TABLE ${tn} MODIFY (${quoteIdent(dd, String(x[0]))} GENERATED ${gen} AS IDENTITY (START WITH LIMIT VALUE))`).catch(() => undefined)
           }
+        }
+        // Firebird: IDENTITY를 옮긴 값 다음부터
+        if (dd === 'firebird' && identity) {
+          for (const c of ddesign.columns.filter((x) => x.autoIncrement)) await dst.s.exec(firebirdRestartIdentity(tn, quoteIdent(dd, c.name))).catch(() => undefined)
         }
         // PostgreSQL: 자동 번호를 옮긴 값 다음부터
         if (dd === 'postgres') {

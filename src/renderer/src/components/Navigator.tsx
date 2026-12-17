@@ -6,6 +6,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { dropExtraSql, objectSql, type ObjectAction } from '../../../shared/alter'
 import { quoteIdent, selectTop } from '../../../shared/dialect'
 import { features } from '../../../shared/features'
+import { redisQuote } from '../../../shared/nosql'
 import { dialectOf, EXTRA_KINDS, type ConnectionInfo, type DbObject, type ExtraKind, type ExtraObject, type ObjectKind, type TableRef } from '../../../shared/types'
 import { api, errorText, useColumns, useDatabases, useExtras, useIndexes, useObjects, usePartitions, useRefreshConn, useSchemas, useTablespaces } from '../api'
 import { defaultContext, useWs } from '../ws'
@@ -416,11 +417,12 @@ function ConnNode({ c, folders, ctx }: { c: ConnectionInfo; folders: string[]; c
   }
 
   const server = features(dialectOf(c.driver)).server
+  const sqlDb = features(dialectOf(c.driver)).sql
   const menu = (e: MouseEvent) => ui.menu(e, [
     isOn ? { label: t('연결 끊기'), icon: Unplug, onClick: () => void ws.disconnect(c.id) } : { label: t('연결'), icon: Plug, onClick: () => { ctx.toggle(k, true); void connect() } },
-    { label: t('새 SQL 편집기'), icon: SquareTerminal, hint: 'Ctrl+]', onClick: async () => { if (await ws.ensureConnected(c.id)) ws.openEditor(c.id) } },
+    { label: sqlDb ? t('새 SQL 편집기') : t('새 명령 편집기'), icon: SquareTerminal, hint: 'Ctrl+]', onClick: async () => { if (await ws.ensureConnected(c.id)) ws.openEditor(c.id) } },
     isOn && { label: t('새로고침'), icon: RefreshCw, onClick: () => refresh(c.id) },
-    { label: t('전체 검색…'), icon: FileSearch, onClick: () => { const def = defaultContext(c); tools.search(c, def.db, def.schema) } },
+    sqlDb && { label: t('전체 검색…'), icon: FileSearch, onClick: () => { const def = defaultContext(c); tools.search(c, def.db, def.schema) } },
     server && { label: t('서버 상태…'), icon: Gauge, onClick: () => void tools.stats(c) },
     server && { label: t('사용자·권한…'), icon: Users, onClick: () => { const def = defaultContext(c); void tools.users(c, def.db, def.schema) } },
     server && { label: t('세션 관리자…'), icon: Activity, onClick: async () => { if (await ws.ensureConnected(c.id)) ui.open((close) => <SessionsDialog conn={c} onClose={close} />) } },
@@ -473,7 +475,13 @@ function DbNode({ c, db, hasSchemas, ctx }: { c: ConnectionInfo; db: string; has
   const open = ctx.expanded.has(k)
   const schemas = useSchemas(c.id, db, open && hasSchemas)
   const def = defaultContext(c)
-  const menu = (e: MouseEvent) => ui.menu(e, [
+  // Redis·MongoDB DB: 편집기·이름 복사·새로고침만 (SQL 기능 없음)
+  const sqlDb = features(dialectOf(c.driver)).sql
+  const menu = (e: MouseEvent) => ui.menu(e, !sqlDb ? [
+    { label: t('새 명령 편집기'), icon: SquareTerminal, onClick: () => ws.openEditor(c.id, { db, schema: '' }) },
+    'sep',
+    { label: t('이름 복사'), icon: Copy, onClick: () => void api.copyText(db) },
+  ] : [
     { label: t('새 SQL 편집기'), icon: SquareTerminal, onClick: () => ws.openEditor(c.id, { db, schema: hasSchemas ? def.schema : '' }) },
     !hasSchemas && { label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, '') },
     !hasSchemas && { label: t('ER 다이어그램'), icon: Network, onClick: () => ws.openEr(c.id, db, '') },
@@ -544,7 +552,7 @@ function ObjectFolders({ c, db, schema, depth, ctx }: { c: ConnectionInfo; db: s
   return (
     <>
       <Folder2 c={c} db={db} schema={schema} kind="table" items={tables} depth={depth} ctx={ctx} />
-      <Folder2 c={c} db={db} schema={schema} kind="view" items={views} depth={depth} ctx={ctx} />
+      {c.driver !== 'redis' && <Folder2 c={c} db={db} schema={schema} kind="view" items={views} depth={depth} ctx={ctx} />}
       {mviews.length > 0 && <Folder2 c={c} db={db} schema={schema} kind="view" materialized items={mviews} depth={depth} ctx={ctx} />}
       <ExtraFolders c={c} db={db} schema={schema} depth={depth} ctx={ctx} />
     </>
@@ -667,15 +675,23 @@ function Folder2({ c, db, schema, kind, materialized, items, depth, ctx }: { c: 
   const ws = useWs()
   const ui = useUi()
   const k = `f:${c.id}:${db}:${schema}:${materialized ? 'mview' : kind}`
-  const menu = kind === 'table' ? (e: MouseEvent) => ui.menu(e, [{ label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, schema) }]) : undefined
+  const menu = kind === 'table' && features(dialectOf(c.driver)).sql ? (e: MouseEvent) => ui.menu(e, [{ label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, schema) }]) : undefined
   // 찾기 중에는 묶음을 펼친 것으로
   const open = ctx.expanded.has(k) || (!!ctx.filter && items.length > 0)
   return (
     <>
-      <Row depth={depth} k={k} ctx={ctx} meta={{ connId: c.id, db, schema }} icon={<Folder className="folder-icon" />} label={kind === 'table' ? t('표') : materialized ? t('구체화 뷰') : t('뷰')} extra={<span className="count">{items.length}</span>} expandable onMenu={menu} />
+      <Row depth={depth} k={k} ctx={ctx} meta={{ connId: c.id, db, schema }} icon={<Folder className="folder-icon" />} label={kind === 'table' ? (c.driver === 'redis' ? t('키') : c.driver === 'mongodb' ? t('컬렉션') : t('표')) : materialized ? t('구체화 뷰') : t('뷰')} extra={<span className="count">{items.length}</span>} expandable onMenu={menu} />
       {open && items.map((o) => <ObjectNode key={o.name} c={c} ref2={{ db, schema, table: o.name }} obj={o} depth={depth + 1} ctx={ctx} />)}
     </>
   )
+}
+
+/** Redis 키·MongoDB 컬렉션을 여는 명령 (새 편집기에 넣는 글) */
+function openCommand(driver: string, obj: DbObject): string {
+  if (driver === 'mongodb') return (/^[A-Za-z_$][\w$]*$/.test(obj.name) ? `db.${obj.name}` : `db.getCollection(${JSON.stringify(obj.name)})`) + '.find({}).limit(100)'
+  const k = redisQuote(obj.name)
+  const cmd: Record<string, string> = { string: `GET ${k}`, hash: `HGETALL ${k}`, list: `LRANGE ${k} 0 99`, set: `SSCAN ${k} 0 COUNT 100`, zset: `ZRANGE ${k} 0 99 WITHSCORES`, stream: `XRANGE ${k} - + COUNT 100`, 'ReJSON-RL': `JSON.GET ${k}` }
+  return `TYPE ${k}\nTTL ${k}\n${cmd[obj.comment] ?? `DUMP ${k}`}`
 }
 
 function ObjectNode({ c, ref2, obj, depth, ctx }: { c: ConnectionInfo; ref2: TableRef; obj: DbObject; depth: number; ctx: TreeCtx }) {
@@ -692,6 +708,20 @@ function ObjectNode({ c, ref2, obj, depth, ctx }: { c: ConnectionInfo; ref2: Tab
     return selectTop(d, quoteIdent(d, obj.name), 100) + ';'
   }
   const menu = (e: MouseEvent) => {
+    if (!features(dialectOf(c.driver)).sql) {
+      // Redis 키·MongoDB 컬렉션: 보기와 명령 편집기만
+      ui.menu(e, [
+        { label: t('데이터 보기'), icon: Table2, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'data') },
+        { label: t('구조 (열)'), icon: Columns3, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'columns') },
+        { label: t('원본 보기'), icon: FileCode2, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'ddl') },
+        'sep',
+        { label: t('명령으로 새 편집기'), icon: SquareTerminal, onClick: () => ws.openEditor(c.id, { db: ref2.db, schema: '', text: openCommand(c.driver, obj) }) },
+        'sep',
+        { label: t('이름 복사'), icon: Copy, onClick: () => void api.copyText(obj.name) },
+        { label: t('새로고침'), icon: RefreshCw, onClick: () => void qc.invalidateQueries({ queryKey: ['columns', c.id, ref2.db, ref2.schema, obj.name] }) },
+      ])
+      return
+    }
     const items: MenuItem[] = [
       { label: t('데이터 보기'), icon: Table2, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'data') },
       { label: t('구조 (열)'), icon: Columns3, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'columns') },
@@ -730,7 +760,7 @@ function ObjectNode({ c, ref2, obj, depth, ctx }: { c: ConnectionInfo; ref2: Tab
       { label: t('SQL 덤프 내보내기…'), icon: DatabaseBackup, onClick: () => ui.open((close) => <DumpDialog conn={c} db={ref2.db} schema={ref2.schema} only={obj.name} onClose={close} />) },
       'sep',
       { label: t('이름 복사'), icon: Copy, onClick: () => void api.copyText(obj.name) },
-      !(isView && !features(dialectOf(c.driver)).renameView) && { label: t('이름 바꾸기…'), icon: PenLine, disabled: c.readOnly === true, onClick: () => void objectAction(c, ref2, obj.kind, 'rename') },
+      !(isView ? !features(dialectOf(c.driver)).renameView : !features(dialectOf(c.driver)).renameTable) && { label: t('이름 바꾸기…'), icon: PenLine, disabled: c.readOnly === true, onClick: () => void objectAction(c, ref2, obj.kind, 'rename') },
       !isView && { label: t('비우기…'), icon: Eraser, disabled: c.readOnly === true, onClick: () => void objectAction(c, ref2, obj.kind, 'truncate') },
       { label: t('지우기…'), icon: Trash2, danger: true, disabled: c.readOnly === true, onClick: () => void objectAction(c, ref2, obj.kind, 'drop') },
       'sep',

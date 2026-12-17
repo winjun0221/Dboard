@@ -2,7 +2,7 @@
 // 순서: (DROP) → 표 CREATE(외래 키 부모 먼저) → 데이터 → 트리거(SQLite) → 뷰(다른 뷰를 쓰면 그 뒤에)
 import fs from 'node:fs'
 import path from 'node:path'
-import { literal, qualify, quoteIdent } from '../shared/dialect'
+import { firebirdRestartIdentity, literal, qualify, quoteIdent } from '../shared/dialect'
 import { decodeText, detectEncoding } from '../shared/csv'
 import { t } from '../shared/i18n'
 import { ddlReferences, isPlsql, referencedTables, splitSql } from '../shared/sql'
@@ -84,6 +84,12 @@ function dropSql(d: Dialect, word: string, name: string): string {
   return `BEGIN\n  EXECUTE IMMEDIATE '${stmt.replace(/'/g, "''")}';\nEXCEPTION WHEN OTHERS THEN\n  IF SQLCODE != -942 AND SQLCODE != -12003 THEN RAISE; END IF;\nEND;\n/`
 }
 
+/** Firebird: 있을 때만 지우기 (SET TERM ^ 안에서 쓴다) */
+function firebirdDrop(word: 'TABLE' | 'VIEW', name: string): string {
+  const stmt = `DROP ${word} ${quoteIdent('firebird', name)}`
+  return `EXECUTE BLOCK AS BEGIN IF (EXISTS (SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ${literal('firebird', name)})) THEN EXECUTE STATEMENT ${literal('firebird', stmt)}; END^`
+}
+
 /** 디스크가 따라오게 쓰기 (drain 기다림) */
 function writer(file: string) {
   const out = fs.createWriteStream(file, { encoding: 'utf8' })
@@ -162,13 +168,19 @@ export async function writeDump(
     else if (d === 'postgres') await w.write("SET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\nBEGIN;\n\n")
     else if (d === 'duckdb') await w.write('BEGIN TRANSACTION;\n\n')
     else if (d === 'mssql') await w.write('SET NOCOUNT ON;\nGO\n\n')
+    // Firebird: 같은 트랜잭션에서 만든 표에는 행을 넣을 수 없어서 구조는 문장마다 확정하고, 데이터는 SET TRANSACTION … COMMIT 하나로
+    else if (d === 'firebird' && !o.structure) await w.write('SET TRANSACTION;\n\n')
 
     // DROP은 다시 만들 때(구조 포함)만 — 데이터만 뽑을 때 표를 지우면 안 된다
     if (o.drop && o.structure) {
       const drops: string[] = []
       for (const v of [...views].reverse()) drops.push(dropSql(d, /^\s*CREATE\s+MATERIALIZED\s+VIEW/i.test(v.ddl) ? 'MATERIALIZED VIEW' : 'VIEW', v.name))
       for (const x of [...tables].reverse()) drops.push(dropSql(d, 'TABLE', x.name))
-      if (drops.length) await w.write(drops.join('\n') + (d === 'mssql' ? '\nGO\n\n' : '\n\n'))
+      if (d === 'firebird') {
+        // DROP … IF EXISTS가 없다 → 있을 때만 지우는 블록
+        const fb = [...[...views].reverse(), ...[...tables].reverse()].map((x) => firebirdDrop(x.obj.kind === 'view' ? 'VIEW' : 'TABLE', x.obj.name))
+        if (fb.length) await w.write(`SET TERM ^ ;\n${fb.join('\n')}\nSET TERM ; ^\n\n`)
+      } else if (drops.length) await w.write(drops.join('\n') + (d === 'mssql' ? '\nGO\n\n' : '\n\n'))
     }
 
     // 트리거는 데이터를 넣은 뒤에 (넣는 동안 돌지 않게)
@@ -188,6 +200,7 @@ export async function writeDump(
       }
     }
 
+    if (d === 'firebird' && o.structure && o.data) await w.write('COMMIT;\nSET TRANSACTION;\n\n')
     if (o.data) {
       for (const x of tables) rows += await writeRows(s, d, x, o, w.write)
     }
@@ -197,7 +210,7 @@ export async function writeDump(
       for (const v of views) await w.write(`-- ${t('뷰')}: ${v.obj.name}\n` + statementEnd(d, v.ddl) + '\n')
     }
 
-    if (d === 'sqlite' || d === 'postgres' || d === 'duckdb' || d === 'oracle') await w.write('COMMIT;\n')
+    if (d === 'sqlite' || d === 'postgres' || d === 'duckdb' || d === 'oracle' || d === 'firebird') await w.write('COMMIT;\n')
     else if (d === 'mysql') await w.write('SET FOREIGN_KEY_CHECKS = 1;\n')
     await w.end()
   } catch (e) {
@@ -217,7 +230,7 @@ async function writeRows(s: Session, d: Dialect, x: Item, o: DumpOptions, write:
   const override = d === 'postgres' && /GENERATED\s+ALWAYS\s+AS\s+IDENTITY/i.test(x.ddl) ? ' OVERRIDING SYSTEM VALUE' : ''
   const head = `INSERT INTO ${x.name} (${cols.map((c) => quoteIdent(d, c.name)).join(', ')})${override} VALUES\n`
   // Oracle은 19c까지 여러 행 VALUES가 없어서 한 행씩
-  const batch = d === 'oracle' ? 1 : Math.max(1, Math.min(o.batch, d === 'mssql' ? 1000 : 10_000))
+  const batch = d === 'oracle' || d === 'firebird' ? 1 : Math.max(1, Math.min(o.batch, d === 'mssql' ? 1000 : 10_000))
   // Oracle IDENTITY: ALWAYS면 넣는 동안 BY DEFAULT로, 다 넣고 나서 가장 큰 값 다음부터 (START WITH LIMIT VALUE)
   const oraIdent = d === 'oracle' ? cols.filter((c) => c.autoIncrement).map((c) => {
     const m = new RegExp(`${quoteIdent(d, c.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+\\S+\\s+GENERATED\\s+(ALWAYS|BY\\s+DEFAULT(?:\\s+ON\\s+NULL)?)\\s+AS\\s+IDENTITY`, 'i').exec(x.ddl)
@@ -255,6 +268,11 @@ async function writeRows(s: Session, d: Dialect, x: Item, o: DumpOptions, write:
   await flush()
   if (identity && started) await write(`SET IDENTITY_INSERT ${x.name} OFF;\n`)
   if (started) for (const i of oraIdent) await write(`ALTER TABLE ${x.name} MODIFY (${i.col} GENERATED ${i.gen} AS IDENTITY (START WITH LIMIT VALUE));\n`)
+  // Firebird: IDENTITY를 넣은 번호 다음부터
+  if (d === 'firebird' && started) {
+    const ids = cols.filter((c) => c.autoIncrement).map((c) => firebirdRestartIdentity(x.name, quoteIdent(d, c.name)) + '^')
+    if (ids.length) await write(`SET TERM ^ ;\n${ids.join('\n')}\nSET TERM ; ^\n`)
+  }
   // PostgreSQL: 넣은 번호 다음부터 이어지게 시퀀스를 맞춘다
   if (d === 'postgres') {
     for (const c of cols.filter((col) => col.autoIncrement)) {

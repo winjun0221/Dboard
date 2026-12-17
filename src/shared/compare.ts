@@ -159,6 +159,14 @@ export function kindOf(from: Dialect, type: string): { kind: Kind; args: string 
     if (b && ora[b[1].trim()]) return { kind: ora[b[1].trim()], args: (b[2] ?? '').trim() }
     if (b && b[1].trim() === 'float') return { kind: 'double', args: '' }
   }
+  // Firebird: BLOB SUB_TYPE TEXT·BINARY, CHARACTER SET OCTETS = 바이트, FLOAT = 4바이트
+  if (from === 'firebird') {
+    if (/^blob(\s+sub_type\s+(text|1))?\b/.test(x)) return { kind: /sub_type\s+(text|1)/.test(x) ? 'text' : 'binary', args: '' }
+    if (/character set octets$/.test(x)) return { kind: 'binary', args: '' }
+    const fb: Record<string, Kind> = { float: 'real', int128: 'decimal', 'decfloat(16)': 'decimal', 'decfloat(34)': 'decimal', 'time with time zone': 'time', boolean: 'bool' }
+    const k = fb[x]
+    if (k) return { kind: k, args: k === 'decimal' ? '38,0' : '' }
+  }
   if (from === 'duckdb') {
     const duck: Record<string, Kind> = { float: 'real', hugeint: 'decimal', uhugeint: 'decimal', ubigint: 'decimal', uinteger: 'bigint', usmallint: 'int', utinyint: 'smallint', timestamp_s: 'datetime', timestamp_ms: 'datetime', timestamp_ns: 'datetime', 'timestamp with time zone': 'tz', interval: 'varchar' }
     const k = duck[x]
@@ -221,6 +229,15 @@ export function mapType(from: Dialect, to: Dialect, type: string): string {
       if (kind === 'decimal') return `Decimal${dec || '(38,10)'}`
       if (kind === 'char' && n > 0) return 'String'
       return { tinyint: 'Int8', smallint: 'Int16', int: 'Int32', bigint: 'Int64', bool: 'Bool', real: 'Float32', double: 'Float64', date: 'Date32', datetime: 'DateTime64(6)', tz: 'DateTime64(6)', uuid: 'UUID' }[kind as string] ?? 'String'
+    case 'firebird':
+      // UTF8 VARCHAR는 8191글자까지
+      if (kind === 'varchar') return n > 8191 ? 'BLOB SUB_TYPE TEXT' : `VARCHAR(${n || 255})`
+      if (kind === 'char') return n > 8191 ? 'BLOB SUB_TYPE TEXT' : `CHAR(${n || 1})`
+      if (kind === 'decimal') {
+        const m = /^(\d+)\s*(?:,\s*(\d+))?$/.exec(args)
+        return m ? `DECIMAL(${Math.min(Number(m[1]), 38)},${Math.min(Number(m[2] ?? 0), Math.min(Number(m[1]), 38))})` : 'DECIMAL(18,4)'
+      }
+      return { tinyint: 'SMALLINT', smallint: 'SMALLINT', int: 'INTEGER', bigint: 'BIGINT', bool: 'BOOLEAN', real: 'FLOAT', double: 'DOUBLE PRECISION', text: 'BLOB SUB_TYPE TEXT', date: 'DATE', time: 'TIME', datetime: 'TIMESTAMP', tz: 'TIMESTAMP WITH TIME ZONE', binary: 'BLOB SUB_TYPE BINARY', json: 'BLOB SUB_TYPE TEXT', uuid: 'CHAR(36)' }[kind as string] ?? 'BLOB SUB_TYPE TEXT'
     case 'duckdb':
       if (kind === 'varchar' || kind === 'char') return 'VARCHAR'
       if (kind === 'decimal') return `DECIMAL${dec || '(38,10)'}`
@@ -242,7 +259,7 @@ export function mapDefault(expr: string, to: Dialect): string {
   const str = /^N?'((?:[^']|'')*)'$/s.exec(e)
   if (str) return to === 'mssql' ? `N'${str[1]}'` : `'${str[1]}'`
   if (/^(now\(\)|now64\(\d*\)|current_timestamp(\(\d*\))?|getdate\(\)|sysdatetime\(\)|localtimestamp(\(\d*\))?|datetime\('now'\)|sysdate|systimestamp)$/i.test(e)) return to === 'clickhouse' ? 'now64(6)' : 'CURRENT_TIMESTAMP'
-  if (/^(true|false)$/i.test(e)) return to === 'postgres' || to === 'duckdb' || to === 'clickhouse' ? low(e) : low(e) === 'true' ? '1' : '0'
+  if (/^(true|false)$/i.test(e)) return to === 'postgres' || to === 'duckdb' || to === 'clickhouse' || to === 'firebird' ? low(e) : low(e) === 'true' ? '1' : '0'
   return ''
 }
 
@@ -256,6 +273,8 @@ export function convertDesign(src: TableDesign, from: Dialect, to: Dialect): Tab
       if (to === 'mysql' && /^(long|medium|tiny)?text$/i.test(type)) type = 'varchar(255)'
       if (to === 'mssql' && /^nvarchar\(max\)$/i.test(type)) type = 'nvarchar(450)'
       if (to === 'oracle' && type === 'CLOB') type = 'VARCHAR2(1000 CHAR)'
+      // Firebird 인덱스 키는 페이지 크기에 묶여서 짧게 (UTF8 = 글자당 4바이트)
+      if (to === 'firebird' && /^BLOB/.test(type)) type = 'VARCHAR(255)'
     }
     const serial = /^nextval\(/i.test(c.default.trim())
     return {

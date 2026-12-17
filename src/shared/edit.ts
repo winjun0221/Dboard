@@ -44,6 +44,7 @@ function limitOne(d: Dialect, key: TableKey, ref: TableRef, verb: 'UPDATE' | 'DE
   if (d === 'mssql') return verb === 'UPDATE' ? `UPDATE TOP (1) ${t} SET ${setPart} WHERE ${cond}` : `DELETE TOP (1) FROM ${t} WHERE ${cond}`
   if (d === 'postgres') return `${head} WHERE ctid = (SELECT ctid FROM ${t} WHERE ${cond} LIMIT 1)`
   if (d === 'oracle') return `${head} WHERE ${cond} AND ROWNUM = 1`
+  if (d === 'firebird') return `${head} WHERE ${cond} ROWS 1`
   return `${head} WHERE ${cond}`
 }
 
@@ -75,7 +76,7 @@ export function selectCell(d: Dialect, ref: TableRef, key: TableKey, keyValues: 
   const cond = where(d, key, keyValues, p)
   const col = quoteIdent(d, column)
   const sql = d === 'mssql' ? `SELECT TOP (1) ${col} FROM ${qualify(d, ref)} WHERE ${cond}`
-    : d === 'oracle' ? `SELECT ${col} FROM ${qualify(d, ref)} WHERE ${cond} FETCH FIRST 1 ROWS ONLY`
+    : d === 'oracle' || d === 'firebird' ? `SELECT ${col} FROM ${qualify(d, ref)} WHERE ${cond} FETCH FIRST 1 ROWS ONLY`
     : `SELECT ${col} FROM ${qualify(d, ref)} WHERE ${cond} LIMIT 1`
   return { sql, params: p.list, expectOne: false }
 }
@@ -103,7 +104,8 @@ export function changesAsSql(d: Dialect, ref: TableRef, key: TableKey, changes: 
 /** CSV 가져오기: 여러 행 INSERT를 자리 표시 한도에 맞춰 나눈다 (Oracle은 19c까지 여러 행 VALUES가 없어 한 행씩 — 실행은 드라이버의 insertMany가 묶어 보낸다) */
 export function buildInsertMany(d: Dialect, ref: TableRef, columns: string[], rows: Cell[][]): Built[] {
   if (columns.length === 0 || rows.length === 0) return []
-  const perStmt = d === 'oracle' ? 1 : Math.max(1, Math.min(d === 'mssql' ? 1000 : 5000, Math.floor(maxParams(d) / columns.length)))
+  // Oracle(19c까지)·Firebird는 여러 행 VALUES가 없다
+  const perStmt = d === 'oracle' || d === 'firebird' ? 1 : Math.max(1, Math.min(d === 'mssql' ? 1000 : 5000, Math.floor(maxParams(d) / columns.length)))
   const head = `INSERT INTO ${qualify(d, ref)} (${columns.map((c) => quoteIdent(d, c)).join(', ')}) VALUES `
   const out: Built[] = []
   for (let i = 0; i < rows.length; i += perStmt) {

@@ -122,6 +122,6 @@ export function buildQuery(d: Dialect, m: QbModel): string {
   }
   const order = sel.filter((c) => c.sort).map((c) => `${c.agg ? exprOf(c) : col(c.alias, c.column)} ${c.sort}`)
   if (order.length) lines.push(`ORDER BY ${order.join(', ')}`)
-  if (m.limit > 0 && d !== 'mssql') lines.push(d === 'oracle' ? `FETCH FIRST ${m.limit} ROWS ONLY` : `LIMIT ${m.limit}`)
+  if (m.limit > 0 && d !== 'mssql') lines.push(d === 'oracle' || d === 'firebird' ? `FETCH FIRST ${m.limit} ROWS ONLY` : `LIMIT ${m.limit}`)
   return lines.join('\n')
 }

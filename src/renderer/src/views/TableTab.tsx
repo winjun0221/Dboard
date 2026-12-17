@@ -8,6 +8,8 @@ import { SqlEditor } from '../components/SqlEditor'
 import { DriverBadge } from '../components/DriverBadge'
 import { DataView } from './DataView'
 import { DesignView } from './DesignView'
+import { features } from '../../../shared/features'
+import { dialectOf } from '../../../shared/types'
 
 export function TableTabView({ tab, active }: { tab: TableTab; active: boolean }) {
   const ws = useWs()
@@ -22,13 +24,15 @@ export function TableTabView({ tab, active }: { tab: TableTab; active: boolean }
     enabled: isOn && active && tab.sub === 'ddl',
   })
   if (!conn) return null
+  // Redis·MongoDB: 설계 없음, DDL 대신 "원본"(명령), Redis 키에는 인덱스가 없다
+  const sqlDb = features(dialectOf(conn.driver)).sql
   const path = [tab.ref.db, tab.ref.schema].filter(Boolean).join(' · ')
   const subs: { value: TableSub; label: string; icon: typeof Table2 }[] = tab.newTable ? [{ value: 'design', label: t('설계'), icon: PencilRuler }] : [
     { value: 'data', label: t('데이터'), icon: Table2 },
     { value: 'columns', label: t('열|column'), icon: Columns3 },
-    ...(!isView ? [{ value: 'indexes' as const, label: t('인덱스'), icon: ListTree }] : []),
-    { value: 'ddl', label: 'DDL', icon: FileCode2 },
-    ...(!isView ? [{ value: 'design' as const, label: t('설계'), icon: PencilRuler }] : []),
+    ...(!isView && conn.driver !== 'redis' ? [{ value: 'indexes' as const, label: t('인덱스'), icon: ListTree }] : []),
+    { value: 'ddl', label: sqlDb ? 'DDL' : t('원본'), icon: FileCode2 },
+    ...(!isView && sqlDb ? [{ value: 'design' as const, label: t('설계'), icon: PencilRuler }] : []),
   ]
   const needConnect = !isOn && tab.sub !== 'data'
 

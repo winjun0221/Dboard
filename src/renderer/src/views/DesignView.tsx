@@ -11,7 +11,7 @@ import { useUi } from '../ui'
 import { t } from '../i18n'
 import { DdlDialog } from '../dialogs/DdlDialog'
 
-const TYPES: Record<Dialect, string[]> = {
+const TYPES: Partial<Record<Dialect, string[]>> = {
   sqlite: ['INTEGER', 'TEXT', 'REAL', 'NUMERIC', 'BLOB'],
   mysql: ['INT', 'BIGINT', 'SMALLINT', 'TINYINT', 'DECIMAL(10,2)', 'DOUBLE', 'VARCHAR(255)', 'CHAR(10)', 'TEXT', 'LONGTEXT', 'DATE', 'DATETIME', 'TIMESTAMP', 'TIME', 'BOOLEAN', 'JSON', 'BLOB'],
   postgres: ['integer', 'bigint', 'smallint', 'numeric(10,2)', 'double precision', 'real', 'varchar(255)', 'text', 'boolean', 'date', 'timestamp', 'timestamptz', 'time', 'uuid', 'jsonb', 'json', 'bytea'],
@@ -22,10 +22,10 @@ const TYPES: Record<Dialect, string[]> = {
 }
 
 /** 새 열의 기본 타입 */
-const TEXT_TYPE: Record<Dialect, string> = { sqlite: 'TEXT', mysql: 'VARCHAR(255)', postgres: 'text', mssql: 'nvarchar(255)', oracle: 'VARCHAR2(255 CHAR)', clickhouse: 'String', duckdb: 'VARCHAR' }
+const TEXT_TYPE: Partial<Record<Dialect, string>> = { sqlite: 'TEXT', mysql: 'VARCHAR(255)', postgres: 'text', mssql: 'nvarchar(255)', oracle: 'VARCHAR2(255 CHAR)', clickhouse: 'String', duckdb: 'VARCHAR' }
 
 function newDesign(d: Dialect): TableDesign {
-  const idType = { sqlite: 'INTEGER', mysql: 'INT', postgres: 'integer', mssql: 'int', oracle: 'NUMBER(10)', clickhouse: 'UInt64', duckdb: 'INTEGER' }[d]
+  const idType = { sqlite: 'INTEGER', mysql: 'INT', postgres: 'integer', mssql: 'int', oracle: 'NUMBER(10)', clickhouse: 'UInt64', duckdb: 'INTEGER' }[d as 'sqlite'] ?? ''
   return {
     name: '', comment: '', primaryKey: ['id'], pkName: '', indexes: [], foreignKeys: [], unsupported: [],
     columns: [{ name: 'id', type: idType, nullable: false, default: '', autoIncrement: features(d).autoIncrement, comment: '', generated: false, orig: null }],
@@ -121,7 +121,7 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
     if (section === 'columns') {
       let n = x.columns.length + 1
       while (x.columns.some((c) => c.name === `column${n}`)) n++
-      x.columns.push({ name: `column${n}`, type: TEXT_TYPE[d], nullable: true, default: '', autoIncrement: false, comment: '', generated: false, orig: null })
+      x.columns.push({ name: `column${n}`, type: TEXT_TYPE[d] ?? '', nullable: true, default: '', autoIncrement: false, comment: '', generated: false, orig: null })
     } else if (section === 'indexes') {
       let n = x.indexes.length + 1
       while (x.indexes.some((ix) => ix.name === `ix_${table}_${n}`)) n++
@@ -234,7 +234,7 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
         <span className="spacer" />
         <button className="tbtn" onClick={add}><Plus />{section === 'columns' ? t('열 추가') : section === 'indexes' ? t('인덱스 추가') : t('외래 키 추가')}</button>
       </div>
-      <datalist id={`types-${d}`}>{TYPES[d].map((x) => <option key={x} value={x} />)}</datalist>
+      <datalist id={`types-${d}`}>{(TYPES[d] ?? []).map((x) => <option key={x} value={x} />)}</datalist>
       <div className="design-body">
         {section === 'columns' && (
           <table className="info-table design-table">

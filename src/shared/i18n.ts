@@ -5,6 +5,8 @@
 // 확인: node scripts/i18n-check.mjs (번역 안 된 한글, 영어가 없는 키, {자리} 불일치)
 import app from './locales/en/app.json'
 import auth from './locales/en/auth.json'
+import nosql from './locales/en/nosql.json'
+import firebird from './locales/en/firebird.json'
 import data from './locales/en/data.json'
 import dialogs from './locales/en/dialogs.json'
 import main from './locales/en/main.json'
@@ -17,7 +19,7 @@ import stage5 from './locales/en/stage5.json'
 export type Lang = 'ko' | 'en'
 export type LangSetting = 'auto' | Lang
 
-const EN: Record<string, string> = { ...main, ...dialogs, ...data, ...app, ...stage2, ...stage33, ...stage41, ...stage42, ...stage5, ...auth }
+const EN: Record<string, string> = { ...main, ...dialogs, ...data, ...app, ...stage2, ...stage33, ...stage41, ...stage42, ...stage5, ...auth, ...nosql, ...firebird }
 
 let current: Lang = 'ko'
 

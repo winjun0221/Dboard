@@ -41,6 +41,9 @@ const INIT_EXAMPLE: Record<DriverKind, string> = {
   clickhouse: 'SET max_threads = 4;',
   duckdb: 'SET threads = 4;',
   files: 'SET threads = 4;',
+  redis: 'CLIENT SETNAME dboard',
+  mongodb: 'db.runCommand({ ping: 1 })',
+  firebird: "SET TIME ZONE 'Asia/Seoul';",
 }
 
 /** 경로 칸 + 찾아보기 */
@@ -274,6 +277,12 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
       </div>
       <p className="muted small compat">{c.driver === 'clickhouse'
         ? t('ClickHouse는 HTTP 포트(기본 8123, HTTPS는 8443)로 연결해요.')
+        : c.driver === 'redis'
+          ? t('Valkey 등 Redis 호환 서버도 연결돼요. 편집기에는 redis-cli처럼 한 줄에 명령 하나씩 써요.')
+          : c.driver === 'mongodb'
+            ? t('서버 하나에 바로 연결해요. 편집기에는 mongosh처럼 db.컬렉션.find({ … })를 써요.')
+        : c.driver === 'firebird'
+          ? t('Firebird 3.0 이상 서버에 바로 연결해요 (클라이언트 라이브러리 필요 없음). 서버 없이 파일만 여는 embedded는 안 돼요.')
         : c.driver === 'oracle'
           ? t('Oracle 12.1 이상에 바로 연결해요 (Instant Client 필요 없음).')
           : t('TiDB 등 MySQL 호환 DB는 MySQL로, CockroachDB·TimescaleDB 등 PostgreSQL 호환 DB는 PostgreSQL로, Azure SQL은 SQL Server로 연결하세요.')}</p>
@@ -332,7 +341,7 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
                   <input type="number" value={c.port || ''} onChange={(e) => set({ port: Number(e.target.value) || 0 })} style={{ width: 110 }} />
                 </Field>
               </div>
-              <Field label={c.driver === 'oracle' ? t('서비스 이름') : t('DB')} hint={c.driver === 'postgres' ? t('비우면 postgres') : c.driver === 'mssql' ? t('비우면 master') : c.driver === 'oracle' ? t('예: ORCLPDB1, XEPDB1, FREEPDB1') : c.driver === 'clickhouse' ? t('비우면 default') : t('비워도 돼요 (탐색기에서 고름)')}>
+              <Field label={c.driver === 'oracle' ? t('서비스 이름') : c.driver === 'redis' ? t('DB 번호') : c.driver === 'firebird' ? t('DB 파일 (서버 경로 또는 별칭)') : t('DB')} hint={c.driver === 'redis' ? t('비우면 0') : c.driver === 'firebird' ? t('예: /var/lib/firebird/data/shop.fdb 또는 서버에 등록한 별칭') : c.driver === 'mongodb' ? t('비우면 test (로그인은 admin DB 기준)') : c.driver === 'postgres' ? t('비우면 postgres') : c.driver === 'mssql' ? t('비우면 master') : c.driver === 'oracle' ? t('예: ORCLPDB1, XEPDB1, FREEPDB1') : c.driver === 'clickhouse' ? t('비우면 default') : t('비워도 돼요 (탐색기에서 고름)')}>
                 <input value={c.database} onChange={(e) => set({ database: e.target.value })} />
               </Field>
               {c.driver === 'mssql' && (
@@ -511,7 +520,7 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
           )}
 
           <div className="section-title">{t('연결')}</div>
-          <Field label={t('연결 후 실행할 SQL')} hint={t('연결을 열 때마다 먼저 실행해요 (SET 문 등, 여러 문장 가능). 실패하면 연결하지 않아요.')}>
+          <Field label={c.driver === 'redis' || c.driver === 'mongodb' ? t('연결 후 실행할 명령') : t('연결 후 실행할 SQL')} hint={t('연결을 열 때마다 먼저 실행해요 (SET 문 등, 여러 문장 가능). 실패하면 연결하지 않아요.')}>
             <textarea className="mono init-sql" rows={3} value={c.initSql ?? ''} onChange={(e) => set({ initSql: e.target.value })} spellCheck={false} placeholder={INIT_EXAMPLE[c.driver]} />
           </Field>
           {!isFile && (

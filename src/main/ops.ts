@@ -41,6 +41,10 @@ export async function tableKey(live: Live, ref: TableRef, refresh = false): Prom
 
 export async function tableData(live: Live, ref: TableRef, q: DataQuery): Promise<TableData> {
   const t0 = performance.now()
+  if (live.mod.nosql) {
+    const r = await live.mod.nosql.data(await live.metaSession(ref.db), ref, q)
+    return { ...r, rowids: null, key: { kind: 'all', columns: [] }, ms: elapsed(t0) }
+  }
   const key = await tableKey(live, ref, q.offset === 0)
   const s = await live.metaSession(ref.db)
   const withRowid = key.kind === 'rowid'
@@ -62,6 +66,7 @@ export async function tableData(live: Live, ref: TableRef, q: DataQuery): Promis
 }
 
 export async function countRows(live: Live, ref: TableRef, filter: string): Promise<number> {
+  if (live.mod.nosql) return live.mod.nosql.count(await live.metaSession(ref.db), ref, filter)
   const s = await live.metaSession(ref.db)
   const r = await s.query(countSql(live.mod.dialect, ref, filter))
   return Number(r.rows[0]?.[0] ?? 0)

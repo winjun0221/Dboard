@@ -453,8 +453,8 @@ const handlers: Handlers = {
     const cid = checkConnId(id)
     const live = manager.get(cid)
     const r = await live.mod.databases(await live.metaSession(), metaOpts(cid))
-    // 접속 정보에 적은 DB는 시스템 DB(master 등)라도 보이게
-    const own = live.config.database
+    // 접속 정보에 적은 DB는 시스템 DB(master 등)라도 보이게 (드라이버가 정한 이름으로 — Redis "7" → db7)
+    const own = live.config.database ? live.defaultDb : ''
     if (own && !r.databases.includes(own)) r.databases.unshift(own)
     return r
   },

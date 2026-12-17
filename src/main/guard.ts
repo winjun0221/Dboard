@@ -143,7 +143,7 @@ export function checkCsvWrite(v: unknown): CsvWriteOptions {
   return {
     format: checkOneOf(o.format ?? 'csv', EXPORT_FORMATS),
     table: checkText(o.table ?? '', 512),
-    dialect: checkOneOf(o.dialect ?? 'sqlite', ['sqlite', 'mysql', 'postgres', 'mssql', 'oracle', 'clickhouse', 'duckdb'] as const),
+    dialect: checkOneOf(o.dialect ?? 'sqlite', ['sqlite', 'mysql', 'postgres', 'mssql', 'oracle', 'clickhouse', 'duckdb', 'firebird'] as const),
     delimiter: checkOneOf(o.delimiter ?? ',', CSV_DELIMITERS),
     header: o.header !== false,
     bom: o.bom !== false,
@@ -356,6 +356,7 @@ export function validateForConnect(c: ConnectionConfig) {
   if (!c.host) throw new Error(t('호스트를 적어 주세요'))
   if (!c.port) throw new Error(t('포트를 적어 주세요'))
   if (c.driver === 'oracle' && !c.database.trim()) throw new Error(t('Oracle 서비스 이름을 적어 주세요 (예: ORCLPDB1)'))
+  if (c.driver === 'firebird' && !c.database.trim()) throw new Error(t('Firebird DB 파일 경로나 별칭을 적어 주세요 (예: /var/lib/firebird/data/shop.fdb)'))
   if (c.driver === 'mssql') {
     const auth = c.mssqlAuth ?? 'sql'
     if (auth === 'windows' && !/^[^\\]+\\.+$|@/.test(c.user.trim())) throw new Error(t('Windows 계정은 도메인\\사용자(예: CORP\\kim) 또는 kim@corp.com 모양으로 적어 주세요'))

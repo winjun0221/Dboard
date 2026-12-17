@@ -45,7 +45,7 @@ interface RunItem {
 
 const DDL_WORDS = new Set(['CREATE', 'DROP', 'ALTER', 'RENAME', 'TRUNCATE', 'COMMENT'])
 const END_WORDS = new Set(['COMMIT', 'ROLLBACK', 'END', 'ABORT'])
-const FORMAT_LANG: Record<DriverKind, 'sqlite' | 'mysql' | 'mariadb' | 'postgresql' | 'transactsql' | 'plsql' | 'clickhouse' | 'duckdb'> = { files: 'duckdb', sqlite: 'sqlite', mysql: 'mysql', mariadb: 'mariadb', postgres: 'postgresql', mssql: 'transactsql', oracle: 'plsql', clickhouse: 'clickhouse', duckdb: 'duckdb' }
+const FORMAT_LANG: Partial<Record<DriverKind, 'sqlite' | 'mysql' | 'mariadb' | 'postgresql' | 'transactsql' | 'plsql' | 'clickhouse' | 'duckdb'>> = { files: 'duckdb', sqlite: 'sqlite', mysql: 'mysql', mariadb: 'mariadb', postgres: 'postgresql', mssql: 'transactsql', oracle: 'plsql', clickhouse: 'clickhouse', duckdb: 'duckdb' }
 
 /** 수동 커밋을 끄거나 닫을 때: 남은 변경을 커밋할지 롤백할지 */
 function TxEndDialog({ n, onClose, onPick }: { n: number; onClose: () => void; onPick: (commit: boolean) => void }) {
@@ -85,6 +85,8 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   const isOn = ws.connected.has(tab.connId)
   const driver = conn?.driver ?? 'sqlite'
   const d = dialectOf(driver)
+  // Redis·MongoDB: 정렬·실행 계획·검사·다시 실행해서 내보내기 없음
+  const sqlDb = features(d).sql
   const dbs = useDatabases(tab.connId, isOn)
   const pickSchema = features(d).schemaPicker
   const wantSchemas = isOn && pickSchema && !!tab.db
@@ -236,9 +238,11 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       if (!ok) return
     }
     if (ws.settings.confirmDangerous && pieces.some((p) => isDangerous(p, d))) {
+      // Redis·MongoDB: FLUSHDB·dropDatabase·조건 없는 deleteMany 등
+      const nosql = !features(d).sql
       const ok = await ui.confirm({
-        title: t('WHERE 없는 UPDATE·DELETE'),
-        message: t('표의 모든 행이 바뀌거나 지워질 수 있어요. 그래도 실행할까요?'),
+        title: nosql ? t('한꺼번에 지우거나 바꾸는 명령') : t('WHERE 없는 UPDATE·DELETE'),
+        message: nosql ? t('키·문서·컬렉션이 한꺼번에 지워지거나 바뀔 수 있어요. 그래도 실행할까요?') : t('표의 모든 행이 바뀌거나 지워질 수 있어요. 그래도 실행할까요?'),
         confirm: t('실행'),
         danger: true,
       })
@@ -311,7 +315,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
 
   const exportAllFor = (i: number) => {
     const item = runs[i]
-    if (!item.result || !isReadOnlyQuery(item.sql, d)) return null
+    if (!sqlDb || !item.result || !isReadOnlyQuery(item.sql, d)) return null
     return async (o: Parameters<typeof api.saveCsv>[3]) => {
       const r = await api.exportQueryCsv(tab.connId, tab.id, tab.db, tab.schema, item.sql, o, conn.name)
       if (r) ui.notify(t('{n}행을 저장했어요: {path}', { n: fmtNum(r.rows), path: r.path }), 'success')
@@ -320,6 +324,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
 
   /** 실행 계획: 고른 부분(첫 문장) 또는 커서 문장. 실행하지 않는다 */
   const showPlan = async () => {
+    if (!sqlDb) return
     if (running) return
     ed.current?.closePopups()
     const sql = piecesFor('current')[0]
@@ -342,6 +347,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
 
   /** SQL 정렬: 고른 부분 또는 전체 (SQL Server는 GO마다 따로) */
   const formatText = () => {
+    if (!sqlDb) return
     const h = ed.current
     if (!h) return
     const sel = h.selection()
@@ -404,6 +410,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   const dbList = dbs.data?.databases ?? []
   /** SQL 검사: 실행 계획만 물어 오류를 밑줄로 (고른 부분이 있으면 그 부분만) */
   const checkText = async () => {
+    if (!sqlDb) return
     const e = ed.current
     if (!e) return
     if (!(await ws.ensureConnected(tab.connId))) return
@@ -446,9 +453,13 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
           <Square />{t('취소')}
         </button>
         <span className="bar-sep" />
-        <button className="tbtn" onClick={formatText} title={t('SQL 줄 맞추기 — 고른 부분 또는 전체 (Ctrl+Shift+F)')}><AlignLeft />{t('정렬')}</button>
-        <button className="tbtn" onClick={() => void showPlan()} disabled={running} title={t('실행하지 않고 실행 계획만 보기 (Ctrl+Shift+E)')}><ListTree />{t('실행 계획')}</button>
-        <button className="tbtn" onClick={() => void checkText()} disabled={running || checking} title={t('실행하지 않고 서버에 물어 문법·표·열·권한 오류를 미리 찾기 — 고른 부분 또는 전체')}>{checking ? <LoaderCircle className="spin" /> : <SpellCheck />}{t('검사')}</button>
+        {sqlDb && (
+          <>
+          <button className="tbtn" onClick={formatText} title={t('SQL 줄 맞추기 — 고른 부분 또는 전체 (Ctrl+Shift+F)')}><AlignLeft />{t('정렬')}</button>
+          <button className="tbtn" onClick={() => void showPlan()} disabled={running} title={t('실행하지 않고 실행 계획만 보기 (Ctrl+Shift+E)')}><ListTree />{t('실행 계획')}</button>
+          <button className="tbtn" onClick={() => void checkText()} disabled={running || checking} title={t('실행하지 않고 서버에 물어 문법·표·열·권한 오류를 미리 찾기 — 고른 부분 또는 전체')}>{checking ? <LoaderCircle className="spin" /> : <SpellCheck />}{t('검사')}</button>
+          </>
+        )}
         <span className="bar-sep" />
         {canTx && (
           <button className={`tbtn tx-mode ${manual ? 'manual' : ''}`} onClick={() => void toggleManual()} disabled={running}

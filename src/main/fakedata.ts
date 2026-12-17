@@ -9,7 +9,7 @@ import type { DriverModule, Session } from './drivers/base'
 /** 외래 키마다 참조 값을 이만큼까지 (그중에서 고른다) */
 const FK_LIMIT = 5000
 
-const limit = (d: Dialect, sql: string, n: number) => (d === 'mssql' ? sql.replace(/^SELECT DISTINCT /, `SELECT DISTINCT TOP (${n}) `) : d === 'oracle' ? `${sql} FETCH FIRST ${n} ROWS ONLY` : `${sql} LIMIT ${n}`)
+const limit = (d: Dialect, sql: string, n: number) => (d === 'mssql' ? sql.replace(/^SELECT DISTINCT /, `SELECT DISTINCT TOP (${n}) `) : d === 'oracle' || d === 'firebird' ? `${sql} FETCH FIRST ${n} ROWS ONLY` : `${sql} LIMIT ${n}`)
 
 export async function fakeContext(mod: DriverModule, s: Session, ref: TableRef, spec: FakeSpec): Promise<FakeContext> {
   const d = mod.dialect

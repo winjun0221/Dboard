@@ -8,7 +8,9 @@ export const mainOptions = {
   platform: 'node',
   format: 'cjs',
   target: 'node22',
-  external: ['electron', 'pg-native', 'cpu-features', 'pg-cloudflare', 'cloudflare:sockets'],
+  // 선택 기능(없으면 드라이버가 알아서 건너뜀): pg-native·cpu-features·pg-cloudflare, MongoDB의 kerberos(GSSAPI)·압축·AWS·암호화·socks, Firebird의 wasm
+  // kerberos는 SQL Server Windows 인증이 네이티브 파일만 따로 연다 (drivers/sspi.ts)
+  external: ['electron', 'pg-native', 'cpu-features', 'pg-cloudflare', 'cloudflare:sockets', 'kerberos', '@mongodb-js/zstd', 'snappy', '@aws-sdk/credential-providers', 'gcp-metadata', 'mongodb-client-encryption', 'socks', 'firebird-wasm'],
   outdir: 'dist/main',
   outExtension: { '.js': '.cjs' },
   alias: { '@duckdb/node-bindings': './src/main/drivers/duckdb-binding.cjs' },

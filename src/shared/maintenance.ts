@@ -16,7 +16,7 @@ export interface MaintOp {
   wholeDb?: boolean
 }
 
-const OPS: Record<Dialect, MaintOp[]> = {
+const OPS: Partial<Record<Dialect, MaintOp[]>> = {
   postgres: [
     { id: 'analyze', label: tk('통계 갱신 (ANALYZE)'), desc: tk('실행 계획이 쓰는 통계를 새로 모아요'), changes: true },
     { id: 'vacuum', label: tk('정리 (VACUUM ANALYZE)'), desc: tk('지운·바뀐 행이 차지한 공간을 다시 쓸 수 있게 하고 통계도 갱신해요. 표를 막지 않아요'), changes: true },
@@ -50,13 +50,23 @@ const OPS: Record<Dialect, MaintOp[]> = {
     { id: 'optimize', label: tk('병합 (OPTIMIZE TABLE … FINAL)'), desc: tk('조각(part)을 하나로 합쳐요. 큰 표는 오래 걸리고 디스크를 많이 써요'), changes: true, heavy: true },
     { id: 'check', label: tk('검사 (CHECK TABLE)'), desc: tk('데이터 조각이 깨지지 않았는지 검사해요 (MergeTree 표)'), changes: false },
   ],
+  firebird: [
+    { id: 'stats', label: tk('인덱스 통계 갱신 (SET STATISTICS)'), desc: tk('실행 계획이 쓰는 인덱스 선택도를 새로 계산해요'), changes: true },
+    { id: 'rebuild', label: tk('인덱스 다시 만들기 (INACTIVE → ACTIVE)'), desc: tk('제약이 아닌 인덱스를 껐다 켜서 새로 만들어요. 그동안 그 인덱스를 못 써요'), changes: true, heavy: true },
+  ],
   duckdb: [
     { id: 'analyze', label: tk('통계 갱신 (ANALYZE)'), desc: tk('실행 계획이 쓰는 통계를 새로 모아요'), changes: true, wholeDb: true },
     { id: 'checkpoint', label: tk('체크포인트 (CHECKPOINT)'), desc: tk('기록(WAL)을 DB 파일에 반영하고 빈 공간을 정리해요'), changes: true, wholeDb: true },
   ],
 }
 
-export const maintenanceOps = (d: Dialect): MaintOp[] => OPS[d]
+export const maintenanceOps = (d: Dialect): MaintOp[] => OPS[d] ?? []
+
+/** Firebird: 표의 인덱스마다 문장 하나 (userOnly = 기본 키·외래 키·UNIQUE 제약 인덱스는 빼고 — 끌 수 없다) */
+function fbIndexLoop(table: string, head: string, tail: string, userOnly: boolean): string {
+  const cons = userOnly ? ' AND NOT EXISTS (SELECT 1 FROM RDB$RELATION_CONSTRAINTS c WHERE c.RDB$INDEX_NAME = i.RDB$INDEX_NAME)' : ''
+  return `EXECUTE BLOCK AS DECLARE n VARCHAR(63); BEGIN FOR SELECT TRIM(i.RDB$INDEX_NAME) FROM RDB$INDICES i WHERE i.RDB$RELATION_NAME = ${literal('firebird', table)}${cons} INTO :n DO EXECUTE STATEMENT '${head} "' || REPLACE(n, '"', '""') || '"${tail ? ' ' + tail : ''}'; END`
+}
 
 /** 문장들 (Oracle 인덱스 다시 만들기는 PL/SQL 블록 하나) */
 export function maintenanceSql(d: Dialect, ref: TableRef, id: string): string[] {
@@ -87,6 +97,8 @@ END;`]
     case 'oracle.validate': return [`ANALYZE TABLE ${t} VALIDATE STRUCTURE CASCADE ONLINE`]
     case 'clickhouse.optimize': return [`OPTIMIZE TABLE ${t} FINAL`]
     case 'clickhouse.check': return [`CHECK TABLE ${t}`]
+    case 'firebird.stats': return [fbIndexLoop(ref.table, 'SET STATISTICS INDEX', '', false)]
+    case 'firebird.rebuild': return [fbIndexLoop(ref.table, 'ALTER INDEX', 'INACTIVE', true), fbIndexLoop(ref.table, 'ALTER INDEX', 'ACTIVE', true)]
     case 'duckdb.analyze': return ['ANALYZE']
     case 'duckdb.checkpoint': return [`CHECKPOINT ${quoteIdent(d, ref.db)}`]
   }

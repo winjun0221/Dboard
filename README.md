@@ -1,6 +1,6 @@
 # DBoard
 
-Windows용 DB 관리 도구예요. SQLite · MySQL · MariaDB · PostgreSQL · SQL Server · Oracle · ClickHouse · DuckDB에 붙어서 표를 둘러보고, SQL을 실행하고, 데이터를 고칠 수 있어요.
+Windows용 DB 관리 도구예요. SQLite · MySQL · MariaDB · PostgreSQL · SQL Server · Oracle · ClickHouse · DuckDB · Firebird에 붙어서 표를 둘러보고, SQL을 실행하고, 데이터를 고칠 수 있어요. Redis · MongoDB도 키·문서를 둘러보고 명령을 실행할 수 있어요.
 
 [English](README.en.md)
 
@@ -26,6 +26,9 @@ Java나 DB 클라이언트(Oracle Instant Client 등)를 따로 깔 필요가 �
 | Oracle | Oracle 12.1 이상 (서비스 이름으로 연결, Instant Client 필요 없음) |
 | ClickHouse | HTTP 포트(8123, HTTPS 8443)로 연결. 트랜잭션·외래 키가 없어서 표 화면에서 행을 고치지는 못해요(가져오기·SQL은 됨) |
 | DuckDB | 파일 하나 (`.duckdb`). 엔진은 처음 연결할 때 받아요(npm 공식 꾸러미, 지문 확인) |
+| Firebird | Firebird 3.0 이상 서버 (DB 파일 경로나 별칭으로 연결, 클라이언트 라이브러리 필요 없음 — 서버 없이 파일만 여는 embedded는 안 됨) |
+| Redis | Valkey 등 Redis 호환 서버. 키를 종류별(문자열·해시·목록·집합·정렬 집합·스트림) 표로 보고, 편집기에는 redis-cli처럼 명령을 써요(키 화면은 읽기 전용) |
+| MongoDB | 서버 하나에 바로 연결. 컬렉션의 문서를 표로 보고(찾기 조건), 편집기에는 mongosh처럼 `db.컬렉션.find({ … })`를 써요(문서 화면은 읽기 전용) |
 | CSV · 엑셀 파일 | **파일을 DB처럼**: 폴더(또는 파일 하나)의 CSV·TSV·Parquet·JSON·엑셀(xlsx)이 표(뷰)로 보여요. SQL로 조회·조인하고 다른 DB로 옮기기 (DuckDB 엔진으로, 파일은 고치지 않음) |
 
 ## 할 수 있는 것
@@ -86,7 +89,7 @@ Node.js 24가 필요해요.
 npm install
 npm run dev        # 개발 실행
 npm test           # 테스트
-npm run test:db    # Docker로 MySQL·MariaDB·PostgreSQL·SQL Server·Oracle·ClickHouse를 띄워 실제 서버 테스트
+npm run test:db    # Docker로 MySQL·MariaDB·PostgreSQL·SQL Server·Oracle·ClickHouse·Firebird·Redis·MongoDB를 띄워 실제 서버 테스트
 npm run e2e        # 앱을 띄워 화면 테스트
 npm run dist       # 설치 파일 → release/
 ```

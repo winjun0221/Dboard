@@ -2,7 +2,7 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react'
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { MSSQL, MySQL, MariaSQL, PLSQL, PostgreSQL, SQLite, sql, type SQLDialect } from '@codemirror/lang-sql'
+import { MSSQL, MySQL, MariaSQL, PLSQL, PostgreSQL, SQLite, StandardSQL, sql, type SQLDialect } from '@codemirror/lang-sql'
 import { bracketMatching, HighlightStyle, indentOnInput, syntaxHighlighting } from '@codemirror/language'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
 import { Compartment, EditorState, Prec } from '@codemirror/state'
@@ -14,6 +14,7 @@ import { tags } from '@lezer/highlight'
 import { forceLinting, linter, lintGutter, type Diagnostic } from '@codemirror/lint'
 import { lintSql, type LintIssue } from '../../../shared/sqllint'
 import { dialectOf, type DriverKind } from '../../../shared/types'
+import { nosqlLanguage } from './nosqlComplete'
 import { columnCompletion, templateCompletion } from './sqlComplete'
 import { t } from '../i18n'
 
@@ -38,14 +39,17 @@ export interface NameInfo {
 }
 
 // ClickHouse는 따옴표(`)·# 주석이 MySQL과 같고, DuckDB는 PostgreSQL에 가깝다
-const DIALECT: Record<DriverKind, SQLDialect> = { sqlite: SQLite, mysql: MySQL, mariadb: MariaSQL, postgres: PostgreSQL, mssql: MSSQL, oracle: PLSQL, clickhouse: MySQL, duckdb: PostgreSQL, files: PostgreSQL }
+const DIALECT: Record<Exclude<DriverKind, 'redis' | 'mongodb'>, SQLDialect> = { sqlite: SQLite, mysql: MySQL, mariadb: MariaSQL, postgres: PostgreSQL, mssql: MSSQL, oracle: PLSQL, clickhouse: MySQL, duckdb: PostgreSQL, files: PostgreSQL, firebird: StandardSQL }
 
 /** 방언 + 자동 완성(lang-sql: 표·키워드·표.열 / 우리 것: 문장에 나온 표의 열) */
-const language = (driver: DriverKind, schema?: Record<string, string[]>) => [
-  sql({ dialect: DIALECT[driver], schema, upperCaseKeywords: true }),
-  DIALECT[driver].language.data.of({ autocomplete: columnCompletion(schema, dialectOf(driver)) }),
-  DIALECT[driver].language.data.of({ autocomplete: templateCompletion(dialectOf(driver)) }),
-]
+const language = (driver: DriverKind, schema?: Record<string, string[]>) =>
+  driver === 'redis' || driver === 'mongodb'
+    ? nosqlLanguage(driver, schema)
+    : [
+      sql({ dialect: DIALECT[driver], schema, upperCaseKeywords: true }),
+      DIALECT[driver].language.data.of({ autocomplete: columnCompletion(schema, dialectOf(driver)) }),
+      DIALECT[driver].language.data.of({ autocomplete: templateCompletion(dialectOf(driver)) }),
+      ]
 
 // 색은 CSS 변수로 (밝은·어두운 화면에 맞춰 styles.css에서 정함)
 const highlight = HighlightStyle.define([
