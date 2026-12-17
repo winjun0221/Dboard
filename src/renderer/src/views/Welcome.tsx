@@ -1,4 +1,3 @@
-// 탭이 없을 때: 가운데에 할 수 있는 일(단축키와 함께)과 접속 목록(누르면 연결 + SQL 편집기)
 import { useQuery } from '@tanstack/react-query'
 import { History, Keyboard, Plus, Settings, SquareTerminal } from 'lucide-react'
 import { DRIVER_KINDS } from '../../../shared/types'

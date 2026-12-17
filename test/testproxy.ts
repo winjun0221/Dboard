@@ -1,17 +1,16 @@
-// 시험용 프록시 (이 프로세스 안): SOCKS5 · HTTP CONNECT, 인증·연결 끊기 흉내
+// Test proxy (in-process): SOCKS5 and HTTP CONNECT, simulating auth and dropped connections
 import net from 'node:net'
 
 
 export interface TestProxy {
   port: number
-  /** 지금 이어 준 연결 수 */
   connections: number
-  /** 이어 준 연결을 모두 끊기 (연결이 끊긴 상황 흉내) */
+  /** Drops every proxied connection (simulates a lost connection) */
   dropAll(): void
   close(): Promise<void>
 }
 
-/** SOCKS5(type socks5) 또는 HTTP CONNECT(type http) 프록시. user를 주면 그 사용자·비밀번호만 받는다 */
+/** SOCKS5 or HTTP CONNECT proxy; with auth, accepts only that user and password */
 export function startProxy(type: 'socks5' | 'http', auth?: { user: string; password: string }): Promise<TestProxy> {
   const live = new Set<net.Socket>()
   let connections = 0
@@ -51,7 +50,6 @@ export function startProxy(type: 'socks5' | 'http', auth?: { user: string; passw
         pipe(client, m[1].replace(/^\[|\]$/g, ''), Number(m[2]), () => client.write('HTTP/1.1 200 Connection established\r\n\r\n'), () => client.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'))
         return
       }
-      // SOCKS5
       if (stage === 0) {
         if (buf.length < 2 || buf.length < 2 + buf[1]) return
         const methods = [...buf.subarray(2, 2 + buf[1])]

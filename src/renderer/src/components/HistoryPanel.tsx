@@ -1,4 +1,3 @@
-// 실행 기록: 찾기, 누르면 지금 편집기에 넣기(같은 접속이 없으면 새 편집기), 복사
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, ClipboardCopy, Search, SquareTerminal, Trash2, X } from 'lucide-react'

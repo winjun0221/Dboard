@@ -1,4 +1,4 @@
-// SQL 덤프 내보내기: 표·뷰 고르기, 구조(DDL)·데이터(INSERT)·DROP, INSERT 묶음 크기 → .sql 파일. 도는 중에 중지할 수 있다
+// SQL dump export: pick tables/views, structure (DDL), data (INSERT), DROP, INSERT batch size -> .sql file. Can be stopped while running
 import { useMemo, useState } from 'react'
 import { DatabaseBackup, Eye, LoaderCircle, ScrollText, Search, Square, Table2, ListChecks } from 'lucide-react'
 import type { ConnectionInfo, DumpOptions } from '../../../shared/types'
@@ -29,14 +29,12 @@ const today = () => {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`
 }
 
-// 대화 상자는 작업 공간(WsProvider) 바깥에 그려지므로 접속 정보는 props로 받는다
+// Dialogs render outside the workspace (WsProvider), so connection info comes via props
 export function DumpDialog({ conn, db, schema, only, content, onClose }: {
   conn: ConnectionInfo
-  /** 처음 고를 내용 ('DDL 내보내기'는 structure) */
   content?: DumpContent
   db: string
   schema: string
-  /** 이 표만 처음부터 고른 채로 */
   only?: string
   onClose: () => void
 }) {
@@ -48,7 +46,7 @@ export function DumpDialog({ conn, db, schema, only, content, onClose }: {
   const [filter, setFilter] = useState('')
   const [running, setRunning] = useState<string | null>(null)
   const all = useMemo(() => objs.data ?? [], [objs.data])
-  // 처음 고른 것: 표 하나(only) 또는 전부
+  // Initial selection: the single table (only) or all
   const sel = picked ?? new Set(all.filter((x) => !only || x.name === only).map((x) => x.name))
   const shown = all.filter((x) => !filter || x.name.toLowerCase().includes(filter.toLowerCase()))
   const structure = o.content !== 'data'
@@ -66,7 +64,6 @@ export function DumpDialog({ conn, db, schema, only, content, onClose }: {
     try {
       localStorage.setItem(KEY, JSON.stringify(o))
     } catch {
-      // 무시
     }
     const key = 'dump-' + randomKey()
     setRunning(key)

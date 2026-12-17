@@ -1,4 +1,4 @@
-// PostgreSQL (pg + pg-cursor, 순수 JS). 탐색기 단계는 DB → 스키마 → 표·뷰. DB마다 연결을 따로 연다.
+// PostgreSQL (pg + pg-cursor, pure JS). Explorer levels: DB → schema → table/view; each DB gets its own connection
 import pg from 'pg'
 import Cursor from 'pg-cursor'
 import { literal, quoteIdent } from '../../shared/dialect'
@@ -8,23 +8,20 @@ import { toCell, toParam } from '../values'
 import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { errorMessage } from '../errors'
 
-/**
- * 값 변환: 참·거짓과 작은 정수·실수만 JS 값으로, 나머지(날짜·bigint·numeric·json·배열 등)는 DB가 준 글자 그대로.
- * 그래야 정확도·형식이 바뀌지 않고, 고친 값을 그대로 돌려보낼 수 있다.
- */
+/** Value conversion: only booleans and small ints/floats become JS values; everything else (dates, bigint, numeric, json, arrays) stays as the DB's string, keeping precision/format so edited values can be sent back unchanged */
 const RAW = (v: string) => v
 function getTypeParser(oid: number, format?: string): (v: string) => unknown {
   if (format === 'binary') return pg.types.getTypeParser(oid, 'binary') as (v: string) => unknown
   switch (oid) {
     case 16:
       return (v) => v === 't'
-    case 21: // int2
-    case 23: // int4
-    case 26: // oid
-    case 700: // float4
-    case 701: // float8
+    case 21:
+    case 23:
+    case 26:
+    case 700:
+    case 701:
       return (v) => Number(v)
-    case 17: // bytea → Buffer
+    case 17:
       return pg.types.getTypeParser(17, 'text') as (v: string) => unknown
     default:
       return RAW
@@ -41,7 +38,6 @@ const KNOWN_TYPES: Record<number, string> = {
 type Field = { name: string; dataTypeID: number }
 type PgError = Error & { detail?: string; hint?: string; position?: string; where?: string }
 
-/** 오류 메시지에 자세한 설명·힌트·위치를 붙인다 */
 function pgError(e: unknown, sql?: string): Error {
   const err = e as PgError
   if (!(err instanceof Error)) return new Error(String(e))
@@ -53,7 +49,7 @@ function pgError(e: unknown, sql?: string): Error {
     const line = sql.slice(0, pos).split('\n').length
     parts.push(t('위치: {line}번째 줄', { line }))
   }
-  // code는 남긴다 (연결이 끊긴 오류인지 볼 때)
+  // Keep code (used to detect dropped-connection errors)
   return Object.assign(new Error(parts.join('\n')), { code: (err as { code?: string }).code })
 }
 
@@ -85,7 +81,7 @@ export class PgSession extends Session {
     client.on('end', die)
   }
 
-  /** 모르는 타입 번호는 한 번 물어보고 기억 */
+  /** Unknown type OIDs are looked up once and cached */
   private async columnsOf(fields: Field[]): Promise<ResultColumn[]> {
     const unknown = [...new Set(fields.map((f) => f.dataTypeID).filter((id) => !this.typeNames.has(id)))]
     if (unknown.length) {
@@ -93,7 +89,7 @@ export class PgSession extends Session {
         const r = await this.client.query({ text: 'SELECT oid, format_type(oid, NULL) FROM pg_type WHERE oid = ANY($1::oid[])', values: [unknown], rowMode: 'array' })
         for (const row of r.rows as unknown[][]) this.typeNames.set(Number(row[0]), String(row[1]))
       } catch {
-        // 이름을 몰라도 결과는 보여 준다
+        // Show results even if type names are unknown
       }
     }
     return fields.map((f) => ({ name: f.name, type: this.typeNames.get(f.dataTypeID) ?? String(f.dataTypeID) }))
@@ -165,7 +161,6 @@ export class PgSession extends Session {
     }
   }
 
-  /** 다른 연결을 잠깐 열어 pg_cancel_backend */
   async cancel(): Promise<void> {
     const pid = (this.client as unknown as { processID?: number }).processID
     if (!pid) return
@@ -200,10 +195,9 @@ async function tableOid(s: Session, ref: TableRef): Promise<number> {
   return Number(r.rows[0][0])
 }
 
-/** serial 열의 기본값 nextval('시퀀스'::regclass) */
 const SERIAL = /^nextval\('((?:[^']|'')+)'::regclass\)$/
 
-/** 열 정보 + IDENTITY 종류('a' 항상 / 'd' 기본값으로 / '' 아님) */
+/** Column info + IDENTITY kind ('a' always / 'd' by default / '' none) */
 async function pgColumns(s: Session, ref: TableRef): Promise<(ColumnInfo & { identity: string })[]> {
   const r = await s.query(
     `SELECT a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull, pg_get_expr(d.adbin, d.adrelid),
@@ -293,7 +287,7 @@ export const postgresDriver: DriverModule = {
       return `${mat ? 'CREATE MATERIALIZED VIEW' : 'CREATE OR REPLACE VIEW'} ${name} AS\n${str(r.rows[0]?.[0]).trim().replace(/;$/, '')};`
     }
     const cols = await pgColumns(s, ref)
-    // 자동 번호: IDENTITY는 GENERATED … AS IDENTITY로, serial은 시퀀스를 먼저 만들고 표에 묶는다. 계산 열은 GENERATED … STORED
+    // Auto numbering: IDENTITY as GENERATED … AS IDENTITY; serial creates the sequence first and ties it to the table; computed columns as GENERATED … STORED
     const seqs: { seq: string; col: string }[] = []
     const lines = cols.map((c) => {
       let extra = c.default !== null ? ' DEFAULT ' + c.default : ''
@@ -475,7 +469,7 @@ export const postgresDriver: DriverModule = {
   },
 
   async extras(s, _db, schema) {
-    // 확장 기능이 넣은 함수는 빼고. prokind: f 함수, p 프로시저 (PostgreSQL 11+)
+    // Exclude extension-created functions. prokind: f function, p procedure (PostgreSQL 11+)
     const fn = await s.query(
       `SELECT p.oid::text, p.proname, pg_get_function_identity_arguments(p.oid), p.prokind
        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -493,7 +487,7 @@ export const postgresDriver: DriverModule = {
       `SELECT c.oid::text, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'S' ORDER BY c.relname`,
       [schema],
     )
-    // 사용자 타입(열거·복합·범위)·도메인 — 표가 만든 행 타입·확장이 넣은 것은 빼고
+    // User types (enum/composite/range) and domains; excludes table row types and extension-created ones
     const ty = await s.query(
       `SELECT t.oid::text, t.typname, t.typtype FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
        WHERE n.nspname = $1 AND (t.typtype IN ('e', 'r', 'd') OR (t.typtype = 'c' AND (SELECT c.relkind FROM pg_class c WHERE c.oid = t.typrelid) = 'c'))
@@ -568,7 +562,7 @@ export const postgresDriver: DriverModule = {
        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.col WHERE c.conrelid = $1::oid AND c.contype = 'p' ORDER BY k.n`,
       [oid],
     )
-    // 기본 키·배제 제약의 인덱스는 빼고, UNIQUE 제약은 제약으로 표시. 식·조건 인덱스는 원래 문장을 같이
+    // Skip PK/exclusion constraint indexes; UNIQUE constraints shown as constraints; expression/partial indexes carry their original statement
     const ix = await s.query(
       `SELECT ic.relname, i.indisunique, a.attname, EXISTS (SELECT 1 FROM pg_constraint u WHERE u.conindid = i.indexrelid AND u.contype = 'u'),
          CASE WHEN i.indexprs IS NOT NULL OR i.indpred IS NOT NULL THEN pg_get_indexdef(i.indexrelid) END

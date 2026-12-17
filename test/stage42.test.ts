@@ -1,4 +1,3 @@
-// 4-2단계 (서버 없이): ~/.ssh/config 읽기 · SSH 에이전트 주소 · 시험 데이터(생성기·SQLite에 넣기) · 쿼리 빌더 SQL(SQLite에서 실행) · 저장한 작업
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -72,7 +71,7 @@ Host *
     const db = resolveSshHost(blocks, 'db-main')
     expect(db).toMatchObject({ host: 'db.internal', user: 'admin' })
     expect(db.jumps.map((j) => j.host)).toEqual(['bastion.example.com', '10.0.0.5'])
-    // deep → db-main(→ bastion, inner의 경유) : db-main 자신의 ProxyJump(bastion,inner)가 먼저
+    // deep -> db-main (via bastion, inner): db-main's own ProxyJump (bastion, inner) comes first
     expect(resolveSshHost(blocks, 'deep').jumps.map((j) => j.host)).toEqual(['bastion.example.com', '10.0.0.5', 'db.internal'])
     expect(resolveSshHost(blocks, 'legacy').proxyCommand).toBe(true)
   })
@@ -181,7 +180,7 @@ describe('fake data generator', () => {
         return { rows: 200, seed: 9, locale: 'ko', columns: d.columns.map((c) => guessGen('sqlite', c, { fk: fks.has(c.name), unique: uq.has(c.name), pk: d.primaryKey.length === 1 && d.primaryKey[0] === c.name })) }
       }
       const cust = await plan('customers')
-      // INTEGER PRIMARY KEY는 rowid라 자동 증가로 보일 수 있다 → 순번으로
+      // INTEGER PRIMARY KEY is a rowid alias and may look auto-increment, so force a sequence
       cust.columns = cust.columns.map((c) => (c.column === 'id' ? { ...c, kind: 'sequence', min: '1' } : c))
       expect(await insertFake(mod, s, { db: 'main', schema: '', table: 'customers' }, cust, () => false)).toBe(200)
       const ids = (await s.query('SELECT MIN(id), MAX(id), COUNT(DISTINCT email) FROM customers WHERE id > 7')).rows[0]
@@ -194,7 +193,6 @@ describe('fake data generator', () => {
       const orphan = await s.query('SELECT COUNT(*) FROM orders o LEFT JOIN customers c ON c.id = o.customer_id WHERE c.id IS NULL')
       expect(orphan.rows[0][0]).toBe(0)
       expect((await s.query("SELECT COUNT(*) FROM orders WHERE status IN ('new', 'active', 'done')")).rows[0][0]).toBe(200)
-      // 참조 표가 비면 알려 줌
       await s.exec('CREATE TABLE empty_p (id INTEGER PRIMARY KEY)')
       await s.exec('CREATE TABLE child (id INTEGER PRIMARY KEY, p INTEGER REFERENCES empty_p(id))')
       await expect(insertFake(mod, s, { db: 'main', schema: '', table: 'child' }, await plan('child'), () => false)).rejects.toThrow(/비어 있어서/)
@@ -246,7 +244,6 @@ describe('query builder', () => {
     ].join('\n'))
     expect(buildQuery('mssql', m)).toMatch(/^SELECT TOP \(10\) \[c\]\.\[city\]/)
     expect(buildQuery('oracle', { ...m, tables: m.tables.map((x) => ({ ...x, ref: { db: '', schema: 'APP', table: x.ref.table } })) })).toMatch(/SUM\("o"\."total"\) "sum total"[\s\S]*FROM "APP"\."orders" "o"[\s\S]*FETCH FIRST 10 ROWS ONLY$/)
-    // 이어지지 않은 표는 CROSS JOIN, 아무 열도 안 고르면 모든 열
     const cross = buildQuery('sqlite', { ...emptyModel(), tables: [{ alias: 'a', ref: ref('t1'), x: 0, y: 0 }, { alias: 'b', ref: ref('t2'), x: 0, y: 0 }] })
     expect(cross).toBe('SELECT "a".*,\n       "b".*\nFROM "main"."t1" "a"\nCROSS JOIN "main"."t2" "b"')
     expect(buildQuery('sqlite', emptyModel())).toBe('')
@@ -300,7 +297,6 @@ describe('saved tasks', () => {
       expect(saved.id).toMatch(/^[\w-]{8,}$/)
       expect(store.tasks()).toHaveLength(1)
       store.saveTask({ ...saved, lastRun: { at: 1, ok: true, message: 'ok', ms: 3 } })
-      // 이름을 바꿔 저장해도 마지막 실행은 남는다
       store.saveTask({ ...saved, name: '새 이름' })
       expect(store.tasks()[0]).toMatchObject({ name: '새 이름', lastRun: { ok: true } })
       store.deleteTask(saved.id)

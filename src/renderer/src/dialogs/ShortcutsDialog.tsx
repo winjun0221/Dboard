@@ -1,4 +1,3 @@
-// 도움말 › 단축키
 import { Keyboard } from 'lucide-react'
 import { Dialog } from '../components/Dialog'
 import { tk, t } from '../i18n'

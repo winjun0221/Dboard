@@ -1,4 +1,4 @@
-// SQL 편집기 (CodeMirror 6): 방언별 문법 색칠, 표·열 자동 완성(입력하면 뜨고 Tab·Enter로 넣기), Ctrl+Enter 실행, Alt+X 스크립트 실행
+// SQL editor (CodeMirror 6): per-dialect highlighting, table/column autocomplete (Tab or Enter to accept), Ctrl+Enter runs, Alt+X runs the script
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react'
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
@@ -18,7 +18,6 @@ import { nosqlLanguage } from './nosqlComplete'
 import { columnCompletion, templateCompletion } from './sqlComplete'
 import { t } from '../i18n'
 
-/** 마우스 아래 이름 (따옴표·점 포함: "s"."t", [dbo].[t], `t`) */
 function nameAt(view: EditorView, pos: number): string | null {
   const line = view.state.doc.lineAt(pos)
   const text = line.text
@@ -32,16 +31,14 @@ function nameAt(view: EditorView, pos: number): string | null {
   return w || null
 }
 
-/** 표 이름 위에 올렸을 때 보여 줄 것 */
 export interface NameInfo {
   title: string
   columns: { name: string; type: string; pk: boolean }[]
 }
 
-// ClickHouse는 따옴표(`)·# 주석이 MySQL과 같고, DuckDB는 PostgreSQL에 가깝다
+// ClickHouse uses the same backtick quoting and # comments as MySQL; DuckDB is close to PostgreSQL
 const DIALECT: Record<Exclude<DriverKind, 'redis' | 'mongodb'>, SQLDialect> = { sqlite: SQLite, mysql: MySQL, mariadb: MariaSQL, postgres: PostgreSQL, mssql: MSSQL, oracle: PLSQL, clickhouse: MySQL, duckdb: PostgreSQL, files: PostgreSQL, firebird: StandardSQL }
 
-/** 방언 + 자동 완성(lang-sql: 표·키워드·표.열 / 우리 것: 문장에 나온 표의 열) */
 const language = (driver: DriverKind, schema?: Record<string, string[]>) =>
   driver === 'redis' || driver === 'mongodb'
     ? nosqlLanguage(driver, schema)
@@ -51,7 +48,7 @@ const language = (driver: DriverKind, schema?: Record<string, string[]>) =>
       DIALECT[driver].language.data.of({ autocomplete: templateCompletion(dialectOf(driver)) }),
       ]
 
-// 색은 CSS 변수로 (밝은·어두운 화면에 맞춰 styles.css에서 정함)
+// Colors are CSS variables (set per light/dark theme in styles.css)
 const highlight = HighlightStyle.define([
   { tag: tags.keyword, color: 'var(--syn-kw)', fontWeight: '600' },
   { tag: [tags.string, tags.special(tags.string)], color: 'var(--syn-str)' },
@@ -75,7 +72,7 @@ const theme = EditorView.theme({
   '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': { backgroundColor: 'var(--sel-bg) !important' },
   '.cm-selectionMatch': { backgroundColor: 'var(--accent-soft)' },
   '&.cm-focused .cm-matchingBracket': { backgroundColor: 'var(--accent-soft)', outline: '1px solid var(--accent)' },
-  // 대화 상자(.dialog-backdrop z-index 200) 아래로
+  // Stay below dialogs (.dialog-backdrop z-index 200)
   '.cm-tooltip': { zIndex: '150', backgroundColor: 'var(--surface)', border: '1px solid var(--line)', borderRadius: '8px', boxShadow: 'var(--shadow)', overflow: 'hidden' },
   '.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--mono)', fontSize: '12px', maxHeight: '16em' },
   '.cm-tooltip-autocomplete > ul > li': { padding: '2px 10px 2px 4px', lineHeight: '1.6' },
@@ -91,22 +88,19 @@ const theme = EditorView.theme({
 export interface SqlEditorHandle {
   view(): EditorView | null
   text(): string
-  /** 고른 부분 (없으면 '') */
   selection(): { from: number; to: number; text: string }
   cursor(): number
   insert(text: string): void
   setText(text: string): void
   focus(): void
-  /** 자동 완성 목록 닫기 */
   closePopups(): void
-  /** 서버 검사(SQL 검사) 결과를 밑줄로 — 글을 고치면 사라진다 */
+  /** Underline results from server-side SQL checks; cleared when the text changes */
   setServerIssues(issues: LintIssue[]): void
 }
 
 export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeholder, onChange, onRun, onRunScript, onFormat, onExplain, onSave, onOpenName, onHoverName, handle }: {
   initial: string
   driver: DriverKind
-  /** 자동 완성용 표 → 열 */
   schema?: Record<string, string[]>
   fontSize: number
   readOnly?: boolean
@@ -114,13 +108,11 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
   onChange?: (text: string) => void
   onRun?: () => void
   onRunScript?: () => void
-  /** Ctrl+Shift+F 정렬, Ctrl+Shift+E 실행 계획 */
+  /** Ctrl+Shift+F format, Ctrl+Shift+E explain plan */
   onFormat?: () => void
   onExplain?: () => void
   onSave?: (as: boolean) => void
-  /** Ctrl+클릭한 이름이 표면 열고 true */
   onOpenName?: (name: string) => boolean
-  /** 이름 위에 마우스를 올리면 열 목록 (표가 아니면 null) */
   onHoverName?: (name: string) => Promise<NameInfo | null>
   handle?: Ref<SqlEditorHandle>
 }) {
@@ -130,7 +122,7 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
   const size = useRef(new Compartment())
   const ro = useRef(new Compartment())
   const cb = useRef({ onChange, onRun, onRunScript, onFormat, onExplain, onSave, onOpenName, onHoverName })
-  // 밑줄 검사: 탐색기 정보(schema)로 없는 표·열 + 서버 검사 결과
+  // Underline check: tables/columns missing from the explorer info (schema), plus server check results
   const lintInfo = useRef({ driver, schema })
   lintInfo.current = { driver, schema }
   const serverIssues = useRef<LintIssue[]>([])
@@ -153,7 +145,6 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
           bracketMatching(),
           closeBrackets(),
           autocompletion({ activateOnTyping: true, icons: true }),
-          // Ctrl+클릭: 표 데이터 열기
           EditorView.domEventHandlers({
             mousedown(e, view) {
               if (!(e.ctrlKey || e.metaKey) || e.button !== 0 || !cb.current.onOpenName) return false
@@ -164,7 +155,6 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
               return true
             },
           }),
-          // 표 이름 위: 열 목록
           hoverTooltip(async (view, pos) => {
             const fn = cb.current.onHoverName
             const name = fn ? nameAt(view, pos) : null
@@ -201,7 +191,7 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
           theme,
           placeholder ? placeholderExt(placeholder) : [],
           Prec.highest(keymap.of([
-            // 실행하면 자동 완성 목록은 닫는다 (뜬 채로 남아 다른 화면 위에 겹치지 않게)
+            // Running closes the completion list so it does not linger over other screens
             { key: 'Mod-Enter', run: (v) => { closeCompletion(v); cb.current.onRun?.(); return true } },
             { key: 'Alt-x', run: (v) => { closeCompletion(v); cb.current.onRunScript?.(); return true } },
             { key: 'Alt-X', run: (v) => { closeCompletion(v); cb.current.onRunScript?.(); return true } },
@@ -210,7 +200,7 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
             { key: 'Mod-s', run: (v) => { closeCompletion(v); cb.current.onSave?.(false); return !!cb.current.onSave } },
             { key: 'Mod-Shift-s', run: (v) => { closeCompletion(v); cb.current.onSave?.(true); return !!cb.current.onSave } },
           ])),
-          // 자동 완성 목록이 떠 있으면 Tab으로 넣기, 아니면 들여쓰기
+          // Tab accepts a completion when the list is open, otherwise indents
           keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, { key: 'Tab', run: acceptCompletion }, indentWithTab]),
           lang.current.of(language(driver, schema)),
           size.current.of(EditorView.theme({ '&': { fontSize: fontSize + 'px' } })),
@@ -237,7 +227,7 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
       v.destroy()
       view.current = null
     }
-    // 처음 한 번만 만든다 (바뀌는 설정은 아래에서 다시 맞춤)
+    // Created only once; changing settings are applied below
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -253,14 +243,12 @@ export function SqlEditor({ initial, driver, schema, fontSize, readOnly, placeho
     view.current?.dispatch({ effects: ro.current.reconfigure([EditorState.readOnly.of(!!readOnly), EditorView.editable.of(!readOnly)]) })
   }, [readOnly])
 
-  // 읽기 전용(DDL 보기 등)은 바깥 글이 바뀌면 따라간다
   useEffect(() => {
     const v = view.current
     if (!v || !readOnly) return
     if (v.state.doc.toString() !== initial) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: initial } })
   }, [initial, readOnly])
 
-  // 탐색기 정보가 바뀌면 다시 검사
   useEffect(() => {
     if (view.current) forceLinting(view.current)
   }, [schema, driver])

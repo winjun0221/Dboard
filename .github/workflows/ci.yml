@@ -1,6 +1,4 @@
-# push·풀 리퀘스트마다
-#  - Windows: 타입 검사 → 테스트(SQL 나누기·CSV·SQLite·번역) → 빌드
-#  - Linux: Docker로 MySQL·MariaDB·PostgreSQL·SQL Server·SSH 서버를 올려 실제 서버 테스트
+# Windows: typecheck, unit tests, build. Linux: tests against real DB servers in Docker
 name: CI
 
 on:
@@ -12,7 +10,7 @@ jobs:
   test:
     runs-on: windows-latest
     env:
-      # 테스트·빌드에는 Electron 실행 파일이 필요 없음 (설치 파일 빌드는 release.yml)
+      # Tests and build don't need the Electron binary (installers are built in release.yml)
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v7

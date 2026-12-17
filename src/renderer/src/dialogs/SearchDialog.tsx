@@ -1,4 +1,4 @@
-// 전체 검색: 이름(표·뷰·열·프로시저 등, 지금 DB 또는 모든 DB)과 데이터(스키마의 표마다 글 열에 그 값이 든 행 수). 대화 상자라 useWs 금지
+// Global search: names (tables, views, columns, procedures, ... in this DB or all DBs) and data (rows with the value in text columns of each table in the schema). Dialog, so no useWs
 import { useState, type ReactNode } from 'react'
 import { Columns3, Database, Eye, FileSearch, Globe, Link2, ListOrdered, LoaderCircle, Package, Puzzle, Shapes, Search, Square, SquareFunction, Table2, Workflow, Zap } from 'lucide-react'
 import { likeCond, literal, quoteIdent } from '../../../shared/dialect'
@@ -63,8 +63,7 @@ export function SearchDialog({ conn, db, schema, ensureConnected, openTable, ope
   }
 
   const openData = (h: DataHit) => {
-    // 그 값이 든 행만 보이게 조건을 걸어 연다
-    // 찾을 때와 같은 모양: %·_·\는 글자 그대로 (ESCAPE '\')
+    // Same pattern as the search: %, _ and \ are literal (ESCAPE)
     const pat = literal(d, '%' + text.trim().replace(/[\\%_]/g, (c) => '\\' + c) + '%')
     const filter = h.columns.map((c) => likeCond(d, quoteIdent(d, c), pat)).join(' OR ')
     onClose()
@@ -103,7 +102,7 @@ export function SearchDialog({ conn, db, schema, ensureConnected, openTable, ope
         <button type="button" className={mode === 'names' ? 'on' : ''} onClick={() => setMode('names')}><Search />{t('이름')}</button>
         <button type="button" className={mode === 'data' ? 'on' : ''} onClick={() => setMode('data')}><Database />{t('데이터')}</button>
       </div>
-      {/* 대화 상자 자체가 form이라 안에 form을 또 두면 Enter가 화면을 다시 불러온다 → Enter는 직접 받는다 */}
+      {/* The dialog itself is a form, and a nested form would make Enter reload the page, so handle Enter manually */}
       <div className="search-bar">
         <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void run() } }} placeholder={mode === 'names' ? t('표·뷰·열·프로시저 이름') : t('찾을 값 (글 열에서)')} data-autofocus spellCheck={false} />
         <button type="button" className="btn primary" disabled={!text.trim() || !!busy} onClick={() => void run()}>{busy ? <LoaderCircle className="spin" /> : <Search />}{t('찾기')}</button>

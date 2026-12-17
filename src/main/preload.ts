@@ -1,5 +1,5 @@
-// 화면(window.api)에 열어 주는 기능. Node·Electron 자체는 화면에 노출하지 않는다(contextIsolation + sandbox).
-// 메서드 이름 = IPC 채널 이름 (shared/types.ts의 API_METHODS, main.ts의 handlers와 같은 목록)
+// API exposed to the renderer (window.api); Node and Electron themselves are not exposed (contextIsolation + sandbox).
+// Method name = IPC channel name (same list as API_METHODS in shared/types.ts and handlers in main.ts)
 import { contextBridge, ipcRenderer } from 'electron'
 import { API_METHODS, type Api } from '../shared/types'
 

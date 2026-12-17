@@ -61,12 +61,11 @@ describe('store', () => {
     const raw = fs.readFileSync(path.join(dir, 'connections.json'), 'utf8')
     expect(raw).not.toContain('p@ss')
     expect(store.secrets(info.id).password).toBe('p@ss-비밀')
-    // 안 보낸 칸은 그대로, 빈 글자는 지움
+    // Omitted field keeps the value, empty string clears it
     store.save({ ...store.config(info.id), name: 'renamed' }, {})
     expect(store.secrets(info.id).password).toBe('p@ss-비밀')
     store.save(store.config(info.id), { password: '' })
     expect(store.secrets(info.id).password).toBeUndefined()
-    // 저장 끄면 지움
     store.save(store.config(info.id), { password: 'x' })
     store.save({ ...store.config(info.id), savePassword: false }, {})
     expect(store.list()[0].saved.password).toBe(false)

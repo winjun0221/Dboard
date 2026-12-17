@@ -1,4 +1,3 @@
-// Firebird 조각 (서버 없이): 문장 나누기(SET TERM·PSQL), 설계 SQL, 사용자 SQL, 타입 바꾸기, 트리거 종류, 트랜잭션 옵션
 import { describe, expect, it } from 'vitest'
 import { ISOLATION_READ_COMMITTED, ISOLATION_REPEATABLE_READ, ISOLATION_SERIALIZABLE } from 'node-firebird'
 import { firebirdStatement, firebirdTxOptions, triggerEvent } from '../src/main/drivers/firebird'
@@ -39,7 +38,7 @@ describe('firebird statements', () => {
     expect(out[0]).toBe('CREATE TABLE t (id INT)')
     expect(out[1]).toMatch(/^CREATE PROCEDURE p AS[\s\S]*WHILE \(n < 3\) DO n = n \+ 1;\nEND$/)
     expect(out[2]).toBe('INSERT INTO t VALUES (1)')
-    // 문장 뒤 주석은 다음 문장에 붙는다 (다른 DB와 같음)
+    // A comment after a statement attaches to the next statement (same as other DBs)
     expect(out[3]).toMatch(/EXECUTE BLOCK RETURNS \(v INT\) AS BEGIN v = 1; SUSPEND; END$/)
     expect(out[4]).toBe("SELECT 'a;b' FROM RDB$DATABASE")
   })
@@ -127,7 +126,6 @@ describe('firebird SQL generation', () => {
       'ALTER TABLE "ITEMS" ALTER COLUMN "ID" DROP IDENTITY',
       'ALTER TABLE "ITEMS" ADD "QTY" INTEGER DEFAULT 0 NOT NULL',
     ]))
-    // 이미 있는 열을 IDENTITY로는 못 바꾼다 · 표 이름은 못 바꾼다 · RESTRICT 없음
     const ident: TableDesign = JSON.parse(JSON.stringify(before))
     Object.assign(ident.columns[1], { autoIncrement: true, default: '' })
     expect(() => designSql('firebird', place, before, ident)).toThrow(/IDENTITY/)

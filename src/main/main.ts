@@ -1,4 +1,4 @@
-// Electron 메인 프로세스: 창, 화면과 주고받는 기능(IPC), 앱 설정, 파일 고르기·저장 창
+// Electron main process: window, IPC with the renderer, app settings, file open/save dialogs
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, safeStorage, shell, type IpcMainInvokeEvent } from 'electron'
 import { configureEngines, engineStatus, installDuckdb } from './engines'
 import fs from 'node:fs'
@@ -42,15 +42,15 @@ import { errorMessage } from './errors'
 const DEV_URL = process.env.VITE_DEV_SERVER_URL
 let win: BrowserWindow | null = null
 
-// 테스트(scripts/e2e.mjs)는 설정 폴더를 따로 써서 사용자의 접속 정보·설정을 건드리지 않는다
+// Tests (scripts/e2e.mjs) use a separate settings folder so the user's connections and settings stay untouched
 if (process.env.DBOARD_USER_DATA) app.setPath('userData', process.env.DBOARD_USER_DATA)
-// 화면 시험(e2e): 다른 창에 가려져도 그리기(requestAnimationFrame)가 멈추지 않게 — 끌기 자동 넘김·툴팁 시험이 흔들리지 않도록
+// e2e: keep drawing (requestAnimationFrame) when covered by other windows, so drag auto-scroll and tooltip tests stay stable
 const E2E = process.env.DBOARD_E2E === '1'
 if (E2E) app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion')
 const FORCED_THEME = process.env.DBOARD_THEME === 'dark' || process.env.DBOARD_THEME === 'light' ? process.env.DBOARD_THEME : null
 
-// 한 번에 하나만 켠다. 이미 켜져 있으면 그 창을 앞으로 가져오고 이 프로세스는 끝낸다.
-// (둘이 같이 켜져 있으면 업데이트 설치가 막히고 접속 정보 파일을 서로 덮어쓴다. 잠금은 설정 폴더 기준)
+// Single instance only: focus the existing window and exit this process.
+// Two instances block update install and overwrite each other's connection file (the lock is per settings folder)
 const firstInstance = app.requestSingleInstanceLock()
 if (!firstInstance) app.quit()
 app.on('second-instance', () => {
@@ -60,8 +60,8 @@ app.on('second-instance', () => {
   win.focus()
 })
 
-// Windows: DPAPI(현재 사용자 계정 키)로 암호화. 다른 사용자·PC에서는 풀 수 없다
-// 마스터 비밀번호가 켜져 있으면 그 위에 한 겹 더 (master.ts)
+// Windows: encrypted with DPAPI (current user's key); can't be decrypted by other users or PCs.
+// With a master password enabled, one more layer on top (master.ts)
 const master = new MasterLock(app.getPath('userData'), {
   available: () => safeStorage.isEncryptionAvailable(),
   encrypt: (s) => safeStorage.encryptString(s).toString('base64'),
@@ -69,7 +69,7 @@ const master = new MasterLock(app.getPath('userData'), {
 })
 const store = new Store(app.getPath('userData'), master.crypto)
 
-// SQL Server Entra ID 브라우저 로그인 기억: 저장한 비밀번호와 같은 암호화(DPAPI, 마스터 비밀번호)로 앱 데이터 entra 폴더에
+// Remembered Entra ID browser logins (SQL Server): stored in the entra folder under app data with the same encryption as saved passwords (DPAPI, master password)
 const entraDir = () => path.join(app.getPath('userData'), 'entra')
 setTokenVault({
   read: (name) => {
@@ -90,8 +90,6 @@ setTokenVault({
 })
 const hostKeys = store.hostKeys()
 const manager = new Manager(hostKeys)
-
-// ───────── 앱 설정 ─────────
 
 const DEFAULT_SETTINGS: AppSettings = { theme: 'system', language: 'auto', zoom: 0, autoUpdate: true, maxRows: 500, pageSize: 200, editorFontSize: 13, confirmDangerous: true, queryParams: true, autoLockMinutes: 0 }
 
@@ -118,8 +116,7 @@ function applyTheme(s: AppSettings) {
   nativeTheme.themeSource = FORCED_THEME ?? s.theme
 }
 
-// ───────── 화면 배율 ─────────
-// 자동: 화면은 1440px 너비 기준. 창을 키우면 늘어난 너비의 절반만큼만 키운다(1920px ≈ 115%, 최대 125%).
+// Auto zoom: layout is designed for 1440px width; a larger window grows zoom by only half the extra width (1920px ≈ 115%, max 125%)
 
 const BASE_WIDTH = 1440
 const ZOOM_STEPS = [0.8, 0.9, 1, 1.1, 1.25, 1.4, 1.5, 1.75]
@@ -134,9 +131,8 @@ function applyZoom() {
   applyTitleBar(z)
 }
 
-// ───────── 제목 줄 ─────────
-// 창 테두리 없이 화면이 제목 줄(메뉴)을 그리고, 오른쪽 최소화·최대화·닫기 단추만 Windows가 그린다.
-// 색은 styles.css의 --chrome·--text-2와 같게, 높이는 .titlebar(36px) × 배율.
+// Frameless window: the renderer draws the title bar (menu), and Windows draws only the minimize/maximize/close buttons on the right.
+// Colors match --chrome and --text-2 in styles.css; height is .titlebar (36px) × zoom
 
 const TITLE_H = 36
 const CHROME = { light: { color: '#e9ebef', symbolColor: '#3d4451' }, dark: { color: '#1a1b1e', symbolColor: '#c3c7ce' } }
@@ -150,7 +146,7 @@ function applyTitleBar(zoom = win?.webContents.getZoomFactor() ?? 1) {
   try {
     win.setTitleBarOverlay(titleBarOverlay(zoom))
   } catch {
-    // 지원하지 않는 환경
+    // Unsupported environment
   }
 }
 
@@ -168,9 +164,6 @@ function zoomStep(dir: 1 | -1) {
   setZoom(next)
 }
 
-// ───────── 접속 ─────────
-
-/** PEM 개인 키가 암호로 잠겨 있는지 */
 function pemEncrypted(file: string): boolean {
   if (!file) return false
   try {
@@ -180,7 +173,7 @@ function pemEncrypted(file: string): boolean {
   }
 }
 
-/** 저장된 비밀 값 + 이번에 물어본 값. 모자라면 need에 이름 */
+/** Saved secrets + values prompted this time; names missing ones in need */
 function resolve(config: ConnectionConfig, saved: Partial<Record<SecretName, string>>, prompt: SecretsInput, strict: boolean): Resolved | { need: SecretName[] } {
   const need: SecretName[] = []
   const pick = (k: SecretName, required: boolean): string => {
@@ -192,7 +185,7 @@ function resolve(config: ConnectionConfig, saved: Partial<Record<SecretName, str
   }
   const file = isFileDriver(config.driver)
   const ssh = config.ssh.enabled && !file
-  // 키 파일에 암호가 걸려 있을 때만 묻는다
+  // Ask only when the key file is passphrase-protected
   const phrase = (k: SecretName, keyFile: string) => (prompt[k] !== undefined || saved[k] !== undefined || keyNeedsPassphrase(keyFile) ? pick(k, true) : '')
   const proxy = !file && config.proxy && config.proxy.type !== 'none' && config.proxy.host ? config.proxy : null
   const ssl = !file && config.ssl !== 'off' ? config.sslFiles : undefined
@@ -200,7 +193,7 @@ function resolve(config: ConnectionConfig, saved: Partial<Record<SecretName, str
   const r: Resolved = {
     config,
     password: pick('password', needsPassword(config)),
-    // 경유 서버는 이 PC에서 가까운 것부터 묻는다
+    // Jump hosts are asked in order starting from the one nearest this PC
     jumpSecrets: (ssh ? (config.ssh.jumps ?? []) : []).map((j) => ({
       password: pick(`jumpPassword:${j.id}`, j.auth === 'password'),
       passphrase: j.auth === 'key' ? phrase(`jumpPassphrase:${j.id}`, j.keyFile) : '',
@@ -208,7 +201,7 @@ function resolve(config: ConnectionConfig, saved: Partial<Record<SecretName, str
     sshPassword: pick('sshPassword', ssh && config.ssh.auth === 'password'),
     sshPassphrase: ssh && config.ssh.auth === 'key' ? phrase('sshPassphrase', config.ssh.keyFile) : '',
     proxyPassword: pick('proxyPassword', !!proxy?.user),
-    // 지갑 암호·키 암호: 저장했거나 이번에 넣었을 때, 또는 키 파일이 암호로 잠겨 있을 때
+    // Wallet/key passphrase: when saved or entered now, or when the key file is passphrase-protected
     sslPassphrase: sslKey && (prompt.sslPassphrase !== undefined || saved.sslPassphrase !== undefined || pemEncrypted(ssl?.wallet ? path.join(ssl.wallet, 'ewallet.pem') : (ssl?.key ?? ''))) ? pick('sslPassphrase', true) : '',
   }
   return need.length ? { need } : r
@@ -239,20 +232,17 @@ const EXPORT_FILTERS: Record<string, Electron.FileFilter[]> = {
   xml: [{ name: 'XML', extensions: ['xml'] }],
   txt: [{ name: t('글 (TXT)'), extensions: ['txt'] }],
 }
-/** 내보내기 파일 고르기 (형식에 맞는 확장자) */
 const saveExport = (title: string, name: string, o: { format: keyof typeof EXTENSIONS }) => saveAs(title, `${name}.${EXTENSIONS[o.format]}`, EXPORT_FILTERS[o.format])
 
-/** 읽기 전용 접속이면 막기 */
 function checkWritable(id: string, what: string) {
   if (manager.get(id).config.readOnly === true) throw new Error(t('읽기 전용 접속이라 {what} 수 없어요', { what }))
 }
 
-/** 값 보기로 불러올 칸 크기 (화면으로 보내므로 적당히) */
+/** Max cell size loaded for the value viewer (it is sent to the renderer) */
 const VALUE_LIMIT = 16 * 1024 * 1024
 const SQL_FILTER = [{ name: 'SQL', extensions: ['sql'] }]
 
-// ───────── SQL 스크립트 파일 ─────────
-// 스크립트 폴더(앱 데이터 아래 Scripts) 안의 파일과, 사용자가 고르는 창으로 연·저장한 파일(최근 목록)만 읽고 쓴다
+// Only files in the scripts folder (Scripts under app data) and files opened/saved via the user's file dialog (recent list) may be read or written
 
 const MAX_SCRIPT = 10 * 1024 * 1024
 const scriptsDir = () => path.join(app.getPath('userData'), 'Scripts')
@@ -311,31 +301,28 @@ function listScriptFiles(): ScriptEntry[] {
       const st = fs.statSync(p)
       out.push({ path: p, name: path.basename(p), folder: null, mtime: st.mtimeMs, size: st.size })
     } catch {
-      // 지워진 파일은 목록에서 뺀다
+      // Deleted files are dropped from the list
     }
   }
   return out
 }
 
-/** 진행 중인 데이터 옮기기와 취소 요청 (tabKey) */
+/** Running data transfers and pending cancel requests (tabKey) */
 const transfers = new Set<string>()
 const transferCancels = new Set<string>()
-/** 데이터 비교 결과 (적용·SQL 만들기에 쓴다, token별) */
+/** Data diff results, per token (used for apply and SQL generation) */
 const dataDiffs = new Map<string, { diff: DataDiff; connId: string }>()
-
-// ───────── IPC ─────────
 
 type Handlers = { [K in keyof Api]: (...args: unknown[]) => ReturnType<Api[K]> }
 
 const handlers: Handlers = {
-  // 접속 정보
   listConnections: async () => store.list(),
   saveConnection: async (c, s) => {
     const config = checkConfig(c)
     if (!config.name) throw new Error(t('이름을 적어 주세요'))
     if (config.id && !store.has(config.id)) throw new Error(t('접속 정보를 찾지 못했어요'))
     const info = store.save(config, checkSecrets(s))
-    // 고친 접속 정보는 다음 연결부터 쓰이게 끊는다
+    // Edited connection takes effect on the next connect, so disconnect now
     if (manager.isConnected(info.id)) await manager.disconnect(info.id)
     return info
   },
@@ -353,7 +340,7 @@ const handlers: Handlers = {
   exportConnections: async () => {
     const file = await saveAs(t('접속 목록 내보내기'), 'dboard-connections.json', [{ name: 'JSON', extensions: ['json'] }])
     if (!file) return null
-    // 비밀번호·SSH 비밀번호는 넣지 않는다 (가져온 쪽에서 연결할 때 묻는다)
+    // Passwords and SSH passwords are omitted (the importing side asks on connect)
     const list = store.list().map(({ saved: _saved, id: _id, ...c }) => c)
     fs.writeFileSync(file, JSON.stringify({ app: 'DBoard', version: 1, connections: list }, null, 2), 'utf8')
     return list.length
@@ -379,7 +366,7 @@ const handlers: Handlers = {
     const config = checkConfig(c)
     validateForConnect(config)
     const saved = config.id && store.has(config.id) ? store.secrets(config.id) : {}
-    // 시험에서는 비밀번호 저장을 꺼도 지금 입력한 값으로 해 본다
+    // Testing uses the values entered now even if saving passwords is off
     const r = resolve({ ...config, savePassword: true }, config.savePassword ? saved : {}, checkSecrets(s), false) as Resolved
     r.config = config
     const tmp = new Manager(hostKeys)
@@ -425,7 +412,7 @@ const handlers: Handlers = {
     }
     const r = await dialog.showSaveDialog(win!, { title: duck ? t('새 DuckDB 파일 만들기') : t('새 SQLite 파일 만들기'), defaultPath: path.join(app.getPath('documents'), duck ? 'new.duckdb' : 'new.db'), filters })
     if (r.canceled || !r.filePath) return null
-    // DuckDB는 처음 연결할 때 만든다 (빈 파일은 DuckDB 파일이 아니라서 미리 만들지 않음)
+    // DuckDB creates the file on first connect (an empty file isn't a valid DuckDB file, so don't pre-create it)
     if (!duck && !fs.existsSync(r.filePath)) new DatabaseSync(r.filePath).close()
     return r.filePath
   },
@@ -448,12 +435,11 @@ const handlers: Handlers = {
   },
   forgetHostKey: async (host, port) => hostKeys.forget(`${checkText(host, 255)}:${checkInt(port, 1, 65535)}`),
 
-  // 탐색기
   databases: async (id) => {
     const cid = checkConnId(id)
     const live = manager.get(cid)
     const r = await live.mod.databases(await live.metaSession(), metaOpts(cid))
-    // 접속 정보에 적은 DB는 시스템 DB(master 등)라도 보이게 (드라이버가 정한 이름으로 — Redis "7" → db7)
+    // Show the DB named in the connection even if it's a system DB (master etc.), using the driver's naming (Redis "7" → db7)
     const own = live.config.database ? live.defaultDb : ''
     if (own && !r.databases.includes(own)) r.databases.unshift(own)
     return r
@@ -556,7 +542,7 @@ const handlers: Handlers = {
       const { result, diff } = await compareData({ mod: la.mod, s: ss, ref: ra }, { mod: lb.mod, s: ds, ref: rb }, { key: names(ob.key), columns: names(ob.columns), sample: 100 }, () => transferCancels.has(key))
       const token = crypto.randomUUID()
       dataDiffs.set(token, { diff, connId: cb })
-      // 오래된 비교 결과는 버린다 (메모리)
+      // Drop old diff results (memory)
       while (dataDiffs.size > 4) dataDiffs.delete(dataDiffs.keys().next().value!)
       return { ...result, token }
     } finally {
@@ -669,7 +655,7 @@ const handlers: Handlers = {
       await dump.runStatements(await manager.editorSession(cid, key, d, checkName(schema)), live.mod.dialect, list)
       store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: null })
     } catch (e) {
-      // 오류 글에 비밀번호가 섞이지 않게
+      // Keep passwords out of error text
       const msg = hide(errorMessage(e))
       store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: msg })
       throw new Error(msg)
@@ -741,7 +727,7 @@ const handlers: Handlers = {
     if (!Array.isArray(statements) || statements.length === 0 || statements.length > 10_000) throw new Error(t('잘못된 요청'))
     const list = statements.map((x) => checkSql(x))
     const d = checkName(db)
-    // 따로 연결을 열어 실행하고 닫는다 (편집기 탭의 트랜잭션과 섞이지 않게)
+    // Separate connection, so it doesn't mix with the editor tab's transaction
     const key = `ddl-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
     const s = await manager.editorSession(cid, key, d, checkName(schema))
     const t0 = performance.now()
@@ -768,7 +754,7 @@ const handlers: Handlers = {
     const task = store.tasks().find((x) => x.id === checkId(id))
     if (!task) throw new Error(t('작업을 찾지 못했어요'))
     const run = await executeTask(task, checkTabKey(tabKey))
-    // 실행하는 동안 예약·이름을 바꿨을 수 있어서 지금 저장된 것에 결과만 붙인다
+    // Schedule/name may have changed while running, so attach only the result to what is saved now
     const fresh = store.tasks().find((x) => x.id === task.id)
     if (fresh) store.saveTask({ ...fresh, lastRun: run })
     return run
@@ -809,7 +795,7 @@ const handlers: Handlers = {
       return op
     })
     if (picked.some((o) => o.changes)) checkWritable(cid, t('유지 보수를 실행할'))
-    // 따로 연결 (편집기 탭의 트랜잭션과 섞이지 않게 · PostgreSQL VACUUM은 트랜잭션 밖에서만 된다)
+    // Separate connection (doesn't mix with the editor tab's transaction; PostgreSQL VACUUM only works outside a transaction)
     const s = await manager.editorSession(cid, key, r.db, r.schema)
     const out: MaintResult[] = []
     try {
@@ -834,13 +820,12 @@ const handlers: Handlers = {
     return out
   },
 
-  // SQL 편집기
   runSql: async (id, tabKey, db, schema, sql, maxRows, manual) => {
     const cid = checkConnId(id)
     const live = manager.get(cid)
     const text = checkSql(sql)
     const d = checkName(db)
-    // 읽기 전용: 바꾸는 문장은 실행하지 않는다 (SQL Server는 서버 설정이 없어서 여기서만 막힘)
+    // Read-only: statements that change data aren't run (SQL Server has no server-side setting, so it's blocked only here)
     if (live.config.readOnly === true && !isReadOnlyQuery(text, live.mod.dialect)) throw new Error(t('읽기 전용 접속이라 데이터나 구조를 바꾸는 문장은 실행할 수 없어요'))
     const s = await manager.editorSession(cid, checkTabKey(tabKey), d, checkName(schema))
     await s.setManualCommit(checkBool(manual ?? false) && features(live.mod.dialect).transactions)
@@ -873,7 +858,7 @@ const handlers: Handlers = {
     manager.get(cid)
     const text = checkSql(sql)
     const key = checkTabKey(tabKey).slice(0, 50) + '-check'
-    // 따로 연결: 편집기의 트랜잭션·설정과 섞이지 않게
+    // Separate connection: doesn't mix with the editor's transaction/settings
     const s = await manager.editorSession(cid, key, checkName(db), checkName(schema))
     try {
       return await checkStatements(s, text)
@@ -921,7 +906,6 @@ const handlers: Handlers = {
   history: async (search, limit) => store.history(checkText(search ?? '', 1000), checkInt(limit, 1, 1000)),
   clearHistory: async () => store.clearHistory(),
 
-  // 표 데이터
   tableData: async (id, ref, q) => ops.tableData(manager.get(checkConnId(id)), checkRef(ref), checkDataQuery(q)),
   countRows: async (id, ref, filter) => ops.countRows(manager.get(checkConnId(id)), checkRef(ref), checkText(filter ?? '', 100_000)),
   applyChanges: async (id, ref, changes) => {
@@ -932,7 +916,6 @@ const handlers: Handlers = {
     return ops.applyChanges(live, checkRef(ref), checkChanges(changes))
   },
 
-  // CSV
   saveCsv: async (name, columns, rows, o) => {
     if (!Array.isArray(columns) || !Array.isArray(rows) || rows.length > 2_000_000) throw new Error(t('잘못된 요청'))
     const cols = columns.map((c) => checkText(c, 1000))
@@ -949,7 +932,7 @@ const handlers: Handlers = {
     const cid = checkConnId(id)
     const text = checkSql(sql)
     const live = manager.get(cid)
-    // 다시 실행해서 전부 받으므로 읽기만 하는 문장만
+    // Re-runs the query to fetch everything, so only read-only statements
     if (!isReadOnlyQuery(text, dialectOf(live.config.driver))) throw new Error(t('SELECT처럼 읽기만 하는 문장만 다시 실행해서 내보낼 수 있어요'))
     const opts = checkCsvWrite(o)
     const file = await saveExport(t('내보내기'), checkText(name, 200), opts)
@@ -965,7 +948,7 @@ const handlers: Handlers = {
     if (!file) return null
     return { path: file, rows: await ops.exportTable(live, r, checkText(filter ?? '', 100_000), checkSort(order ?? []), file, { ...opts, table: opts.table || r.table }) }
   },
-  // SQL 덤프·SQL 파일 실행 (따로 연결을 열어 탐색기·편집기를 막지 않고, tabKey로 취소)
+  // SQL dump / SQL file run: separate connection so explorer and editor aren't blocked; cancel via tabKey
   exportDump: async (id, tabKey, db, schema, objects, o, name) => {
     const cid = checkConnId(id)
     const live = manager.get(cid)
@@ -1064,7 +1047,6 @@ const handlers: Handlers = {
     return ops.importCsv(manager.get(cid), checkRef(ref), checkPickedFile(file), checkImport(o))
   },
 
-  // 앱
   settings: async () => readSettings(),
   saveSettings: async (s) => {
     const next = normalizeSettings(s)
@@ -1079,7 +1061,7 @@ const handlers: Handlers = {
   lockState: async () => ({ enabled: master.enabled(), locked: master.locked() }),
   unlock: async (pw) => master.unlock(checkText(pw, 1024)),
   lockNow: async () => master.lock(),
-  // 마스터 비밀번호를 바꾸면 기억한 Entra ID 로그인은 풀 수 없게 되므로 지운다 (다음 연결 때 다시 로그인)
+  // Changing the master password makes remembered Entra ID logins undecryptable, so clear them (sign in again on next connect)
   setMasterPassword: async (pw, old) => {
     await master.setPassword(store, checkText(pw, 1024), checkText(old ?? '', 1024))
     forgetEntraLogins()
@@ -1104,21 +1086,22 @@ const handlers: Handlers = {
   },
 }
 
-/** 우리 화면에서 온 요청인지 확인 (다른 페이지가 실수로 열려도 기능을 못 쓰게) */
+/** Verify the request comes from our own renderer (so another page opened by mistake can't use these features) */
 function fromApp(e: IpcMainInvokeEvent): boolean {
   const url = e.senderFrame?.url ?? ''
   return DEV_URL ? url.startsWith(DEV_URL) : url.startsWith('file://')
 }
 
-/** 채널 이름 = 메서드 이름. 오류는 메시지만 깔끔하게 화면으로 ({ok:false, error}) */
+/** Calls refused while the master password is locked */
 const LOCKED_BLOCK = new Set<string>(['connect', 'testConnection', 'saveConnection', 'duplicateConnection', 'runTask', 'importConnections'])
 
+/** Channel name = method name. Errors reach the renderer as message only ({ok:false, error}) */
 function registerIpc() {
   for (const name of API_METHODS) {
     const fn = handlers[name] as (...args: unknown[]) => Promise<unknown>
     ipcMain.handle(name, async (e, ...args) => {
       if (!fromApp(e)) return { ok: false, error: t('허용되지 않은 요청') }
-      // 마스터 비밀번호로 잠겨 있으면 저장된 비밀 값을 쓰는 일(연결·저장)은 막는다
+      // While locked by the master password, block anything that uses saved secrets (connect/save)
       if (master.locked() && LOCKED_BLOCK.has(name)) return { ok: false, error: t('마스터 비밀번호로 잠겨 있어요. 먼저 풀어 주세요.') }
       try {
         return { ok: true, data: await fn(...args) }
@@ -1128,8 +1111,6 @@ function registerIpc() {
     })
   }
 }
-
-// ───────── 창 ─────────
 
 function createWindow() {
   win = new BrowserWindow({
@@ -1175,7 +1156,7 @@ function createWindow() {
     e.preventDefault()
   })
 
-  // 앱 화면 밖으로 이동 금지, 외부 링크(http/https)는 기본 브라우저로
+  // Block navigation away from the app; external http/https links open in the default browser
   win.webContents.on('will-navigate', (e, url) => {
     if (DEV_URL ? !url.startsWith(DEV_URL) : !url.startsWith('file://')) e.preventDefault()
   })
@@ -1188,9 +1169,9 @@ function createWindow() {
   else void win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'))
 }
 
-/** 저장한 작업 실행 (쓰는 접속은 이미 연결돼 있어야 한다). 실패도 결과로 돌려준다 */
+/** Runs a saved task (the connection it uses must already be connected); failures are returned as results too */
 async function executeTask(task: SavedTask, key: string): Promise<TaskRun> {
-  // 파일 이름의 {date} → 실행한 날짜·시각
+  // {date} in the file name → run date and time
   const now = new Date()
   const p2 = (n: number) => String(n).padStart(2, '0')
   const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`
@@ -1253,20 +1234,20 @@ async function executeTask(task: SavedTask, key: string): Promise<TaskRun> {
   return run
 }
 
-// ───────── 작업 예약 (앱이 켜져 있을 때만) ─────────
+// Task scheduling (only while the app is running)
 
 const appStarted = Date.now()
 const scheduledRunning = new Set<string>()
 
-/** 예약된 작업 중 때가 된 것을 실행: 접속이 안 돼 있으면 저장한 비밀번호로 연결했다가 끝나면 끊는다 */
+/** Runs scheduled tasks that are due: if not connected, connect with the saved password and disconnect afterwards */
 async function schedulerTick() {
   const now = Date.now()
   for (const task of store.tasks()) {
     const sch = task.schedule
     if (!sch || sch.kind === 'off' || scheduledRunning.has(task.id) || master.locked()) continue
-    // 놓친 실행을 켤 때 하지 않으면 앱을 켠 때부터 센다
+    // Without catch-up, missed runs are not made up: counting starts from app launch
     const base = Math.max(task.lastRun?.at ?? 0, task.savedAt ?? 0, sch.catchUp ? 0 : appStarted)
-    // 시험(e2e)에서는 "몇 분마다"를 초로 센다 (빨리 확인하려고)
+    // e2e counts "every N minutes" in seconds (for quick checks)
     const next = nextRun(sch, new Date(base), E2E && process.env.DBOARD_E2E_FAST_SCHEDULE === '1' ? 1000 : 60_000)
     if (!next || next.getTime() > now) continue
     scheduledRunning.add(task.id)
@@ -1298,33 +1279,32 @@ async function schedulerTick() {
 }
 
 app.whenReady().then(() => {
-  // SQL Server Entra ID 브라우저 로그인은 기본 브라우저로
+  // Entra ID browser login (SQL Server) opens in the default browser
   setBrowserOpener((url) => shell.openExternal(url))
-  // SQL Server Windows 인증의 네이티브 파일: 설치본은 resources/native, 개발 중에는 node_modules
+  // Native file for SQL Server Windows auth: resources/native when installed, node_modules in development
   setSspiBindingPath(app.isPackaged ? path.join(process.resourcesPath, 'native', 'kerberos.node') : path.join(app.getAppPath(), 'node_modules', 'kerberos', 'build', 'Release', 'kerberos.node'))
   if (!firstInstance) return
   const s = readSettings()
   setLang(resolveLang(s.language, app.getLocale()))
   applyTheme(s)
   zoomSetting = s.zoom
-  // DuckDB 엔진은 앱 데이터 폴더에 받아 둔다 (시험(e2e)에서만 받을 곳을 바꿀 수 있다)
+  // DuckDB engine is downloaded into the app data folder (only e2e may change the source)
   configureEngines({
     dir: path.join(app.getPath('userData'), 'engines'),
     ...(E2E && process.env.DBOARD_DUCKDB_URL && process.env.DBOARD_DUCKDB_SHA512 ? { source: { url: process.env.DBOARD_DUCKDB_URL, integrity: process.env.DBOARD_DUCKDB_SHA512 } } : {}),
   })
-  // SQLite는 작업 스레드에서 (오래 걸리는 쿼리가 창을 멈추지 않게)
+  // SQLite runs in a worker thread so long queries don't freeze the window
   try {
     setSqliteWorkerCode(fs.readFileSync(path.join(__dirname, 'sqlite-worker.cjs'), 'utf8'))
   } catch {
     setSqliteWorkerCode(null)
   }
-  // 기본 메뉴를 없앤다: 메뉴의 단축키(Ctrl+C 복사, Ctrl+W 창 닫기 등)가 화면보다 먼저 키를 가로채서
-  // 결과 표 복사·탭 닫기가 안 됐다. 글 칸의 복사·붙여 넣기는 Windows에서 메뉴 없이도 된다.
+  // Remove the default menu: its accelerators (Ctrl+C copy, Ctrl+W close window, etc.) intercepted keys before the renderer, breaking result-grid copy and tab close. Text-field copy/paste still works on Windows without the menu
   Menu.setApplicationMenu(null)
   registerIpc()
   createWindow()
   updater.initUpdater(() => readSettings())
-  // 작업 예약: 30초마다 때가 된 작업을 찾는다 (시험(e2e)은 빨리 보려고 3초마다)
+  // Scheduler: look for due tasks every 30s (every 3s in e2e)
   if (process.platform === 'win32') app.setAppUserModelId('app.dboard.desktop')
   setTimeout(() => void schedulerTick(), E2E ? 1000 : 5000)
   setInterval(() => void schedulerTick(), E2E ? 3000 : 30_000)
@@ -1338,7 +1318,7 @@ app.on('before-quit', (e) => {
   if (quitting) return
   quitting = true
   e.preventDefault()
-  // 열린 연결을 닫고 끝낸다 (오래 걸리면 2초 뒤 그냥 끝냄)
+  // Close open connections and quit (after 2s regardless if it takes too long)
   void Promise.race([manager.disconnectAll(), new Promise((r) => setTimeout(r, 2000))]).finally(() => app.quit())
 })
 

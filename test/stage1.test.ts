@@ -1,4 +1,3 @@
-// 수동 커밋 · 읽기 전용 · 실행 계획 · 외래 키 · 칸 값 전체 · 내보내기 형식 (SQLite. 서버 DB는 stage1-servers.test.ts)
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -43,7 +42,6 @@ describe('manual commit', () => {
     const s = await m.editorSession('db', 'ed', 'main', '')
     await s.setManualCommit(true)
     await s.runManaged("INSERT INTO parent VALUES (3, 'p3')", 10)
-    // 다른 연결에서는 아직 안 보인다
     expect(await count('SELECT COUNT(*) FROM parent')).toBe(2)
     await s.endTransaction(true)
     expect(await count('SELECT COUNT(*) FROM parent')).toBe(3)
@@ -68,7 +66,6 @@ describe('manual commit', () => {
     await s.runManaged("INSERT INTO parent VALUES (5, 'p5')", 10)
     await s.runManaged('COMMIT', 10)
     expect(await count('SELECT COUNT(*) FROM parent')).toBe(3)
-    // 다음 문장은 새 트랜잭션에서
     await s.runManaged('DELETE FROM parent WHERE id = 5', 10)
     await s.endTransaction(false)
     expect(await count('SELECT COUNT(*) FROM parent')).toBe(3)
@@ -167,7 +164,7 @@ describe('export formats', () => {
     expect(sheet).toContain('<c s="1" t="inlineStr"><is><t xml:space="preserve">id</t></is></c>')
     expect(sheet).toContain('<c><v>1</v></c>')
     expect(sheet).toContain('줄1\n줄2 &amp; &lt;태그&gt;')
-    // 앞자리 0은 글자로, 소수는 숫자로
+    // Leading zeros stay text, decimals become numbers
     expect(sheet).toContain('<t xml:space="preserve">007</t>')
     expect(sheet).toContain('<c><v>12.5</v></c>')
     expect(sheet).toContain('<c><v>-0.75</v></c>')

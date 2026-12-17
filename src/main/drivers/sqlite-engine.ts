@@ -1,5 +1,4 @@
-// SQLite 실제 작업 (Node 내장 node:sqlite, 동기). 앱에서는 작업 스레드(sqlite-worker.ts) 안에서 돌아서
-// 오래 걸리는 쿼리가 창을 멈추지 않는다. 테스트는 같은 스레드에서 바로 쓴다.
+// SQLite engine (node:sqlite, synchronous). In the app it runs in a worker thread (sqlite-worker.ts) so long queries don't freeze the window; tests use it on the same thread
 import fs from 'node:fs'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { firstKeyword } from '../../shared/sql'
@@ -12,7 +11,7 @@ const WRITE_WORDS = new Set(['INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'UPSERT'])
 
 export interface EngineOpenOptions {
   file: string
-  /** 파일이 없으면 만들기 (새 DB 파일 만들기로 고른 경우만) */
+  /** Create the file if missing (only when creating a new DB file) */
   create: boolean
 }
 
@@ -32,7 +31,7 @@ export class SqliteEngine {
 
   constructor(o: EngineOpenOptions) {
     if (o.file !== ':memory:' && !o.create && !fs.existsSync(o.file)) throw new Error(t('SQLite 파일이 없어요: {file}', { file: o.file }))
-    // 확장 불러오기는 끔(load_extension으로 아무 DLL이나 올리지 못하게), 잠겨 있으면 5초까지 기다림
+    // Extension loading off (no arbitrary DLL via load_extension); wait up to 5s when locked
     this.db = new DatabaseSync(o.file, { timeout: 5000, allowExtension: false })
   }
 
@@ -81,7 +80,6 @@ export class SqliteEngine {
     return Number(r.changes)
   }
 
-  /** 많은 행을 조금씩 (CSV 내보내기) */
   openCursor(sql: string): { id: number; columns: ResultColumn[] } {
     const st = this.prepare(sql)
     const id = ++this.seq
@@ -116,7 +114,6 @@ export class SqliteEngine {
   }
 }
 
-/** 요청 이름 → 엔진 메서드 (작업 스레드와 같은 스레드 모드가 같이 씀) */
 export function dispatch(engine: SqliteEngine, op: string, args: unknown[]): unknown {
   switch (op) {
     case 'run':

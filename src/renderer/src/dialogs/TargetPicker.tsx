@@ -1,4 +1,4 @@
-// 대상 고르기: 접속 → DB → (스키마). 스키마 비교·데이터 옮기기가 쓴다. 대화 상자 안이라 useWs 대신 props
+// Target picker: connection > DB > (schema). Used by schema compare and data transfer. Inside dialogs, so props instead of useWs
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Database, FolderTree } from 'lucide-react'
@@ -18,7 +18,6 @@ export function TargetPicker({ connections, value, onChange, ensureConnected, al
   value: Target
   onChange: (v: Target) => void
   ensureConnected: (id: string) => Promise<boolean>
-  /** 고를 수 없는 접속이면 이유 (같은 종류 DB만 등) */
   allow?: (c: ConnectionInfo) => string | null
 }) {
   const [ready, setReady] = useState<string | null>(null)
@@ -35,7 +34,6 @@ export function TargetPicker({ connections, value, onChange, ensureConnected, al
   const dbs = useQuery({ queryKey: ['databases', value.connId], queryFn: () => api.databases(value.connId), enabled: on })
   const hasSchemas = !!dbs.data?.hasSchemas
   const schemas = useQuery({ queryKey: ['schemas', value.connId, value.db], queryFn: () => api.schemas(value.connId, value.db), enabled: on && hasSchemas && !!value.db })
-  // DB·스키마 처음 값
   useEffect(() => {
     if (!dbs.data || !conn) return
     const list = dbs.data.databases

@@ -1,10 +1,10 @@
-// 드라이버가 준 값 → 화면으로 보낼 칸 값(Cell). 정확도를 잃지 않게 큰 정수는 글자로, 바이너리는 16진수로
+// Driver value -> cell value for the UI. Large integers become strings to keep precision; binary becomes hex
 import { t } from '../shared/i18n'
 import type { Cell } from '../shared/types'
 
 const pad = (n: number, w = 2) => String(n).padStart(w, '0')
 
-/** Date → 'YYYY-MM-DD HH:mm:ss.SSS' (UTC 기준: SQL Server 드라이버가 저장된 값을 UTC로 준다) */
+/** Date -> 'YYYY-MM-DD HH:mm:ss.SSS' in UTC (the SQL Server driver returns stored values as UTC) */
 export function formatUtc(d: Date, part: 'date' | 'time' | 'datetime' = 'datetime'): string {
   const date = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
   const ms = d.getUTCMilliseconds()
@@ -19,7 +19,7 @@ export function toHex(b: Uint8Array, limit = Infinity): string {
   return s
 }
 
-/** binLimit: 화면에는 앞 64바이트만, CSV 내보내기는 전부 */
+/** binLimit: the UI shows only the first 64 bytes, CSV export all of them */
 export function toCell(v: unknown, binLimit = 64): Cell {
   if (v === null || v === undefined) return null
   switch (typeof v) {
@@ -44,8 +44,7 @@ export function toCell(v: unknown, binLimit = 64): Cell {
   }
 }
 
-/** 화면에서 온 값을 드라이버에 넘길 값으로 (바이너리 칸은 앞부분만 있어서 넘길 수 없다) */
-/** 값 → 드라이버 자리 표시 값. 바이너리는 전체 값(데이터 옮기기)일 때만 — 화면 표의 앞부분만 있는 값은 막는다 */
+/** Cell -> driver parameter. Binary is accepted only when complete (data transfer); truncated values from the grid are rejected */
 export function toParam(v: Cell): string | number | boolean | null | Buffer {
   if (v === null || typeof v !== 'object') return v
   if (v.bin.length === v.size * 2) return Buffer.from(v.bin, 'hex')

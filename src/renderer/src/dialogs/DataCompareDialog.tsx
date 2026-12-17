@@ -1,5 +1,5 @@
-// 데이터 비교: 이 표(원본)와 대상 표(다른 접속·다른 종류 DB도)의 행을 키로 맞대어 차이를 보여 주고,
-// 대상에 적용(한 트랜잭션)하거나 SQL로 만든다. 대화 상자라 useWs 금지: 접속·함수는 props로
+// Data compare: match rows of this table (source) and a target table (other connection or DB type too) by key and show differences,
+// then apply to the target (one transaction) or generate SQL. Dialog, so no useWs: connections and functions come via props
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, FileCode2, GitCompareArrows, ListChecks, LoaderCircle, Save, Square } from 'lucide-react'
@@ -41,7 +41,7 @@ export function DataCompareDialog({ conn, source, connections, ensureConnected, 
   const tconn = connections.find((c) => c.id === target.connId)
   const canApply = !!tconn && tconn.readOnly !== true && features(dialectOf(tconn.driver)).editRows
 
-  // 닫을 때 메인이 기억한 비교 결과를 버린다
+  // On close, discard the comparison result main kept
   useEffect(() => () => { if (res) void api.dropDataCompare(res.token) }, [res])
 
   const dst: TableRef = { db: target.db, schema: target.schema, table: table.trim() }

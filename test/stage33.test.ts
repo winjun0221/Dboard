@@ -1,4 +1,3 @@
-// 3-3단계(서버 없이): DuckDB 전체 시나리오·설계·덤프·옮기기, 엔진 받기(꾸러미 확인·풀기), 새 방언의 SQL 조각·문장 나누기·타입 바꾸기
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -47,7 +46,7 @@ describe('duckdb', () => {
     const m = new Manager(memoryKeys())
     try {
       const live = await m.connect('d', resolved(config('duckdb', { file })))
-      // 파일 이름의 첫 점 앞이 카탈로그 이름
+      // Catalog name is the file name up to the first dot
       expect(live.defaultDb).toBe('a')
       expect(duckCatalog(file)).toBe('a')
       const s = await live.metaSession()
@@ -70,7 +69,7 @@ describe('duckdb', () => {
       after.columns.find((c) => c.name === 'qty')!.default = '1'
       after.columns.push({ name: 'added', type: 'VARCHAR', nullable: true, default: "'z'", autoIncrement: false, comment: '새 열', generated: false, orig: null })
       after.indexes.push({ name: 'ix_child_memo', columns: ['memo'], unique: false, orig: null })
-      // 0이 아닌 기본값 → NOT NULL로 바꾸기 전에 NULL을 채운다
+      // Non-zero default: fill NULLs before switching to NOT NULL
       await s.exec('UPDATE child SET qty = 0 WHERE qty IS NULL')
       const r = designSql('duckdb', { db: 'a', schema: 'main' }, before, after)
       expect(r.statements[0]).toBe('BEGIN')
@@ -80,30 +79,26 @@ describe('duckdb', () => {
       expect(again.columns.find((c) => c.name === 'qty')).toMatchObject({ nullable: false })
       expect(again.columns.find((c) => c.name === 'added')).toMatchObject({ comment: '새 열' })
       expect(again.indexes.map((i) => i.name)).toContain('ix_child_memo')
-      // 외래 키·기본 키는 바꿀 수 없다고 알려 준다
+      // Primary/foreign key changes are rejected
       expect(() => designSql('duckdb', { db: 'a', schema: 'main' }, again, { ...again, foreignKeys: [] })).toThrow(/외래 키/)
-      // 개체: 매크로
       const extras = await live.mod.extras(s, 'a', 'main')
       expect(extras.find((x) => x.name === 'twice')?.kind).toBe('function')
       expect(await live.mod.source(s, 'a', 'main', 'function', 'twice')).toMatch(/MACRO .*twice.*\(x\) AS \(?x \* 2/)
       expect(dropExtraSql('duckdb', { db: 'a', schema: 'main' }, extras.find((x) => x.name === 'twice')!)).toBe('DROP MACRO "a"."main"."twice"')
 
-      // 실행 계획
       const ed = await m.editorSession('d', 'tab', 'a', 'main')
-      // RETURNING은 행으로, 그냥 UPDATE는 바뀐 행 수로
+      // RETURNING yields rows; a plain UPDATE yields the affected count
       const ret = await ed.run("UPDATE child SET memo = 'r' WHERE id = 11 RETURNING id, memo", 10)
       expect(ret[0]).toMatchObject({ columns: [{ name: 'id' }, { name: 'memo' }], rows: [[11, 'r']] })
       expect((await ed.run("UPDATE child SET memo = 'n2' WHERE id = 11", 10))[0]).toMatchObject({ columns: null, affected: 1 })
       const plan = await explain(ed, 'SELECT * FROM child WHERE id = 10')
       expect(plan.text).toMatch(/SCAN|Scan/)
 
-      // 검색
       const hits = await searchNames(live.mod, async () => s, ['a'], 'memo', o)
       expect(hits.find((h) => h.kind === 'column')).toMatchObject({ table: 'child', name: 'memo' })
       const data = await searchData(live.mod, s, 'a', 'main', 'N1', o, () => false)
       expect(data).toEqual([expect.objectContaining({ table: 'child', count: 1 })])
 
-      // 덤프 → 새 파일에 다시 넣기
       const out = path.join(dir, 'dump.sql')
       const res = await writeDump(s, live.mod, 'a', 'main', [{ name: 'parent', kind: 'table' }, { name: 'child', kind: 'table' }], out, { structure: true, data: true, drop: true, batch: 100 }, { conn: 'x', version: live.version })
       expect(res).toMatchObject({ tables: 2, rows: 4 })
@@ -115,7 +110,6 @@ describe('duckdb', () => {
       await runSqlFile(s2, 'duckdb', out)
       expect((await s2.query('SELECT count(*), sum(qty) FROM child')).rows[0]).toEqual([2, '2.50'])
 
-      // SQLite → DuckDB 옮기기 (표를 새로 만들어서)
       const lite = path.join(dir, 'src.db')
       const { DatabaseSync } = await import('node:sqlite')
       const db = new DatabaseSync(lite)
@@ -130,7 +124,6 @@ describe('duckdb', () => {
       expect(tr.tables[0]).toMatchObject({ name: 't', rows: 2, created: true, error: null })
       expect((await s2.query('SELECT name, amount, hex(blob) FROM t ORDER BY id')).rows).toEqual([['가', 1.5, '0102'], ['나', null, null]])
 
-      // 비교: 같은 구조면 같음
       const cmp = await compareSchemas({ mod: live.mod, s, db: 'a', schema: 'main', o }, { mod: live2.mod, s: s2, db: 'copy', schema: 'main', o })
       expect(cmp.items.find((x) => x.name === 'parent')?.status).toBe('same')
     } finally {
@@ -158,7 +151,7 @@ describe('duckdb', () => {
   })
 })
 
-/** 시험용 tar: 512바이트 머리 + 내용 */
+/** Test tar: 512-byte header + content */
 function tar(files: Record<string, Uint8Array>): Uint8Array {
   const parts: Uint8Array[] = []
   for (const [name, data] of Object.entries(files)) {
@@ -230,7 +223,7 @@ describe('new dialect pieces', () => {
     expect(() => buildChange('oracle', ref, { kind: 'pk', columns: ['A'] }, { op: 'insert', values: {} })).toThrow(/Oracle/)
     expect(previewChanges('oracle', ref, { kind: 'pk', columns: ['A'] }, [{ op: 'delete', key: [1] }])).toEqual(['DELETE FROM "S"."T" WHERE "A" = 1', 'COMMIT'])
     expect(previewChanges('clickhouse', { db: 'd', schema: '', table: 't' }, { kind: 'pk', columns: ['a'] }, [{ op: 'delete', key: [1] }])).toEqual(['DELETE FROM `d`.`t` WHERE `a` = 1'])
-    // Oracle 여러 행 INSERT는 (미리 보기에서) 한 행씩
+    // Oracle multi-row INSERT is previewed one row at a time
     expect(buildInsertMany('oracle', ref, ['A'], [[1], [2]]).map((b) => b.sql)).toEqual(['INSERT INTO "S"."T" ("A") VALUES (:1)', 'INSERT INTO "S"."T" ("A") VALUES (:1)'])
     expect(bindClickhouse("SELECT ? , '?' -- ?\n, ?", ["it's", 2])).toBe("SELECT 'it''s' , '?' -- ?\n, 2")
   })
@@ -258,7 +251,7 @@ describe('new dialect pieces', () => {
     ].join('\n')
     const list = splitSql(src, 'oracle').map((x) => x.text)
     expect(list).toHaveLength(5)
-    // 끝의 ;는 나눌 때 빠지고, 보낼 때 oracleStatement가 PL/SQL이면 다시 붙인다
+    // Trailing ; is dropped when splitting; oracleStatement re-adds it for PL/SQL when sending
     expect(list[1]).toMatch(/^CREATE OR REPLACE PROCEDURE[\s\S]*END LOOP;\nEND$/)
     expect(list[2]).toMatch(/^CREATE OR REPLACE PACKAGE[\s\S]*END pk$/)
     expect(list[3]).toMatch(/^DECLARE[\s\S]*END$/)
@@ -267,11 +260,11 @@ describe('new dialect pieces', () => {
     expect(isPlsql(list[1])).toBe(true)
     expect(isPlsql(list[4])).toBe(false)
     expect(mask("x := q'[a'b]' || 'c'", 'oracle')).toBe('x := ' + ' '.repeat(8) + ' || ' + ' '.repeat(3))
-    // 보낼 때: SQL은 ;를 빼고, PL/SQL은 END;까지
+    // When sending: SQL loses the ;, PL/SQL keeps through END;
     expect(oracleStatement('SELECT 1 FROM dual;')).toBe('SELECT 1 FROM dual')
     expect(oracleStatement('BEGIN NULL; END')).toBe('BEGIN NULL; END;')
     expect(oracleStatement('BEGIN NULL; END;\n/')).toBe('BEGIN NULL; END;')
-    // 커서 아래 문장: 프로시저 안의 빈 줄에서 끊지 않는다
+    // Statement under cursor: do not split at a blank line inside a procedure
     const proc = 'CREATE PROCEDURE q AS\nBEGIN\n  NULL;\n\n  NULL;\nEND;\n\nSELECT 2 FROM dual'
     expect(statementAt(proc, proc.indexOf('NULL;\n\n') + 2, 'oracle')?.text).toMatch(/^CREATE PROCEDURE[\s\S]*END;?$/)
   })
@@ -311,7 +304,7 @@ describe('new dialect pieces', () => {
     expect(designSql('clickhouse', { db: 'd', schema: '' }, null, ch).statements[0]).toBe(
       'CREATE TABLE `d`.`t` (\n  `id` Int32,\n  `name` Nullable(String)\n)\nENGINE = MergeTree\nORDER BY (`id`)')
     const ora = convertDesign(src, 'postgres', 'oracle')
-    // 키 열의 CLOB은 인덱스를 못 만들어서 VARCHAR2로
+    // CLOB cannot be indexed in a key column, so use VARCHAR2
     expect(ora.columns.map((c) => c.type)).toEqual(['NUMBER(10)', 'VARCHAR2(1000 CHAR)'])
     expect(designSql('oracle', { db: '', schema: 'S' }, null, ora).statements).toEqual([
       'CREATE TABLE "S"."t" (\n  "id" NUMBER(10) GENERATED BY DEFAULT ON NULL AS IDENTITY,\n  "name" VARCHAR2(1000 CHAR),\n  PRIMARY KEY ("id")\n)',
@@ -340,7 +333,6 @@ describe('new dialect pieces', () => {
       'ALTER TABLE "S"."T" RENAME TO "T2"',
     ])
     expect(r.warnings[0]).toMatch(/Oracle/)
-    // 있는 열을 IDENTITY로는 못 바꾼다
     const noId: TableDesign = JSON.parse(JSON.stringify(base))
     noId.columns[0].autoIncrement = false
     expect(() => designSql('oracle', { db: '', schema: 'S' }, noId, base)).toThrow(/IDENTITY/)

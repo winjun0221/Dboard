@@ -1,4 +1,4 @@
-// CSV 읽기·쓰기 (RFC 4180: 큰따옴표로 감싸기, 안의 큰따옴표는 두 번, 감싼 칸 안의 줄바꿈 허용)
+// RFC 4180 CSV: quote with double quotes, double inner quotes, newlines allowed inside quoted fields
 import { isBin, type Cell, type CsvDelimiter } from './types'
 
 export function csvField(s: string, delim: string): string {
@@ -15,7 +15,6 @@ export function csvLine(values: Cell[], delim: string, nullText = ''): string {
   return values.map((v) => csvField(cellText(v, nullText), delim)).join(delim)
 }
 
-/** 글 전체를 행들로. 끝의 빈 줄은 버린다 */
 export function parseCsv(text: string, delim: string): string[][] {
   const rows: string[][] = []
   let row: string[] = []
@@ -72,12 +71,11 @@ export function parseCsv(text: string, delim: string): string[][] {
     row.push(field)
     rows.push(row)
   }
-  // 끝의 완전히 빈 줄
   while (rows.length && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === '') rows.pop()
   return rows
 }
 
-/** 처음 몇 줄을 보고 구분자 고르기: 줄마다 같은 수로 나뉘는 것 중 칸이 가장 많은 것 */
+/** Pick the delimiter from the first lines: the one that splits every line into the same count, with the most columns */
 export function detectDelimiter(text: string): CsvDelimiter {
   const sample = text.slice(0, 64 * 1024)
   let best: CsvDelimiter = ','
@@ -98,10 +96,10 @@ export function detectDelimiter(text: string): CsvDelimiter {
   return best
 }
 
-/** UTF-8로 올바르게 읽히면 utf8, 아니면 한국 엑셀이 흔히 쓰는 EUC-KR(CP949) */
+/** utf8 if it decodes as UTF-8, otherwise EUC-KR (CP949), which Korean Excel commonly writes */
 export function detectEncoding(bytes: Uint8Array): 'utf8' | 'euc-kr' {
   try {
-    // 앞 4MB만 본다. stream: true라 자른 곳이 글자 중간이어도 오류가 아니다
+    // Only the first 4MB is checked; stream: true avoids an error when the cut splits a character
     new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, Math.min(bytes.length, 4 * 1024 * 1024)), { stream: true })
     return 'utf8'
   } catch {

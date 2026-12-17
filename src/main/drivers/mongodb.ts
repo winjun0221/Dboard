@@ -1,5 +1,5 @@
-// MongoDB (공식 드라이버): 편집기 = mongosh처럼 db.컬렉션.find({…}).sort({…}) → 문서를 표로 (맨 위 필드 = 열, 안쪽은 JSON),
-// 탐색기 = DB → 컬렉션·뷰, 컬렉션 열기 = 문서 표 (찾기 조건은 { … } 객체, 머리글 눌러 정렬)
+// MongoDB (official driver): editor takes mongosh-style db.coll.find({...}).sort({...}) and shows documents as a table (top-level field = column, nested = JSON)
+// Explorer: DB, then collections/views; opening a collection shows a document table (filter is a { ... } object, header click sorts)
 import { BSON, Binary, BSONRegExp, Decimal128, Double, FindCursor, Int32, Long, MongoClient, ObjectId, Timestamp, UUID, type AggregationCursor, type Collection, type Db, type Document } from 'mongodb'
 import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DataQuery, DbObject, IndexInfo, ResultColumn, StatementResult, TableRef } from '../../shared/types'
@@ -8,10 +8,10 @@ import { elapsed, readSslFiles, Session, tlsServerName, type DriverModule, type 
 import { parseStatement, parseValue, type Step } from './mongo-shell'
 
 const SYSTEM_DBS = new Set(['admin', 'config', 'local'])
-/** 열을 짐작할 때 보는 문서 수 */
+/** Documents sampled to infer columns */
 const SAMPLE = 100
 
-/** BSON 값 → 칸 값 (안쪽 객체·배열은 EJSON 글) */
+/** BSON value to cell (nested objects and arrays become EJSON text) */
 export function docCell(v: unknown, binLimit = 64): Cell {
   if (v === null || v === undefined) return null
   if (typeof v === 'string' || typeof v === 'boolean') return v
@@ -34,7 +34,6 @@ export function docCell(v: unknown, binLimit = 64): Cell {
   }
 }
 
-/** 값 종류 이름 (열 정보) */
 function bsonType(v: unknown): string {
   if (v === null || v === undefined) return 'null'
   if (typeof v === 'string') return 'string'
@@ -54,7 +53,7 @@ function bsonType(v: unknown): string {
   return 'object'
 }
 
-/** 문서들 → 표 (열 = 맨 위 필드, 처음 나온 순서, _id 먼저) */
+/** Documents to a table (columns = top-level fields in first-seen order, _id first) */
 export function docTable(docs: Document[], binLimit = 64): { columns: ResultColumn[]; rows: Cell[][] } {
   const names: string[] = []
   const seen = new Set<string>()
@@ -72,7 +71,6 @@ export function docTable(docs: Document[], binLimit = 64): { columns: ResultColu
   return { columns: names.map((n) => ({ name: n, type: types.get(n) ?? '' })), rows: docs.map((d) => names.map((n) => docCell(d[n], binLimit))) }
 }
 
-/** 객체 하나 → 키·값 행 (runCommand·stats 결과) */
 function kvTable(o: Document): { columns: ResultColumn[]; rows: Cell[][] } {
   return { columns: [{ name: 'key', type: '' }, { name: 'value', type: '' }], rows: Object.entries(o).map(([k, v]) => [k, docCell(v)]) }
 }
@@ -133,7 +131,7 @@ export class MongoSession extends Session {
     throw new Error(t('이 DB에서는 쓸 수 없는 기능이에요'))
   }
 
-  /** 실행 중인 작업만 멈출 방법이 마땅치 않아 연결을 닫는다 (다음에 새로 연다) */
+  /** No good way to stop only the running operation, so close the connection (reopened next time) */
   async cancel() {
     this.dead = true
     await this.client.close(true).catch(() => undefined)
@@ -176,7 +174,6 @@ async function runChain(s: MongoSession, steps: Step[], maxRows: number): Promis
   let i = 0
   const callAt = (k: number) => (steps[k] && 'call' in steps[k] ? (steps[k] as { call: unknown[] }).call : null)
   const propAt = (k: number) => (steps[k] && 'prop' in steps[k] ? (steps[k] as { prop: string }).prop : null)
-  // DB 메서드
   for (;;) {
     const p = propAt(i)
     const a = callAt(i + 1)
@@ -195,7 +192,7 @@ async function runChain(s: MongoSession, steps: Step[], maxRows: number): Promis
     }
     break
   }
-  // db.이름.이름….메서드(…) — 메서드 앞까지가 컬렉션 이름 (점이 들어간 이름도)
+  // db.name.name....method(...): everything before the method is the collection name (dots allowed)
   const names: string[] = []
   while (propAt(i) && !callAt(i + 1)) names.push(propAt(i++)!)
   if (!names.length || !propAt(i)) throw new Error(t('컬렉션 이름과 메서드를 써 주세요 (예: db.users.find())'))
@@ -238,7 +235,6 @@ async function runDb(s: MongoSession, db: Db, name: string, a: unknown[]): Promi
 
 const CURSOR_MODS = new Set(['sort', 'limit', 'skip', 'project', 'projection', 'hint', 'collation', 'maxTimeMS', 'batchSize', 'comment', 'toArray', 'pretty', 'allowDiskUse'])
 
-/** find·aggregate 뒤의 .sort().limit()… 를 커서에 붙이고, 행 수를 maxRows로 자른다 */
 async function readCursor(cur: FindCursor | AggregationCursor, mods: Step[], maxRows: number, findLimit = 0): Promise<Result> {
   let limit = findLimit
   let count = false
@@ -401,7 +397,7 @@ async function open(o: OpenOptions): Promise<Session> {
   const files = secure ? readSslFiles(o) : {}
   const client = new MongoClient(`mongodb://${o.endpoint.host.includes(':') ? `[${o.endpoint.host}]` : o.endpoint.host}:${o.endpoint.port}/`, {
     appName: 'DBoard',
-    // 주소 하나로만 (복제본 세트의 다른 서버로 옮겨 가면 터널 밖으로 나간다)
+    // Single address only (following a replica set to other members would leave the tunnel)
     directConnection: true,
     serverSelectionTimeoutMS: 15_000,
     connectTimeoutMS: 15_000,
@@ -419,7 +415,6 @@ async function open(o: OpenOptions): Promise<Session> {
   return new MongoSession(client, o.database || c.database || 'test')
 }
 
-/** 컬렉션 문서 몇 개로 열 짐작 */
 async function sampleColumns(s: Session, ref: TableRef): Promise<ColumnInfo[]> {
   const docs = await M(s).client.db(ref.db).collection(ref.table).find({}).limit(SAMPLE).toArray()
   const t2 = docTable(docs)
@@ -451,7 +446,7 @@ export const mongodbDriver: DriverModule = {
     try {
       names = (await M(s).client.db('admin').admin().listDatabases({ nameOnly: true, authorizedDatabases: true })).databases.map((d) => d.name)
     } catch {
-      // 목록 권한이 없으면 접속 정보의 DB만
+      // Without list permission, fall back to the DB named in the connection
     }
     const all = new Set(names.filter((n) => o.showSystem || !SYSTEM_DBS.has(n)))
     if (cur) all.add(cur)

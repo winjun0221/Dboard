@@ -1,4 +1,4 @@
-// SQL Server (tedious, 순수 JS). 탐색기 단계는 DB → 스키마 → 표·뷰. 한 연결에서 [DB].sys… 세 부분 이름으로 다른 DB도 읽는다.
+// SQL Server (tedious, pure JS). Explorer levels: DB → schema → table/view; other DBs are read through three-part [DB].sys… names on one connection
 import { Connection, Request, TYPES } from 'tedious'
 import { quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
@@ -15,7 +15,6 @@ type ColValue = { value: unknown; metadata: Meta }
 
 const INT_BY_SIZE: Record<number, string> = { 1: 'tinyint', 2: 'smallint', 4: 'int', 8: 'bigint' }
 
-/** 드라이버의 타입 이름(IntN·NVarChar…) → SQL 타입 이름 */
 function typeLabel(m: Meta): string {
   let n = m.type.name.toLowerCase()
   if (n === 'intn') n = INT_BY_SIZE[m.dataLength ?? 4] ?? 'int'
@@ -35,7 +34,7 @@ function typeLabel(m: Meta): string {
 
 const columnsOf = (meta: Meta[]): ResultColumn[] => meta.map((m) => ({ name: m.colName, type: typeLabel(m) }))
 
-/** 날짜·시간은 형식에 맞춰 글자로 (드라이버는 UTC 기준 Date를 준다) */
+/** Dates/times become formatted strings (driver returns UTC-based Date) */
 function value(c: ColValue, binLimit: number): Cell {
   const v = c.value
   if (v instanceof Date) {
@@ -60,7 +59,7 @@ type TdsError = Error & { code?: string; lineNumber?: number; errors?: Error[] }
 function mssqlError(e: unknown): Error {
   const err = e as TdsError
   if (!(err instanceof Error)) return new Error(String(e))
-  // 여러 오류가 한꺼번에 오면 모두 보여 준다 (AggregateError)
+  // Show every error when several arrive together (AggregateError)
   const msgs = err.errors?.length ? err.errors.map(errorMessage) : [errorMessage(err)]
   const line = err.lineNumber ? '\n' + t('위치: {line}번째 줄', { line: err.lineNumber }) : ''
   const out = new Error(msgs.join('\n') + line) as TdsError
@@ -68,7 +67,7 @@ function mssqlError(e: unknown): Error {
   return out
 }
 
-/** CA·클라이언트 인증서 파일, 터널이면 인증서 이름은 원래 호스트로 */
+/** CA/client cert files; when tunneled, cert name is the original host */
 function sslOptions(o: OpenOptions) {
   const files = readSslFiles(o)
   const name = tlsServerName(o)
@@ -80,7 +79,7 @@ function sslOptions(o: OpenOptions) {
 
 async function connect(o: OpenOptions): Promise<Connection> {
   const c = o.config
-  // Windows 인증: Windows가 첫 토큰을 만들고, tedious는 NTLM 길로 보낸 뒤 이 연결만 SSPI로 바꾼다
+  // Windows auth: Windows makes the first token; tedious sends it via the NTLM path, then this connection switches to SSPI
   const sspi = c.mssqlAuth === 'integrated' ? await startSspi(`MSSQLSvc/${c.host}:${c.port}`) : null
   const authentication = sspi ? { type: 'ntlm' as const, options: { userName: '', password: '', domain: '' } } : await mssqlAuthentication(c, o.password, o.unattended)
   return new Promise((resolve, reject) => {
@@ -90,7 +89,7 @@ async function connect(o: OpenOptions): Promise<Connection> {
       options: {
         port: o.endpoint.port,
         database: o.database || undefined,
-        // Entra ID(Azure SQL)는 암호화가 꼭 필요하다
+        // Entra ID (Azure SQL) requires encryption
         encrypt: c.ssl !== 'off' || isEntraAuth(c.mssqlAuth),
         trustServerCertificate: c.ssl !== 'verify',
         ...sslOptions(o),
@@ -98,7 +97,7 @@ async function connect(o: OpenOptions): Promise<Connection> {
         useColumnNames: false,
         useUTC: true,
         connectTimeout: 15_000,
-        // 오래 걸리는 쿼리도 끊지 않음 (취소 버튼으로 멈춘다)
+        // No timeout for long queries (stopped via cancel)
         requestTimeout: 0,
         appName: 'DBoard',
       },
@@ -126,7 +125,6 @@ export class MssqlSession extends Session {
     conn.on('error', die)
   }
 
-  /** 요청 하나. 결과 표마다 columnMetadata → row… → done 순서로 온다 */
   private request(sql: string, params: Cell[], h: {
     onMeta?: (m: Meta[]) => void
     onRow?: (r: ColValue[], req: Request) => void
@@ -156,7 +154,7 @@ export class MssqlSession extends Session {
     const t0 = performance.now()
     const out: StatementResult[] = []
     let cur: StatementResult | null = null
-    // SELECT 문장 하나뿐이면 다 받았을 때 취소해서 나머지를 안 받는다 (배치에 문장이 더 있으면 끝까지 받고 버림)
+    // For a single SELECT, cancel once received so the rest isn't transferred (multi-statement batches are read fully and discarded)
     const single = splitSql(sql, 'mssql', { semicolon: true }).length === 1 && ['SELECT', 'WITH'].includes(firstKeyword(sql, 'mssql'))
     let cancelled = false
     await this.request(sql, [], {
@@ -215,11 +213,10 @@ export class MssqlSession extends Session {
     return total
   }
 
-  /** 첫 결과 표만 조금씩 (CSV 내보내기) */
   protected async streamRaw(sql: string, onColumns: OnColumns, onRows: OnRows): Promise<number> {
     let buf: Cell[][] = []
     let total = 0
-    let phase = 0 // 0: 표 전, 1: 첫 표, 2: 끝
+    let phase = 0 // 0: before table, 1: first table, 2: done
     let waiting: Promise<void> | null = null
     const flush = (req: Request | null) => {
       if (!buf.length) return
@@ -273,7 +270,6 @@ export class MssqlSession extends Session {
 
 const q = (n: string) => quoteIdent('mssql', n)
 
-/** sys 표 이름: [db].sys.xxx */
 const sys = (db: string, name: string) => `${q(db)}.sys.${name}`
 
 function sqlType(name: string, maxLength: number, precision: number, scale: number): string {
@@ -382,7 +378,6 @@ export const mssqlDriver: DriverModule = {
     }
     const cols = await columnRows(s, ref)
     const lines = cols.rows.map((x) => {
-      // 계산 열: [이름] AS (식) [PERSISTED]
       if (bool(x[12])) return `  ${q(str(x[0]))} AS ${str(x[13])}${bool(x[14]) ? ' PERSISTED' : ''}`
       const ident = bool(x[8]) ? ` IDENTITY(${str(x[10]) || 1},${str(x[11]) || 1})` : ''
       return `  ${q(str(x[0]))} ${sqlType(str(x[1]), Number(x[2]), Number(x[3]), Number(x[4]))}${ident}${bool(x[5]) ? ' NULL' : ' NOT NULL'}${x[6] !== null ? ' DEFAULT ' + str(x[6]) : ''}`
@@ -468,7 +463,7 @@ export const mssqlDriver: DriverModule = {
     },
     async grants(s, name, _host, db) {
       const perms = await s.query(
-        // 정렬 규칙이 다른 글을 SQL에서 이으면 오류가 나서 조각으로 받아 여기서 잇는다
+        // Concatenating strings with different collations in SQL errors out, so fetch pieces and join here
         `SELECT p.state_desc, p.permission_name, p.class, os.name, o.name, sc.name, p.class_desc
          FROM ${sys(db, 'database_permissions')} p JOIN ${sys(db, 'database_principals')} u ON u.principal_id = p.grantee_principal_id
          LEFT JOIN ${sys(db, 'objects')} o ON p.class = 1 AND o.object_id = p.major_id LEFT JOIN ${sys(db, 'schemas')} os ON os.schema_id = o.schema_id
@@ -567,7 +562,6 @@ export const mssqlDriver: DriverModule = {
       [schema || 'dbo'],
     )
     const kindOf = (type: string) => (type === 'P' ? 'procedure' : type === 'TR' ? 'trigger' : type === 'SO' ? 'sequence' : type === 'SN' ? 'synonym' : 'function') as 'procedure' | 'trigger' | 'sequence' | 'function' | 'synonym'
-    // 사용자 타입 (별칭 타입 — 표 타입은 빼고)
     const ty = await s.query(
       `SELECT CAST(t.user_type_id AS nvarchar(20)), t.name FROM ${sys(db, 'types')} t JOIN ${sys(db, 'schemas')} s ON s.schema_id = t.schema_id
        WHERE s.name = @p1 AND t.is_user_defined = 1 AND t.is_table_type = 0 ORDER BY t.name`,

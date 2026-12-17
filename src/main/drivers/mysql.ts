@@ -1,4 +1,4 @@
-// MySQL·MariaDB (mysql2, 순수 JS). 탐색기 단계는 DB → 표·뷰 (MySQL은 DB = 스키마)
+// MySQL/MariaDB (mysql2, pure JS). Explorer levels: DB → table/view (in MySQL, DB = schema)
 import mysql from 'mysql2'
 import type { Connection, ConnectionOptions, FieldPacket, ResultSetHeader } from 'mysql2'
 import { quoteIdent } from '../../shared/dialect'
@@ -17,7 +17,7 @@ const BINARY_CHARSET = 63
 function typeName(f: FieldPacket): string {
   const n = f.columnType ?? f.type ?? -1
   const name = TYPE_NAMES[n] ?? String(n)
-  // 글자 집합이 binary가 아니면 blob 종류는 text
+  // Non-binary charset turns blob types into text
   if (/blob$/.test(name) && f.characterSet !== BINARY_CHARSET) return name.replace('blob', 'text')
   if ((name === 'varchar' || name === 'char') && f.characterSet === BINARY_CHARSET) return name === 'char' ? 'binary' : 'varbinary'
   return name
@@ -34,12 +34,12 @@ function optionsOf(o: OpenOptions): ConnectionOptions {
     password: o.password,
     database: o.database || undefined,
     ssl: c.ssl === 'off' ? undefined : { rejectUnauthorized: c.ssl === 'verify', ...readSslFiles(o) },
-    // 날짜는 DB 글자 그대로, 큰 정수·소수는 정확도를 잃지 않게 글자로
+    // Dates as the DB's strings; big ints/decimals as strings to keep precision
     dateStrings: true,
     supportBigNumbers: true,
     bigNumberStrings: true,
     multipleStatements: false,
-    // 서버가 이 PC의 파일을 달라고 해도(LOAD DATA LOCAL) 주지 않음
+    // Refuse server requests for local files (LOAD DATA LOCAL)
     flags: ['-LOCAL_FILES'],
     charset: 'utf8mb4',
     connectTimeout: 15_000,
@@ -85,7 +85,7 @@ export class MysqlSession extends Session {
 
   protected async runRaw(sql: string, maxRows: number): Promise<StatementResult[]> {
     const t0 = performance.now()
-    // 서버 쪽에서 SELECT 결과 행 수를 제한 (하나 더 받아서 잘렸는지 안다)
+    // Cap SELECT rows server-side (fetch one extra to detect truncation)
     await this.q(`SET SESSION sql_select_limit = ${maxRows + 1}`)
     let raw: Raw
     try {
@@ -103,7 +103,7 @@ export class MysqlSession extends Session {
       return { sql, columns: null, rows: [], truncated: false, affected: typeof h?.affectedRows === 'number' ? h.affectedRows : null, ms }
     }
     const { res, fields } = raw
-    // 프로시저(CALL)는 결과 표가 여러 개: res = [표1, 표2, …, 헤더], fields = [열1, 열2, …]
+    // CALL returns several result sets: res = [t1, t2, …, header], fields = [cols1, cols2, …]
     if (Array.isArray(fields) && fields.length > 0 && Array.isArray(fields[0])) {
       return (res as unknown[]).map((r, i) => one(r, (fields as FieldPacket[][])[i]))
     }
@@ -133,7 +133,7 @@ export class MysqlSession extends Session {
         buf = []
         const r = onRows(rows)
         if (r) {
-          // 파일 쓰기가 끝날 때까지 서버에서 그만 받기
+          // Stop receiving until the file write finishes
           this.conn.pause()
           waiting = r.then(() => {
             waiting = null
@@ -157,7 +157,6 @@ export class MysqlSession extends Session {
     })
   }
 
-  /** 다른 연결을 잠깐 열어 KILL QUERY */
   async cancel(): Promise<void> {
     const id = this.conn.threadId
     if (!id) return
@@ -308,7 +307,7 @@ export const mysqlDriver: DriverModule = {
   },
 
   tablespaces: async (s) => {
-    // 일반(General) 테이블스페이스만 — 표마다 생기는 파일은 빼고 (MySQL 8)
+    // General tablespaces only, excluding per-table files (MySQL 8)
     try {
       const r = await s.query(`SELECT NAME, FILE_SIZE, ROW_FORMAT FROM information_schema.INNODB_TABLESPACES WHERE SPACE_TYPE IN ('General', 'System') ORDER BY NAME`)
       return r.rows.map((x) => ({ name: str(x[0]), size: x[1] === null ? null : Number(x[1]), detail: str(x[2]) }))
@@ -333,7 +332,7 @@ export const mysqlDriver: DriverModule = {
        LEFT JOIN performance_schema.data_locks dl ON dl.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID
        ${tail}`)
     } catch {
-      // MariaDB·MySQL 5.7: information_schema.INNODB_LOCK_WAITS
+      // MariaDB / MySQL 5.7: information_schema.INNODB_LOCK_WAITS
       r = await s.query(`${head}, CONCAT(COALESCE(l.lock_type, ''), ' ', COALESCE(l.lock_mode, '')), COALESCE(l.lock_table, '')
        FROM information_schema.INNODB_LOCK_WAITS w
        JOIN information_schema.INNODB_TRX r ON r.trx_id = w.requesting_trx_id
@@ -341,7 +340,7 @@ export const mysqlDriver: DriverModule = {
        LEFT JOIN information_schema.INNODB_LOCKS l ON l.lock_id = w.requested_lock_id
        ${tail}`)
     }
-    // 메타데이터 잠금 (ALTER·DROP이 열린 트랜잭션을 기다릴 때) — sys 스키마가 없으면 건너뜀
+    // Metadata locks (ALTER/DROP waiting on open transactions); skipped if the sys schema is missing
     try {
       const md = await s.query(
         `SELECT CAST(w.waiting_pid AS CHAR), COALESCE(w.waiting_account, ''), COALESCE(w.waiting_query, ''), CAST(w.blocking_pid AS CHAR), COALESCE(w.blocking_account, ''), COALESCE(bp.INFO, ''),
@@ -352,7 +351,7 @@ export const mysqlDriver: DriverModule = {
       )
       r = { columns: r.columns, rows: [...r.rows, ...md.rows] }
     } catch {
-      // MariaDB 등: sys.schema_table_lock_waits 없음
+      // MariaDB etc.: no sys.schema_table_lock_waits
     }
     return r.rows.map((x) => ({ waiting: str(x[0]), waitingUser: str(x[1]), waitingQuery: str(x[2]), blocking: str(x[3]), blockingUser: str(x[4]), blockingQuery: str(x[5]), seconds: x[6] === null || x[6] === undefined ? null : Number(x[6]), lock: str(x[7]).trim(), object: str(x[8]) }))
   },
@@ -394,7 +393,7 @@ export const mysqlDriver: DriverModule = {
     if (kind !== 'procedure' && kind !== 'function' && kind !== 'trigger' && kind !== 'event') throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
     const word = { procedure: 'PROCEDURE', function: 'FUNCTION', trigger: 'TRIGGER', event: 'EVENT' }[kind]
     const r = await s.query(`SHOW CREATE ${word} ${quoteIdent('mysql', db)}.${quoteIdent('mysql', id)}`)
-    // 원본 칸: 프로시저·함수·트리거는 세 번째, 이벤트는 네 번째. 권한이 없으면 NULL
+    // Source column: 3rd for procedure/function/trigger, 4th for event; NULL without privilege
     const text = r.rows[0]?.[kind === 'event' ? 3 : 2]
     if (text === null || text === undefined) throw new Error(t('원본을 볼 수 없어요 (권한이 없거나 암호화된 개체예요)'))
     return str(text).trim() + ';'
@@ -451,7 +450,7 @@ export const mysqlDriver: DriverModule = {
 
 const NUMERIC_TYPES = /^(tinyint|smallint|mediumint|int|integer|bigint|decimal|numeric|float|double|real|bit|bool|boolean|year)$/i
 
-/** information_schema의 기본값 → SQL 식. MariaDB는 이미 SQL 식('글자', current_timestamp()), MySQL은 글자 그대로라 따옴표를 붙인다 */
+/** information_schema default → SQL expression. MariaDB already returns SQL expressions ('text', current_timestamp()); MySQL returns raw text, so quote it */
 export function mysqlDefault(def: Cell, extra: string, dataType: string, maria: boolean): string {
   if (def === null || typeof def === 'object') return ''
   const v = String(def)

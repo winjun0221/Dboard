@@ -1,6 +1,4 @@
-// 비주얼 쿼리 빌더 탭: 표를 캔버스에 놓고(끌어서 옮김) 열을 골라 SELECT를 만든다.
-// 외래 키로 이어진 표는 저절로 조인, 열 오른쪽 점을 다른 표의 열로 끌면 조인을 더한다. 아래에서 집계·별칭·정렬·조건·조인 종류를 고치고,
-// 바로 실행(앞 200행)하거나 편집기로 연다. 모델은 탭에 저장(다시 켜도 그대로).
+// Visual query builder tab: place tables on a canvas and pick columns to build a SELECT; the model is stored in the tab
 import { useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Copy, LoaderCircle, Play, Plus, SquareTerminal, Table2, Trash2, Workflow, X } from 'lucide-react'
@@ -36,7 +34,6 @@ export function QueryBuilderView({ tab }: { tab: QbTab }) {
   const colsOf = (alias: string): ColumnInfo[] => colQs[m.tables.findIndex((x) => x.alias === alias)]?.data ?? []
   const sql = useMemo(() => buildQuery(d, m), [d, m])
 
-  // ── 표 더하기 (외래 키로 이어진 표는 저절로 조인) ──
   const addTable = async (name: string) => {
     const ref: TableRef = { db: tab.db, schema: tab.schema, table: name }
     const alias = newAlias(m, name)
@@ -55,7 +52,7 @@ export function QueryBuilderView({ tab }: { tab: QbTab }) {
         }
       }
     } catch {
-      // 외래 키를 못 읽어도 표는 놓는다
+      // Place the table even if foreign keys cannot be read
     }
     setM(next)
   }
@@ -76,7 +73,6 @@ export function QueryBuilderView({ tab }: { tab: QbTab }) {
     setM({ ...m, columns: has ? m.columns.filter((c) => !(c.alias === alias && c.column === column)) : [...m.columns, { alias, column, agg: '', as: '', sort: '' }] })
   }
 
-  // ── 표 끌기 · 조인 끌기 ──
   const startMove = (e: ReactMouseEvent, alias: string) => {
     e.preventDefault()
     const tb = m.tables.find((x) => x.alias === alias)!
@@ -169,7 +165,7 @@ export function QueryBuilderView({ tab }: { tab: QbTab }) {
             if (!a || !b) return null
             const l = m.tables.find((x) => x.alias === j.left)!
             const r = m.tables.find((x) => x.alias === j.right)!
-            // 오른쪽 표가 왼쪽에 있으면 반대쪽 가장자리로
+            // If the right table sits left of the left one, use the opposite edges
             const ax = r.x >= l.x + BOX_W / 2 ? a.x : a.x - BOX_W
             const bx = r.x >= l.x + BOX_W / 2 ? b.x : b.x + BOX_W
             const mid = (ax + bx) / 2

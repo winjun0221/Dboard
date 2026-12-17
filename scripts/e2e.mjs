@@ -1,8 +1,5 @@
-// 실제 앱을 띄워 확인: 접속 만들기(비밀번호 암호화) → 탐색기 → 표 데이터 보기·정렬·조건·고치기·추가·삭제·되돌리기·저장 미리 보기
-// → SQL 편집기(커서 문장·고른 부분·스크립트·잘림·모두 가져오기·오류·위험 문장 확인·복사) → CSV 내보내기·가져오기(EUC-KR)
-// → 열·인덱스·DDL → 실행 기록 → 영어 전환 → 한 번에 하나만 실행
-// DBOARD_E2E_SERVERS=1이면 Docker 시험 서버(npm run test:db로 올린 것)로 MySQL·PostgreSQL·SQL Server·SSH 터널도
-// 사용: npm run e2e  (스크린샷: E2E_OUT 폴더, 기본은 임시 폴더)
+// Launches the real app and checks the main flows end to end
+// Usage: npm run e2e (screenshots go to E2E_OUT); DBOARD_E2E_SERVERS=1 also tests the Docker servers from npm run test:db
 import { _electron as electron } from 'playwright-core'
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -15,7 +12,7 @@ import iconv from 'iconv-lite'
 import { gzipSync, strToU8, zipSync } from 'fflate'
 import { makeSampleDb } from './sample-db.mjs'
 
-// Firebird 시험 서버의 DB 파일 (servers()가 위쪽에서 불리므로 여기서 선언)
+// Declared here because servers() is called above
 const FB_DB = '/var/lib/firebird/data/dboard_test.fdb'
 
 const out = path.resolve(process.env.E2E_OUT || path.join(os.tmpdir(), 'dboard-e2e'))
@@ -24,7 +21,7 @@ fs.mkdirSync(out, { recursive: true })
 const dbFile = makeSampleDb(path.join(out, 'shop.db'))
 const userData = path.join(out, 'userdata')
 fs.mkdirSync(userData, { recursive: true })
-// 한국어로 시작 (선택자가 한국어 문구를 씀). 끝에서 영어로 바꿔 확인한다. 결과 최대 행 수 500
+// Starts in Korean because selectors use Korean text; switched to English at the end
 fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify({ language: 'ko', maxRows: 500, pageSize: 200, autoUpdate: false }))
 
 const results = []
@@ -52,7 +49,7 @@ const sql = (q, ...p) => {
   }
 }
 
-// DuckDB 엔진 받기 시험: node_modules의 같은 파일로 꾸러미(.tgz)를 만들어 이 PC에서만 내준다 (인터넷 없이)
+// Serves a .tgz built from node_modules on localhost to test the DuckDB engine download offline
 const duckPkg = path.resolve('node_modules/@duckdb/node-bindings-win32-x64')
 const duckVersion = JSON.parse(fs.readFileSync(path.join(duckPkg, 'package.json'), 'utf8')).version
 const duckTgz = (() => {
@@ -80,19 +77,18 @@ const env = {
   ...process.env, DBOARD_USER_DATA: userData, DBOARD_E2E: '1',
   DBOARD_DUCKDB_URL: `http://127.0.0.1:${duckServer.address().port}/duckdb.tgz`,
   DBOARD_DUCKDB_SHA512: 'sha512-' + crypto.createHash('sha512').update(duckTgz).digest('base64'),
-  // 작업 예약의 "몇 분마다"를 초로 센다 (예약 실행을 빨리 확인)
+  // Counts the schedule's minutes as seconds so scheduled runs show up fast
   DBOARD_E2E_FAST_SCHEDULE: '1',
 }
 const app = await electron.launch({ executablePath: electronPath, args: ['.'], env })
-/** 스크린샷 (문서에 쓸 수 있게 알림은 닫고 찍는다) */
 const shot = async (win, name) => {
   await win.evaluate(() => document.querySelectorAll('.toast .icon-btn').forEach((b) => b.click())).catch(() => {})
   await win.waitForTimeout(150)
-  // 스크린샷은 확인용이라 찍다가 멈춰도(창이 가려져 그리기가 늦을 때) 시험은 이어 간다
+  // Screenshots are only for review, so carry on if one stalls (e.g. window hidden)
   await win.screenshot({ path: path.join(out, name), timeout: 10_000 }).catch((e) => console.log(`(스크린샷 건너뜀: ${name} — ${String(e).split('\n')[0]})`))
 }
 
-/** 지금 탭 닫기 (Ctrl+W) — 창이 가려져 그리기가 멈춘 동안 키가 먹지 않을 때가 있어서, 안 닫혔으면 그 탭의 X 단추로 */
+/** Falls back to the tab's X button because Ctrl+W can be ignored while a hidden window stalls painting */
 async function closeTab(win) {
   const n = await win.locator('.tab').count()
   const on = win.locator('.tab.on').first()
@@ -102,7 +98,7 @@ async function closeTab(win) {
   await until(async () => (await win.locator('.tab').count()) < n, 5000)
 }
 
-/** 파일 고르기·저장 창 대신 정해 둔 경로를 돌려준다 */
+/** Stub for native file dialogs: returns the preset path */
 async function nextDialog(kind, file) {
   await app.evaluate(({ dialog }, { kind, file }) => {
     if (kind === 'open') dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] })
@@ -124,12 +120,10 @@ try {
     await win.locator('.ctx-menu .menu-item', { hasText: item }).first().click()
   }
 
-  // ── 시작 화면 ──
   await win.waitForSelector('.welcome', { timeout: 20000 })
   check('welcome screen', await win.locator('.welcome h1').innerText() === 'DBoard')
   await shot(win, '01-welcome.png')
 
-  // ── 접속 만들기: SQLite ──
   await win.locator('.wl-item.new-conn').click()
   await win.locator('.driver-card', { hasText: 'SQLite' }).click()
   await win.locator('.dialog input.mono').fill(dbFile)
@@ -141,7 +135,6 @@ try {
   await win.waitForSelector('.tree-row.conn-row')
   check('connection saved', (await win.locator('.tree-row.conn-row').innerText()).includes('shop'))
 
-  // ── 탐색기 ──
   await win.locator('.tree-row.conn-row').click()
   await win.waitForSelector('.tree-row[data-key^="d:"]')
   await win.locator('.tree-row[data-key^="d:"]', { hasText: 'main' }).click()
@@ -151,7 +144,6 @@ try {
   check('tree lists tables', ['customers', 'notes', 'orders'].every((n) => tables.some((x) => x.includes(n))), tables.join(','))
   await win.locator('.tree-row[data-key^="f:"][data-key$=":view"]').click()
   check('tree lists view', await until(async () => (await win.locator('.tree-row[data-key^="t:"][data-key$=":v_big_orders"]').count()) === 1))
-  // 표는 한 번 누르면 고르기만, 화살표를 눌러야 열·인덱스
   await win.locator('.tree-row[data-key^="t:"][data-key$=":orders"]').click()
   await win.waitForTimeout(300)
   check('single click on table only selects', (await win.locator('.tree-row[data-key^="tcx:"][data-key$=":orders"]').count()) === 0 && (await win.locator('.tree-row.sel[data-key^="t:"][data-key$=":orders"]').count()) === 1)
@@ -161,12 +153,10 @@ try {
   check('tree shows indexes', await until(async () => (await win.locator('.tree-row.leaf', { hasText: 'ix_orders_status' }).count()) > 0))
   await shot(win, '03-tree.png')
 
-  // ── 표 데이터 ──
   await win.locator('.tree-row[data-key^="t:"][data-key$=":orders"]').dblclick()
   await win.waitForSelector('.data-view .g-row')
   check('double-click opens data without collapsing', (await win.locator('.tree-row.leaf', { hasText: 'customer_id' }).count()) > 0)
   check('table data loads first page', (await win.locator('.data-foot').innerText()).includes('200행+'))
-  // 정렬: total 두 번 = 내림차순
   const totalHead = win.locator('.data-view .g-hcell', { hasText: 'total' })
   await totalHead.click()
   await win.waitForTimeout(300)
@@ -176,7 +166,6 @@ try {
   const firstTotal = await win.locator('.data-view .g-row').first().locator('.g-cell').nth(2).innerText()
   const maxTotal = sql('SELECT MAX(total) AS m FROM orders')[0].m
   check('server-side sort desc', Number(firstTotal) === maxTotal, `${firstTotal} vs ${maxTotal}`)
-  // 조건
   await win.locator('.filter-box input').fill("status = 'paid' AND total > 900")
   await win.locator('.filter-box input').press('Enter')
   const paidCount = sql("SELECT COUNT(*) AS n FROM orders WHERE status = 'paid' AND total > 900")[0].n
@@ -185,7 +174,6 @@ try {
   check('count rows', await until(async () => (await win.locator('.data-foot').innerText()).includes(`전체 ${paidCount}행`)))
   await shot(win, '04-table-data.png')
 
-  // 고치기: customers
   await win.locator('.tree-row[data-key^="t:"][data-key$=":customers"]').dblclick()
   await win.waitForSelector('.tab.on:has-text("customers")')
   check('double-click does not expand the table', (await win.locator('.tree-row[data-key^="tcx:"][data-key$=":customers"]').count()) === 0)
@@ -196,36 +184,31 @@ try {
   await win.locator('.g-editor').fill("김민준'수정")
   await win.locator('.g-editor').press('Enter')
   check('edited cell marked', (await cust.locator('.g-cell.edited').count()) === 1)
-  // 행 추가
   await cust.locator('button', { hasText: '행 추가' }).click()
   await win.locator('.g-editor').waitFor()
   await win.locator('.g-editor').fill('새 고객')
   await win.locator('.g-editor').press('Tab')
   await win.locator('.g-editor').waitFor({ state: 'detached' }).catch(() => {})
   check('added row shown', (await cust.locator('.g-row.added').count()) === 1)
-  // 행 삭제 (3번째 행 고르고 Delete)
   await cust.locator('.g-row').nth(2).locator('.g-num').click()
   await win.keyboard.press('Delete')
   check('deleted row marked', (await cust.locator('.g-row.deleted').count()) === 1)
   check('pending count', (await cust.locator('.pending-chip').innerText()).includes('3건'))
-  // 되돌리기 한 번 → 삭제 취소
   await win.keyboard.press('Control+z')
   check('undo last change', (await cust.locator('.g-row.deleted').count()) === 0 && (await cust.locator('.pending-chip').innerText()).includes('2건'))
   await cust.locator('.g-row').nth(2).locator('.g-num').click()
   await win.keyboard.press('Delete')
   await shot(win, '05-editing.png')
-  // 저장 → 미리 보기
   await cust.locator('button', { hasText: '저장 (3)' }).click()
   await win.waitForSelector('.preview-sql .cm-content')
   const preview = await win.locator('.preview-sql .cm-content').innerText()
   check('preview shows statements', /BEGIN[\s\S]*UPDATE "main"\."customers" SET "name" = '김민준''수정' WHERE "id" = 1[\s\S]*DELETE FROM "main"\."customers" WHERE "id" = 3[\s\S]*INSERT INTO "main"\."customers" \("name"\) VALUES \('새 고객'\)[\s\S]*COMMIT/.test(preview), preview.replace(/\s+/g, ' ').slice(0, 300))
   await shot(win, '06-preview.png')
   await submit()
-  // 고객 3은 주문이 있어서(외래 키) 삭제가 거부되고, 같이 보낸 수정·추가도 전부 되돌려진다
+  // Customer 3 has orders (FK), so the delete fails and the accompanying edits roll back too
   check('foreign key error shown', await until(async () => (await win.locator('.toast.error', { hasText: 'FOREIGN KEY' }).count()) === 1))
   check('failed save rolled back everything', sql('SELECT name FROM customers WHERE id = 1')[0].name === '김민준' && sql("SELECT COUNT(*) AS n FROM customers WHERE name = '새 고객'")[0].n === 0)
   await win.locator('.dialog button', { hasText: '취소' }).click()
-  // 삭제만 되돌리고 다시 저장
   await cust.locator('.g-row').nth(2).locator('.g-num').click()
   await menu(cust.locator('.g-row').nth(2).locator('.g-cell').nth(1), '이 행 되돌리기')
   check('revert one row', (await cust.locator('.g-row.deleted').count()) === 0 && (await cust.locator('.pending-chip').innerText()).includes('2건'))
@@ -235,15 +218,12 @@ try {
   check('saved to db', await until(() => sql('SELECT name FROM customers WHERE id = 1')[0]?.name === "김민준'수정"))
   check('insert saved', sql("SELECT COUNT(*) AS n FROM customers WHERE name = '새 고객'")[0].n === 1 && sql('SELECT COUNT(*) AS n FROM customers WHERE id = 3')[0].n === 1)
   check('pending cleared after save', await until(async () => (await cust.locator('.pending-chip').count()) === 0))
-  // 모두 되돌리기
   await cust.locator('.g-row').nth(0).locator('.g-cell').nth(3).dblclick()
   await win.locator('.g-editor').fill('되돌릴 값')
   await win.locator('.g-editor').press('Enter')
   await cust.locator('button', { hasText: '모두 되돌리기' }).click()
   check('revert all', (await cust.locator('.g-cell.edited').count()) === 0)
 
-  // 기본 키 없는 표 (rowid로 찾기)
-  // 키보드: → 펼치기, ← 접기, Enter 열기
   await win.locator('.tree-row[data-key^="t:"][data-key$=":notes"]').click()
   await win.keyboard.press('ArrowRight')
   check('keyboard → expands', await until(async () => (await win.locator('.tree-row[data-key^="tcx:"][data-key$=":notes"]').count()) === 1))
@@ -265,7 +245,6 @@ try {
   await submit()
   check('rowid update hits exactly one duplicate row', await until(() => sql("SELECT COUNT(*) AS n FROM notes WHERE body = '첫 메모'")[0].n === 1 && sql("SELECT COUNT(*) AS n FROM notes WHERE body = '두 번째 메모'")[0].n === 1))
 
-  // 열·인덱스·DDL 탭
   await win.locator('.tab', { hasText: 'orders' }).click()
   const ordersPane = win.locator('.tab-pane:visible')
   await ordersPane.locator('.subtab', { hasText: '열' }).click()
@@ -277,13 +256,11 @@ try {
   await shot(win, '07-ddl.png')
   await ordersPane.locator('.subtab', { hasText: '데이터' }).click()
 
-  // ── SQL 편집기 ──
   await win.locator('.tab-new').click()
   await win.waitForSelector('.tab-pane:visible .cm-content')
   const ed = win.locator('.tab-pane:visible')
   await ed.locator('.cm-content').click()
   await win.keyboard.insertText('SELECT * FROM orders ORDER BY id;\n\nSELECT COUNT(*) AS n FROM customers;\nSELECT * FROM no_such_table;')
-  // 커서를 첫 문장으로
   await win.keyboard.press('Control+Home')
   await win.keyboard.press('Control+Enter')
   await ed.locator('.result-view .g-row').first().waitFor()
@@ -292,11 +269,10 @@ try {
   await shot(win, '08-editor.png')
   await ed.locator('.chip.warn .link', { hasText: '모두 가져오기' }).click()
   check('fetch all rows', await until(async () => (await ed.locator('.result-count').innerText()).replace(/,/g, '').includes('1200')))
-  // 정렬(가져온 행 안에서)
   await ed.locator('.result-view .g-hcell', { hasText: 'id' }).first().click()
   await ed.locator('.result-view .g-hcell', { hasText: 'id' }).first().click()
   check('client-side sort', (await ed.locator('.result-view .g-row').first().locator('.g-cell').first().innerText()) === '1200')
-  // 칸 복사 (시스템 클립보드를 못 쓰는 환경도 있어서, 앱이 클립보드에 쓰는 글을 가로채 확인)
+  // System clipboard may be unavailable, so intercept the text the app writes
   await app.evaluate(({ clipboard }) => {
     globalThis.__clip = ''
     clipboard.writeText = (text) => {
@@ -307,18 +283,15 @@ try {
   await ed.locator('.result-view .g-row').first().locator('.g-cell').nth(3).click()
   await win.keyboard.press('Control+c')
   check('copy cell', await until(async () => ['new', 'paid', 'shipped', 'cancelled'].includes(await clipText()), 3000), JSON.stringify(await clipText()))
-  // 범위 복사 + 열 이름 (Ctrl+Shift+C → 탭 구분)
   await ed.locator('.result-view .g-row').nth(1).locator('.g-cell').nth(1).click({ modifiers: ['Shift'] })
   await win.keyboard.press('Control+Shift+c')
   const block = await clipText()
   check('copy range with header', /^customer_id\ttotal\tstatus\r\n/.test(block) && block.split('\r\n').length === 3, JSON.stringify(block.slice(0, 80)))
-  // CSV 내보내기 (전부 다시 실행)
   const csvOut = path.join(out, 'orders-export.csv')
   await nextDialog('save', csvOut)
   await ed.locator('.result-bar button', { hasText: '내보내기' }).click()
   await submit()
   check('export query csv', await until(() => fs.existsSync(csvOut) && fs.readFileSync(csvOut, 'utf8').trim().split(/\r?\n/).length === 1201))
-  // 다른 형식: JSON · 엑셀
   const jsonOut = path.join(out, 'orders.json')
   await nextDialog('save', jsonOut)
   await ed.locator('.result-bar button', { hasText: '내보내기' }).click()
@@ -331,7 +304,6 @@ try {
   await win.locator('.dialog .seg button', { hasText: '엑셀' }).click()
   await submit()
   check('export Excel', await until(() => fs.existsSync(xlsxOut) && fs.readFileSync(xlsxOut).subarray(0, 2).toString() === 'PK' && fs.statSync(xlsxOut).size > 5000))
-  // 고른 칸 계산 · 세로 보기
   const rv = ed.locator('.result-view')
   await rv.locator('.g-row').nth(0).locator('.g-cell').nth(0).click()
   await rv.locator('.g-row').nth(2).locator('.g-cell').nth(0).click({ modifiers: ['Shift'] })
@@ -341,23 +313,19 @@ try {
   await rv.locator('.record-head button').last().click()
   check('record view next row', (await rv.locator('.record-head').innerText()).includes('2 /'))
   await rv.locator('.result-bar button', { hasText: '세로 보기' }).click()
-  // 스크립트 실행: 오류에서 멈춤
   await ed.locator('.cm-content').click()
   await win.keyboard.press('Alt+x')
   check('script stops at error', await until(async () => (await ed.locator('.log-item.fail').count()) === 1))
   check('script results', (await ed.locator('.rtab').count()) === 3)
   check('error message shown', (await ed.locator('.log-error').innerText()).includes('no_such_table'))
   await shot(win, '09-script-error.png')
-  // 고른 부분만
   await ed.locator('.cm-content').click()
   await win.keyboard.press('Control+End')
   await win.keyboard.press('Shift+Home')
   await win.keyboard.press('Shift+ArrowUp')
   await win.keyboard.press('Shift+Home')
-  // 두 줄(SELECT COUNT…; SELECT * FROM no_such…)
   await win.keyboard.press('Control+Enter')
   check('run selection splits statements', await until(async () => (await ed.locator('.log-item').count()) === 2))
-  // 위험 문장 확인
   await ed.locator('.cm-content').click()
   await win.keyboard.press('Control+a')
   await win.keyboard.insertText('DELETE FROM notes')
@@ -365,7 +333,6 @@ try {
   check('dangerous statement confirm', await until(async () => (await win.locator('.dialog', { hasText: 'WHERE 없는' }).count()) === 1))
   await win.locator('.dialog button', { hasText: '취소' }).click()
   check('dangerous cancelled', sql('SELECT COUNT(*) AS n FROM notes')[0].n === 3)
-  // 자동 완성
   await ed.locator('.cm-content').click()
   await win.keyboard.press('Control+a')
   await win.keyboard.insertText('SELECT * FROM cust')
@@ -374,7 +341,6 @@ try {
   check('autocomplete tables', ac, `tooltips=${await win.locator('.cm-tooltip-autocomplete').count()}`)
   if (!ac) await shot(win, 'zz-autocomplete.png')
   await win.keyboard.press('Escape')
-  // 입력하면 저절로 뜨고, FROM에 쓴 표의 열을 추천, Tab으로 넣기
   const edText = () => ed.locator('.cm-content').innerText()
   await win.keyboard.press('Control+a')
   await win.keyboard.insertText('SELECT * FROM orders WHERE ')
@@ -386,7 +352,6 @@ try {
   check('popup closed after accept', await until(async () => (await win.locator('.cm-tooltip-autocomplete').count()) === 0))
   await win.keyboard.press('Tab')
   check('Tab indents when no popup', await until(async () => /^\s+SELECT/.test(await edText())), JSON.stringify(await edText()))
-  // 별칭.열 (lang-sql)
   await win.keyboard.press('Control+a')
   await win.keyboard.insertText('SELECT  FROM orders o')
   await win.keyboard.press('Home')
@@ -395,7 +360,6 @@ try {
   check('autocomplete alias columns', await until(async () => (await win.locator('.cm-tooltip-autocomplete li', { hasText: 'customer_id' }).count()) > 0, 4000))
   await win.keyboard.press('Escape')
 
-  // ── SQL 정렬 · 실행 계획 · 수동 커밋 ──
   await win.keyboard.press('Control+a')
   await win.keyboard.insertText('select id,total from orders where id<3 order by id')
   await win.keyboard.press('Escape')
@@ -427,7 +391,6 @@ try {
   check('back to auto-commit', (await ed.locator('.tbtn.tx-mode').innerText()).includes('자동 커밋'))
   await ed.locator('.cm-content').click()
 
-  // ── 결과 표: 끌어서 고르다 가장자리로 가면 저절로 넘어감, 가운데 단추로 끌어 옮기기 ──
   await win.keyboard.press('Control+a')
   await win.keyboard.insertText('SELECT o.*, o.*, o.*, o.*, o.*, o.* FROM orders o')
   await win.keyboard.press('Control+Enter')
@@ -455,7 +418,6 @@ try {
   const after = await gscroll()
   check('middle-button drag pans', after.left < before.left - 100 && after.top < before.top - 50, JSON.stringify({ before, after }))
 
-  // ── 표 CSV 내보내기·가져오기 ──
   await win.locator('.tab', { hasText: 'customers' }).click()
   const custPane = win.locator('.tab-pane:visible')
   const tableCsv = path.join(out, 'customers.csv')
@@ -464,14 +426,13 @@ try {
   await win.locator('.dialog .seg button', { hasText: 'CSV' }).click()
   await submit()
   check('export table csv (BOM + header)', await until(() => fs.existsSync(tableCsv) && fs.readFileSync(tableCsv, 'utf8').startsWith('﻿id,name,email,city,joined')))
-  // EUC-KR CSV (한국 엑셀이 흔히 저장하는 인코딩)
+  // EUC-KR CSV (encoding Korean Excel commonly saves)
   const csvIn = path.join(out, 'import-euckr.csv')
   const text = '이름,이메일,도시\r\n홍길동,hong@example.com,서울\r\n"성춘향, 남원",chun@example.com,\r\n'
   fs.writeFileSync(csvIn, iconv.encode(text, 'euc-kr'))
   await nextDialog('open', csvIn)
   await custPane.locator('.data-bar button', { hasText: '가져오기' }).click()
   await win.waitForSelector('.import-map')
-  // 이름이 다르니 직접 고른다
   const selects = win.locator('.import-map select')
   await selects.nth(0).selectOption('name')
   await selects.nth(1).selectOption('email')
@@ -481,7 +442,6 @@ try {
   await submit()
   check('csv imported (EUC-KR, quoted comma, empty→NULL)', await until(() => sql("SELECT city FROM customers WHERE name = '성춘향, 남원'")[0]?.city === null && sql("SELECT COUNT(*) AS n FROM customers WHERE name = '홍길동'")[0].n === 1))
 
-  // ── 외래 키 따라가기 · 고른 행으로 SQL 만들기 · 세로 보기 · 값 보기 ──
   await win.locator('.tab', { hasText: 'orders' }).click()
   const ordPane = win.locator('.tab-pane:visible')
   await ordPane.locator('.filter-box input').fill('id = 5')
@@ -507,13 +467,12 @@ try {
   await ordPane.locator('.filter-box input').fill('')
   await ordPane.locator('.filter-box input').press('Enter')
 
-  // ── SQL 덤프 내보내기 → SQL 파일 실행으로 다시 넣기 ──
   const counts = () => ['customers', 'orders', 'notes'].map((tb) => sql(`SELECT COUNT(*) AS n FROM ${tb}`)[0].n).join(',')
   const countsBefore = counts()
   const dumpFile = path.join(out, 'shop-dump.sql')
   await win.locator('.tree-row[data-key^="d:"]').first().click({ button: 'right' })
   await win.locator('.ctx-menu .menu-item', { hasText: 'SQL 덤프 내보내기' }).click()
-  // 표 3개 + 수동 커밋 시험에서 만든 tx_test + 뷰 1개
+  // 3 tables + tx_test from the manual commit test + 1 view
   check('dump dialog lists tables and views', await until(async () => (await win.locator('.dump-item').count()) === 5), String(await win.locator('.dump-item').count()))
   await shot(win, '10b-dump.png')
   await nextDialog('save', dumpFile)
@@ -529,7 +488,6 @@ try {
   await submit()
   check('run SQL file (restore dump)', await until(async () => (await win.locator('.toast', { hasText: 'SQL 파일을 실행했어요' }).count()) > 0, 15000))
   check('data same after restore', counts() === countsBefore, `${countsBefore} → ${counts()}`)
-  // DB 전체 DDL만 (오른쪽 클릭 → DDL 내보내기)
   const ddlFile = path.join(out, 'shop-ddl.sql')
   await win.locator('.tree-row[data-key^="d:"]').first().click({ button: 'right' })
   await win.locator('.ctx-menu .menu-item', { hasText: 'DDL 내보내기' }).click()
@@ -539,14 +497,12 @@ try {
   check('DDL file has CREATE only', await until(() => fs.existsSync(ddlFile)) && /CREATE TABLE[\s\S]*CREATE VIEW/.test(fs.readFileSync(ddlFile, 'utf8')) && !fs.readFileSync(ddlFile, 'utf8').includes('INSERT INTO'))
   check('table data bar has SQL export', (await custPane.locator('.data-bar button', { hasText: 'SQL' }).count()) === 1)
 
-  // ── 실행 기록 ──
   await win.locator('.panel-tab', { hasText: '실행 기록' }).click()
   check('history panel', await until(async () => (await win.locator('.hist-item', { hasText: 'SELECT COUNT(*) AS n FROM customers' }).count()) > 0))
   check('history keeps errors', (await win.locator('.hist-item.fail').count()) > 0)
   await shot(win, '11-history.png')
   await win.locator('.panel-tab', { hasText: '탐색기' }).click()
 
-  // ── 제목 줄 메뉴 · 상태 줄 · 옆 칸 숨기기 ──
   await win.locator('.tab', { hasText: 'orders' }).click()
   check('status bar breadcrumb', await until(async () => {
     const s = await win.locator('.statusbar').innerText()
@@ -568,7 +524,6 @@ try {
   await win.locator('.tab-side').click()
   check('show side panel', await until(async () => (await win.locator('.side .tree').count()) === 1))
 
-  // ── 접속 정보 파일에 비밀번호가 글자 그대로 없는지 (MySQL 접속을 비밀번호와 함께 저장) ──
   await win.locator('.side-tools button[title="새 연결"]').click()
   await win.locator('.driver-card', { hasText: 'MySQL' }).click()
   await win.locator('.dialog .field', { hasText: '이름' }).locator('input').fill('mysql-test')
@@ -580,7 +535,6 @@ try {
   const stored = fs.readFileSync(path.join(userData, 'connections.json'), 'utf8')
   check('password encrypted at rest', !stored.includes('dboard_test') && /"password": "[A-Za-z0-9+/=]{20,}"/.test(stored))
 
-  // ── 표 설계: 새 표 → 열·인덱스 고치기(SQLite 다시 만들기) → 이름 바꾸기 · 비우기 · 지우기 ──
   await win.keyboard.press('Escape')
   const tableFolder = win.locator('.tree-row').filter({ has: win.locator('.tree-label', { hasText: /^표$/ }) }).first()
   await menu(tableFolder, '새 표…')
@@ -599,7 +553,6 @@ try {
   await submit()
   check('design: table created', await until(() => sql("SELECT name FROM sqlite_master WHERE name = 'memo'").length === 1))
   check('design: tab becomes the table', await until(async () => (await win.locator('.tab.on', { hasText: 'memo' }).count()) === 1))
-  // 이미 있는 표: NOT NULL + 기본값(다시 만들기) · 인덱스 추가
   await until(async () => (await des.locator('.design-table tbody tr').count()) === 2)
   await colRow(1).locator('input[aria-label="NULL 허용"]').uncheck()
   await colRow(1).locator('input[aria-label="기본값"]').fill("'x'")
@@ -638,7 +591,6 @@ try {
   await submit()
   check('drop table (and its tab)', await until(() => sql("SELECT name FROM sqlite_master WHERE name = 'memo2'").length === 0) && await until(async () => (await win.locator('.tab', { hasText: 'memo2' }).count()) === 0))
 
-  // ── 트리거 묶음: 원본 열기 · 지우기 ──
   sql('CREATE TRIGGER notes_ins AFTER INSERT ON notes BEGIN SELECT 1; END')
   await win.locator('.side-tools button[title="새로고침"]').click()
   const trFolder = win.locator('.tree-row').filter({ has: win.locator('.tree-label', { hasText: /^트리거$/ }) }).first()
@@ -655,7 +607,6 @@ try {
   await submit()
   check('drop trigger', await until(() => sql("SELECT name FROM sqlite_master WHERE type = 'trigger'").length === 0) && await until(async () => (await trRow.count()) === 0))
 
-  // ── SQL 스크립트 파일: 저장 · 다시 저장 · 스크립트 목록에서 열기 · 파일 열기(Ctrl+O) ──
   const scriptsDir = path.join(userData, 'Scripts')
   await menu(win.locator('.tree-row.conn-row', { hasText: 'shop' }), '새 SQL 편집기')
   await win.waitForSelector('.tab-pane:visible .cm-content')
@@ -687,7 +638,6 @@ try {
   await win.keyboard.press('Control+w')
   await win.locator('.panel-tab', { hasText: '탐색기' }).click()
 
-  // ── 쿼리 변수 · 코드 템플릿 · 표 이름 위 열 목록 · Ctrl+클릭 ──
   await menu(win.locator('.tree-row.conn-row', { hasText: 'shop' }), '새 SQL 편집기')
   await win.waitForSelector('.tab-pane:visible .cm-content')
   const pEd = win.locator('.tab-pane:visible')
@@ -705,7 +655,7 @@ try {
   await win.keyboard.type('cnt', { delay: 60 })
   const popup = await until(async () => (await win.locator('.cm-tooltip-autocomplete li', { hasText: 'cnt' }).count()) > 0)
   const firstOption = await win.locator('.cm-tooltip-autocomplete li').first().innerText().catch(() => '')
-  // 목록이 바뀐 직후 75ms는 CodeMirror가 Tab을 받지 않는다 (사람 손 속도로 기다림)
+  // CodeMirror ignores Tab for 75ms after the list changes (wait at human speed)
   await win.waitForTimeout(250)
   await win.keyboard.press('Tab')
   check('template: cnt + Tab expands', await until(async () => (await pEd.locator('.cm-content').innerText()).includes('SELECT COUNT(*) FROM')), `popup=${popup} first=${JSON.stringify(firstOption)} text=${JSON.stringify(await pEd.locator('.cm-content').innerText())}`)
@@ -733,7 +683,6 @@ try {
   await win.locator('.tab', { hasText: /^SQL/ }).last().click()
   await win.keyboard.press('Control+w')
 
-  // ── 접속 폴더 · 접속 목록 내보내기·가져오기 ──
   await menu(win.locator('.tree-row.conn-row', { hasText: 'shop' }), '폴더로 옮기기…')
   await win.locator('.dialog input').fill('Local')
   await submit()
@@ -761,7 +710,6 @@ try {
   await menu(folderRow, '폴더 풀기')
   check('folder: ungroup', await until(async () => (await folderRow.count()) === 0) && await until(() => connFile().every((x) => !x.folder)))
 
-  // ── ER 다이어그램 · 스키마 비교 · 데이터 옮기기 ──
   const mainRow = win.locator('.tree-row', { hasText: /^main$/ }).first()
   await menu(mainRow, 'ER 다이어그램')
   await win.waitForSelector('.tab-pane:visible .er-canvas svg')
@@ -814,7 +762,6 @@ try {
   check('transfer: result shown', await until(async () => (await win.locator('.dialog .transfer-row .ok').count()) === 1))
   await win.keyboard.press('Escape')
 
-  // ── 엑셀 가져오기 · 실행 계획 그림 · 전체 검색 ──
   const xf = path.join(out, 'notes.xlsx')
   fs.writeFileSync(xf, zipSync({
     'xl/workbook.xml': strToU8('<workbook><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'),
@@ -864,7 +811,6 @@ try {
 
   if (process.env.DBOARD_E2E_SERVERS === '1') {
     await servers(win, submit)
-    // 서버 상태 · 사용자·권한 창 (MySQL)
     const myRow = win.locator('.tree-row.conn-row', { hasText: 'mysql-test' }).first()
     await menu(myRow, '서버 상태…')
     check('[MySQL] server status cards', await until(async () => (await win.locator('.dialog .stat-card').count()) >= 3, 15000))
@@ -877,9 +823,7 @@ try {
     await win.keyboard.press('Escape')
   }
 
-  // ── 4-1: 외래 키 값 고르기 · 유지 보수 · 데이터 비교 · 내보내기 HTML/XML/TXT · 접속 창(경유 서버·고급) ──
   {
-    // 외래 키 값 고르기: orders.customer_id 칸에서 Alt+↓ → 찾기 → Enter → 칸 값이 바뀜 (저장하지 않고 되돌림)
     await win.locator('.tab', { hasText: 'orders' }).click()
     const op = win.locator('.tab-pane:visible')
     await op.locator('.filter-box input').fill('id = 5')
@@ -902,7 +846,6 @@ try {
     await op.locator('.filter-box input').fill('')
     await op.locator('.filter-box input').press('Enter')
 
-    // 내보내기: HTML · XML · 글(TXT)
     await win.locator('.tab', { hasText: 'customers' }).click()
     const cp = win.locator('.tab-pane:visible')
     const custN = sql('SELECT COUNT(*) AS n FROM customers')[0].n
@@ -919,7 +862,6 @@ try {
       check(`export ${ext}`, await until(() => fs.existsSync(f) && ok(fs.readFileSync(f, 'utf8'))), fs.existsSync(f) ? fs.readFileSync(f, 'utf8').slice(0, 80) : 'no file')
     }
 
-    // 유지 보수: 통계 갱신 + 검사 → 결과 표에 ok
     await menu(win.locator('.tree-row', { hasText: /^orders$/ }).first(), '유지 보수…')
     await win.waitForSelector('.dialog.maint-dialog')
     await win.locator('.dialog.maint-dialog .check', { hasText: 'integrity_check' }).click()
@@ -929,7 +871,6 @@ try {
     await shot(win, '42-maintenance.png')
     await win.keyboard.press('Escape')
 
-    // 데이터 비교: customers ↔ customers_copy (1행 지움·1행 바꿈·1행 더함) → 적용 → 다시 비교하면 차이 없음
     const dbx = new DatabaseSync(dbFile)
     dbx.exec("DROP TABLE IF EXISTS customers_copy; CREATE TABLE customers_copy AS SELECT * FROM customers; DELETE FROM customers_copy WHERE id = 1; UPDATE customers_copy SET name = 'changed' WHERE id = 2; INSERT INTO customers_copy (id, name) VALUES (999, 'extra')")
     dbx.close()
@@ -950,7 +891,6 @@ try {
     check('data compare: target matches source', sql('SELECT COUNT(*) AS n FROM customers_copy')[0].n === custN && sql("SELECT name FROM customers_copy WHERE id = 2")[0].name !== 'changed')
     await win.keyboard.press('Escape')
 
-    // 접속 창: 경유 서버 · 프록시 · 연결 후 SQL · 연결 유지 (저장만)
     await win.locator('.side-tools button[title="새 연결"]').click()
     await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
     const cd = win.locator('.dialog')
@@ -985,9 +925,7 @@ try {
     await until(async () => (await win.locator('.tree-row.conn-row', { hasText: 'chain-test' }).count()) === 0)
   }
 
-  // ── 4-2: 쿼리 빌더 · 차트 · 시험 데이터 · 저장한 작업 · SSH 에이전트 선택 ──
   {
-    // 쿼리 빌더: orders에서 시작 → customers 추가(외래 키로 저절로 조인) → 열 고르고 합계 → 실행
     await menu(win.locator('.tree-row', { hasText: /^orders$/ }).first(), '쿼리 빌더로 열기')
     const qb = win.locator('.tab-pane:visible .qb-view')
     await qb.waitFor()
@@ -1007,7 +945,6 @@ try {
     check('query builder: run shows grouped rows', await until(async () => (await qb.locator('.qb-result .g-row').count()) === Math.min(custCount, 200), 10000), String(await qb.locator('.qb-result .g-row').count()))
     await shot(win, '46-query-builder.png')
 
-    // 차트: 쿼리 빌더 결과(이름 · 합계)를 막대 → 원
     await qb.locator('.qb-result .result-bar button', { hasText: '차트' }).click()
     check('chart: bars drawn', await until(async () => (await qb.locator('.chart-box svg path').count()) === Math.min(custCount, 200)))
     await qb.locator('.chart-bar .seg button', { hasText: '원' }).click()
@@ -1019,7 +956,6 @@ try {
     check('chart: save PNG', await until(() => fs.existsSync(chartPng) && fs.readFileSync(chartPng).subarray(1, 4).toString() === 'PNG'))
     await win.keyboard.press('Control+w')
 
-    // 시험 데이터: customers에 30행 (이메일 겹치지 않게)
     const before = sql('SELECT COUNT(*) AS n FROM customers')[0].n
     const emailsBefore = sql('SELECT COUNT(DISTINCT email) AS e FROM customers')[0].e
     await menu(win.locator('.tree-row', { hasText: /^customers$/ }).first(), '시험 데이터 만들기…')
@@ -1032,7 +968,6 @@ try {
     await submit()
     check('test data: inserted', await until(() => sql('SELECT COUNT(*) AS n FROM customers')[0].n === before + 30, 10000) && sql('SELECT COUNT(DISTINCT email) AS e FROM customers')[0].e === emailsBefore + 30, `${before} → ${sql('SELECT COUNT(*) AS n FROM customers')[0].n}`)
 
-    // 저장한 작업: customers 내보내기(CSV)를 작업으로 저장 → "작업" 탭에서 실행 → 날짜가 붙은 파일
     await win.locator('.tab', { hasText: 'customers' }).click()
     await win.locator('.tab-pane:visible .data-bar button', { hasText: '내보내기' }).click()
     await win.locator('.dialog .seg button', { hasText: 'CSV' }).click()
@@ -1050,7 +985,6 @@ try {
     check('task shows last run', await until(async () => (await win.locator('.task-run.ok').count()) === 1))
     await win.locator('.panel-tab', { hasText: '탐색기' }).click()
 
-    // SSH 에이전트 로그인 고르기 (접속 창)
     await win.locator('.side-tools button[title="새 연결"]').click()
     await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
     await win.locator('.dialog .seg button', { hasText: 'SSH 터널' }).click()
@@ -1061,7 +995,6 @@ try {
     await win.keyboard.press('Escape')
   }
 
-  // ── DuckDB: 처음 연결할 때 엔진 받기(지문 확인) → 표 만들기 → 데이터 고치기 ──
   await win.locator('.side-tools button[title="새 연결"]').click()
   await win.locator('.driver-card', { hasText: 'DuckDB' }).click()
   const duckFile = path.join(out, 'e2e.duckdb')
@@ -1103,13 +1036,12 @@ try {
   await win.waitForSelector('.preview-sql .cm-content')
   check('duckdb: save preview uses $ placeholders inlined', (await win.locator('.preview-sql .cm-content').innerText()).includes(`UPDATE "e2e"."main"."fruit" SET "name" = '배2' WHERE "id" = 2`))
   await submit()
-  // 저장이 끝날 때까지 (저장 단추의 남은 변경 수가 없어질 때) — 그 전에 닫으면 "저장하지 않은 변경"을 묻는다
+  // Wait for the save to finish; closing earlier prompts about unsaved changes
   check('duckdb: saved', await until(async () => (await fruit.locator('.g-row').nth(1).locator('.g-cell').nth(1).innerText()) === '배2' && (await fruit.locator('button', { hasText: '저장 (' }).count()) === 0 && (await win.locator('.dialog').count()) === 0))
   await win.keyboard.press('Control+w')
 
-  // ── 5단계: 파일을 DB처럼 · 스키마 문서 · 결과 고정·비교 · SQL 검사 · 작업 예약 · 마스터 비밀번호 ──
   {
-    // 꺼진 localhost 서버로 연결 시험: Node가 ::1·127.0.0.1을 차례로 시도하다 글이 빈 오류를 던져도 이유가 보여야 함
+    // Connecting to a closed localhost server: Node tries ::1 and 127.0.0.1 in turn and may throw an empty error, yet the reason must still show
     const closedPort = await new Promise((ok) => {
       const srv = http.createServer().listen(0, '127.0.0.1', () => {
         const p = srv.address().port
@@ -1125,7 +1057,6 @@ try {
     check('connection refused shows a reason', await until(async () => (await failText()).includes('서버에 연결하지 못했어요') && (await failText()).includes('ECONNREFUSED'), 20000), JSON.stringify(await failText()))
     await shot(win, '49b-connection-refused.png')
 
-    // SQL Server 로그인 방식: 방식마다 보이는 칸, Windows 계정 모양 검사
     await win.locator('.driver-card', { hasText: 'SQL Server' }).click()
     const authSel = win.locator('.dialog .field').filter({ has: win.locator('.field-label', { hasText: /^인증$/ }) }).locator('select')
     const fieldCount = (label) => win.locator('.dialog .field-label', { hasText: label }).count()
@@ -1146,7 +1077,6 @@ try {
     check('mssql auth: windows account needs a domain', await until(async () => (await failText()).includes('도메인'), 10000), JSON.stringify(await failText()))
     await win.keyboard.press('Escape')
 
-    // 파일 폴더를 접속으로: CSV + JSON → 뷰 두 개 → SQL로 조인
     const dataDir = path.join(out, 'datafiles')
     fs.rmSync(dataDir, { recursive: true, force: true })
     fs.mkdirSync(dataDir)
@@ -1176,7 +1106,6 @@ try {
     await shot(win, '51-files-query.png')
     await win.keyboard.press('Control+w')
 
-    // 스키마 문서 (shop, HTML + ER)
     const docFile = path.join(out, 'shop-doc.html')
     await menu(win.locator('.tree-row[data-key^="d:"]', { hasText: 'main' }).first(), '스키마 문서 만들기…')
     await win.waitForSelector('.dialog.doc-dialog')
@@ -1188,7 +1117,6 @@ try {
       return h.startsWith('<!DOCTYPE html>') && h.includes('id="obj-customers"') && h.includes('id="obj-orders"') && h.includes('<svg') && h.includes('v_big_orders')
     })())
 
-    // 결과 고정 → 다시 실행 → 비교 (id로 맞춤: 같음 4 · 다름 1 · 왼쪽에만 1)
     const shopConn = win.locator('.tree-row.conn-row', { hasText: 'shop' })
     await menu(shopConn, '새 SQL 편집기')
     await win.waitForSelector('.tab-pane:visible .cm-content')
@@ -1212,7 +1140,6 @@ try {
     await shot(win, '53-result-diff.png')
     await win.keyboard.press('Escape')
 
-    // SQL 검사: 없는 표는 입력하는 동안 밑줄, 없는 열은 "검사"(서버에 물어봄)
     await sEd.locator('.cm-content').click()
     await win.keyboard.press('Control+a')
     await win.keyboard.insertText('SELECT * FROM custmers')
@@ -1227,7 +1154,6 @@ try {
     await win.keyboard.press('Delete')
     await win.keyboard.press('Control+w')
 
-    // 작업 예약: 저장한 작업(내보내기)을 5분마다 — 시험에서는 5초 → 예약 실행으로 파일이 생김 → 끄기
     await win.locator('.panel-tab', { hasText: '작업' }).click()
     await win.waitForSelector('.task-item')
     await win.locator('.task-item').first().click({ button: 'right' })
@@ -1248,7 +1174,6 @@ try {
     check('schedule turned off', await until(async () => (await win.locator('.task-item .task-sched').count()) === 0))
     await win.locator('.panel-tab', { hasText: '탐색기' }).click()
 
-    // 마스터 비밀번호: 켜기 → 잠그기(연결 막힘) → 틀린 비밀번호 → 풀기 → 끄기
     const masterFile = path.join(userData, 'master.json')
     await win.locator('.titlebar button[title="설정"]').click()
     await win.locator('.dialog .tabs button, .dialog [role=tab]', { hasText: '보안' }).first().click()
@@ -1283,7 +1208,6 @@ try {
     await win.keyboard.press('Escape')
   }
 
-  // ── 운영 DB · 읽기 전용 접속 ──
   const shopRow = win.locator('.tree-row.conn-row', { hasText: 'shop' })
   const editShop = async (label, on) => {
     await shopRow.click({ button: 'right' })
@@ -1321,7 +1245,6 @@ try {
   await win.locator('.tab', { hasText: 'SQL' }).last().click()
   await win.keyboard.press('Control+w')
 
-  // ── 영어 전환 ──
   await win.locator('.titlebar button[title="설정"]').click()
   await win.locator('.dialog select').first().selectOption('en')
   await submit()
@@ -1330,7 +1253,6 @@ try {
   check('English data view', await until(async () => (await win.locator('.tab-pane:visible .data-bar').innerText()).includes('Add row')))
   await shot(win, '12-english.png')
 
-  // ── 한 번에 하나만 실행 ──
   const second = spawn(electronPath, ['.'], { env, stdio: 'ignore' })
   const exited = await new Promise((r) => {
     const t = setTimeout(() => r(false), 15000)
@@ -1353,7 +1275,6 @@ try {
   await app.close().catch(() => {})
 }
 
-/** Docker 시험 서버: 접속 만들기 → 탐색기 → 편집기 실행 → 표 데이터 고치기 */
 async function servers(win, submit) {
   const conns = [
     { kind: 'MySQL', name: 'my8', host: '127.0.0.1', port: '33061', user: 'root', pw: 'dboard_test', db: 'dboard_test' },
@@ -1381,7 +1302,6 @@ async function servers(win, submit) {
     const row = win.locator('.tree-row.conn-row', { hasText: c.name })
     await row.click()
     check(`[${c.kind}] tree databases`, await until(async () => (await win.locator(`.tree-row[data-key^="d:"]`, { hasText: c.db }).count()) > 0, 20000))
-    // 편집기에서 표 만들고 데이터 넣기
     await menu2(win, row, '새 SQL 편집기')
     await win.waitForSelector('.tab-pane:visible .cm-content')
     const ed = win.locator('.tab-pane:visible')
@@ -1406,7 +1326,6 @@ async function servers(win, submit) {
     if (c.kind === 'ClickHouse') check('[ClickHouse] no manual commit button', (await ed.locator('.tbtn.tx-mode').count()) === 0)
     await closeTab(win)
   }
-  // Oracle: 세션 관리자·사용자 창, ClickHouse: 표 데이터는 읽기 전용
   const oraRow = win.locator('.tree-row.conn-row', { hasText: 'ora' }).first()
   await menu2(win, oraRow, '세션 관리자…')
   check('[Oracle] sessions listed', await until(async () => (await win.locator('.dialog table.info-table tbody tr').count()) >= 1, 15000))
@@ -1414,7 +1333,7 @@ async function servers(win, submit) {
   await menu2(win, oraRow, '사용자·권한…')
   check('[Oracle] users listed', await until(async () => (await win.locator('.dialog .users-list .compare-row', { hasText: 'SYSTEM' }).count()) === 1, 15000))
   await win.keyboard.press('Escape')
-  // 키 끝이 정확히 dboard_test인 줄 (Firebird DB 파일 …/dboard_test.fdb는 빼고, 마지막 = ClickHouse)
+  // Key ends exactly with dboard_test (excludes the Firebird file .../dboard_test.fdb; the last one is ClickHouse)
   const chDb = win.locator('.tree-row[data-key^="d:"][data-key$=":dboard_test"]').last()
   await chDb.click()
   await win.locator('.tree-row[data-key$=":dboard_test::table"]').last().click()
@@ -1424,7 +1343,6 @@ async function servers(win, submit) {
   check('[ClickHouse] table data is read-only but importable', (await chData.locator('.chip', { hasText: '직접 고칠 수 없어요' }).count()) === 1 && (await chData.locator('button', { hasText: '가져오기' }).count()) === 1 && (await chData.locator('.g-row').count()) === 2)
   await shot(win, '24-clickhouse-data.png')
   await closeTab(win)
-  // Firebird: 표 데이터 고치기 (키 = 기본 키), 탐색기에 DB 파일 하나
   await win.locator('.tree-row[data-key^="d:"]', { hasText: FB_DB }).last().click()
   await win.locator(`.tree-row[data-key$=":${FB_DB}::table"]`).last().click()
   await win.locator('.tree-row[data-key^="t:"][data-key$=":E2E_FB5"]').dblclick()
@@ -1434,7 +1352,6 @@ async function servers(win, submit) {
   await shot(win, '27-firebird-data.png')
   await closeTab(win)
 
-  // ── Redis · MongoDB: 연결 → 명령 편집기(SQL 도구 없음) → 탐색기 키·컬렉션 → 문서·키 표(읽기 전용, MongoDB 찾기 조건) ──
   for (const c of [
     { kind: 'Redis', name: 'redis8', port: '16379', user: '', pw: 'dboard_test', db: '7', dbLabel: 'DB 번호', tree: 'db7', folder: '키', key: 'e2e:user',
       script: 'FLUSHDB\nHSET e2e:user name 김철수 age 31\nRPUSH e2e:queue a b c\nHGETALL e2e:user', results: 4 },
@@ -1456,7 +1373,6 @@ async function servers(win, submit) {
     const row = win.locator('.tree-row.conn-row', { hasText: c.name })
     await row.click()
     check(`[${c.kind}] tree databases`, await until(async () => (await win.locator('.tree-row[data-key^="d:"]', { hasText: c.tree }).count()) > 0, 20000))
-    // 접속에 적은 DB 번호(7)가 db7과 따로 생기지 않는다
     if (c.kind === 'Redis') check('[Redis] no raw db number row', (await win.locator('.tree-row[data-key^="d:"][data-key$=":7"]').count()) === 0)
     await menu2(win, row, '새 명령 편집기')
     await win.waitForSelector('.tab-pane:visible .cm-content')
@@ -1465,11 +1381,9 @@ async function servers(win, submit) {
     await ed.locator('.cm-content').click()
     await win.keyboard.insertText(c.script)
     await win.keyboard.press('Alt+x')
-    // FLUSHDB·dropDatabase는 실행 전에 묻는다 (NoSQL용 글)
     const danger = win.locator('.dialog', { hasText: '한꺼번에 지우거나 바꾸는 명령' })
     check(`[${c.kind}] asks before a bulk delete`, await until(async () => (await danger.count()) === 1, 10000))
     await danger.locator('button', { hasText: '실행' }).click()
-    // 명령마다 결과 탭 하나 (처음엔 첫 결과가 보임) → 마지막 결과(HGETALL·find)가 2행
     check(`[${c.kind}] one result tab per command`, await until(async () => (await ed.locator('.result-tabs .rtab', { hasText: '결과' }).count()) === c.results, 20000), await ed.locator('.log-error').first().innerText().catch(() => ''))
     await ed.locator('.result-tabs .rtab', { hasText: '결과' }).last().click()
     check(`[${c.kind}] commands run`, await until(async () => (await ed.locator('.result-view .g-row').count()) === 2, 10000))
@@ -1490,7 +1404,6 @@ async function servers(win, submit) {
     await closeTab(win)
   }
 
-  // SSH 터널: 시험 SSH 서버(127.0.0.1:22221)를 거쳐, 그 서버에서 본 주소 postgres:5432로
   await win.locator('.side-tools button[title="새 연결"]').click()
   await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
   const dlg = win.locator('.dialog')
@@ -1517,7 +1430,6 @@ async function servers(win, submit) {
   const hosts = JSON.parse(fs.readFileSync(path.join(userData, 'known_hosts.json'), 'utf8'))
   check('[SSH] host key remembered', /^SHA256:/.test(hosts['127.0.0.1:22221'] ?? ''))
 
-  // 4-1: 여러 단계 SSH — 이 PC → sshd(127.0.0.1:22221) → sshd2(밖으로 안 열림) → postgres:5432
   await win.locator('.side-tools button[title="새 연결"]').click()
   await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
   const d2 = win.locator('.dialog')
@@ -1548,7 +1460,6 @@ async function servers(win, submit) {
   const s2 = JSON.parse(fs.readFileSync(path.join(userData, 'connections.json'), 'utf8')).connections.find((x) => x.name === 'pg-2hop')
   check('[SSH 2 hops] jump password encrypted at rest', !!s2 && Object.entries(s2.secrets).some(([k, v]) => k.startsWith('jumpPassword:') && v !== 'dboard_test' && /^[A-Za-z0-9+/=]{20,}$/.test(v)))
 
-  // 4-1: 세션 관리자의 잠금 대기 탭
   await menu2(win, win.locator('.tree-row.conn-row', { hasText: 'pg17' }), '잠금 대기…')
   check('[PostgreSQL] lock waits tab', await until(async () => (await win.locator('.dialog .locks-table').count()) === 1 && (await win.locator('.dialog .seg button[aria-selected="true"]', { hasText: '잠금 대기' }).count()) === 1))
   await win.keyboard.press('Escape')

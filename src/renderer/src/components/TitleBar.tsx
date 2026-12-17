@@ -1,4 +1,3 @@
-// 제목 줄: 로고 · 메뉴(파일·보기·SQL·도움말) · 가운데 지금 탭 이름 · 업데이트·설정. 오른쪽 창 단추는 Windows가 그린다
 import { useRef, useState, type MouseEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -23,7 +22,6 @@ import { useServerTools } from './Navigator'
 
 type MenuName = 'file' | 'view' | 'sql' | 'help'
 
-/** 세션·상태·사용자 창이 있는 DB (SQLite·DuckDB는 파일이라 없음) */
 const serverKind = (k: DriverKind | undefined) => !!k && features(dialectOf(k)).server
 
 export function TitleBar({ actions }: { actions: ShellActions }) {
@@ -59,7 +57,6 @@ export function TitleBar({ actions }: { actions: ShellActions }) {
     }
   }
 
-  // 지금 탭의 접속·DB·스키마 (덤프·SQL 파일 실행 대상)
   const here = activeTab
     ? activeTab.kind !== 'table'
       ? { connId: activeTab.connId, db: activeTab.db, schema: activeTab.schema, table: undefined }
@@ -187,7 +184,7 @@ export function TitleBar({ actions }: { actions: ShellActions }) {
             role="menuitem"
             onMouseDown={(e: MouseEvent<HTMLButtonElement>) => {
               if (e.button !== 0) return
-              // 열린 메뉴를 다시 누르면 닫기만 (메뉴 바깥 누름으로 이미 닫혔다)
+              // Pressing an open menu's button only closes it (the outside press already closed it)
               if (openRef.current === m.name) return
               show(m.name, e.currentTarget)
             }}

@@ -1,4 +1,3 @@
-// 3-2단계: 엑셀·JSON 가져오기 · 실행 계획 그림 읽기 · 사용자 SQL · 전체 검색 (SQLite. 서버 DB는 stage32-servers.test.ts)
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -12,7 +11,6 @@ import { userSql } from '../src/shared/users'
 import { parsePlan } from '../src/renderer/src/components/PlanGraph'
 import { config, memoryKeys, resolved } from './exercise'
 
-/** 시트 하나짜리 xlsx: 공유 글·인라인 글·숫자·참거짓·날짜 서식·빈칸 */
 function xlsx(): Uint8Array {
   const files: Record<string, Uint8Array> = {
     'xl/workbook.xml': strToU8('<workbook><sheets><sheet name="데이터" sheetId="1" r:id="rId1"/><sheet name="Other" sheetId="2" r:id="rId2"/></sheets></workbook>'),
@@ -124,7 +122,7 @@ describe('stage 3-2 on sqlite', () => {
     expect((await searchNames(live.mod, async () => s, ['main'], 'price', { showSystem: false }))[0]).toMatchObject({ kind: 'column', table: 'fruit', name: 'price' })
     const data = await searchData(live.mod, s, 'main', '', '사과', { showSystem: false }, () => false)
     expect(data).toEqual([{ table: 'note', columns: ['body'], count: 1, error: null }])
-    // % 같은 글자는 글자 그대로 찾는다
+    // Characters like % are matched literally
     expect((await searchData(live.mod, s, 'main', '', '100%', { showSystem: false }, () => false))[0]?.count).toBe(1)
     expect(await searchData(live.mod, s, 'main', '', '%%%', { showSystem: false }, () => false)).toEqual([])
   })

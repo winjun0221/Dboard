@@ -1,4 +1,4 @@
-// DB 종류 → 드라이버 모듈. 새 종류는 여기에 등록 (shared/types.ts의 DriverKind·dialectOf, shared/features.ts도)
+// DB kind to driver module; register new kinds here (also in shared/types.ts DriverKind and dialectOf, and shared/features.ts)
 import type { DriverKind } from '../../shared/types'
 import type { DriverModule } from './base'
 import { clickhouseDriver } from './clickhouse'

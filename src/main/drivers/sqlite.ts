@@ -1,4 +1,4 @@
-// SQLite: 파일 하나가 DB. 탐색기 단계는 DB(main·붙인 DB) → 표·뷰 (스키마 단계 없음)
+// SQLite: one file is one DB. Explorer levels: DB (main + attached) → table/view (no schema level)
 import { Worker } from 'node:worker_threads'
 import { quoteIdent } from '../../shared/dialect'
 import { getLang, t } from '../../shared/i18n'
@@ -7,7 +7,7 @@ import type { Cell, ColumnInfo, DbObject, StatementResult, TableDesign } from '.
 import { bool, fkAction, groupColumns, groupForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
 import { dispatch, SqliteEngine, type EngineOpenOptions } from './sqlite-engine'
 
-/** 앱에서는 작업 스레드 코드(dist/main/sqlite-worker.cjs 내용)를 넣어 준다. null이면 같은 스레드에서 실행(테스트) */
+/** Worker code (contents of dist/main/sqlite-worker.cjs) is injected by the app; null runs on the same thread (tests) */
 let workerCode: string | null = null
 export function setSqliteWorkerCode(code: string | null) {
   workerCode = code
@@ -29,7 +29,7 @@ export class SqliteSession extends Session {
   async init(): Promise<void> {
     if (workerCode) await this.startWorker()
     else this.engine = new SqliteEngine(this.opts)
-    // 처음 한 번만 파일을 만들고, 다시 열 때(취소 뒤)는 있는 파일만
+    // Create the file only on the first open; reopening (after cancel) needs the existing file
     this.opts = { ...this.opts, create: false }
   }
 
@@ -102,7 +102,7 @@ export class SqliteSession extends Session {
     }
   }
 
-  /** 작업 스레드를 끝내고 새로 연다 (진행 중이던 트랜잭션은 되돌려진다) */
+  /** Ends the worker thread and starts a new one (an open transaction is rolled back) */
   async cancel(): Promise<void> {
     const w = this.worker
     if (!w) return
@@ -170,7 +170,7 @@ export const sqliteDriver: DriverModule = {
     const r = await s.query('SELECT name, type, "notnull", dflt_value, pk, hidden FROM pragma_table_xinfo(?, ?) ORDER BY cid', [ref.table, ref.db])
     const pkCount = r.rows.filter((row) => Number(row[4]) > 0).length
     return r.rows
-      .filter((row) => Number(row[5]) === 0 || Number(row[5]) >= 2) // 1 = 가상 표의 숨은 열
+      .filter((row) => Number(row[5]) === 0 || Number(row[5]) >= 2) // 1 = hidden column of a virtual table
       .map((row): ColumnInfo => {
         const type = str(row[1])
         const pk = Number(row[4]) > 0
@@ -180,10 +180,10 @@ export const sqliteDriver: DriverModule = {
           nullable: !bool(row[2]) && !pk,
           default: row[3] === null ? null : str(row[3]),
           pk,
-          // INTEGER PRIMARY KEY 하나면 rowid 별칭 = 자동 번호
+          // A single INTEGER PRIMARY KEY is a rowid alias = auto number
           autoIncrement: pk && pkCount === 1 && type.toUpperCase() === 'INTEGER',
           comment: '',
-          // 2 = VIRTUAL, 3 = STORED 계산 열
+          // 2 = VIRTUAL, 3 = STORED generated column
           generated: Number(row[5]) >= 2,
         }
       })
@@ -197,7 +197,7 @@ export const sqliteDriver: DriverModule = {
       const cols = await s.query('SELECT name FROM pragma_index_info(?, ?) ORDER BY seqno', [name, ref.db])
       out.push({ name, unique: bool(row[1]), primary: str(row[2]) === 'pk', columns: cols.rows.map((c) => str(c[0]) || t('(식)')) })
     }
-    // INTEGER PRIMARY KEY(rowid 별칭)는 인덱스 목록에 안 나와서 기본 키 열로 채운다
+    // INTEGER PRIMARY KEY (rowid alias) isn't in the index list, so fill it from the PK columns
     if (!out.some((i) => i.primary)) {
       const pk = await s.query('SELECT name FROM pragma_table_info(?, ?) WHERE pk > 0 ORDER BY pk', [ref.table, ref.db])
       if (pk.rows.length) out.push({ name: 'PRIMARY KEY', unique: true, primary: true, columns: pk.rows.map((c) => str(c[0])) })
@@ -218,7 +218,7 @@ export const sqliteDriver: DriverModule = {
     const rows: Cell[][] = []
     for (const x of r.rows) {
       let to = str(x[4])
-      // REFERENCES 부모 (열 없이) = 부모의 기본 키
+      // REFERENCES parent without columns = parent's primary key
       if (!to) {
         const pk = await s.query('SELECT name FROM pragma_table_info(?, ?) WHERE pk > 0 ORDER BY pk', [str(x[2]), ref.db])
         to = str(pk.rows[Number(x[1])]?.[0])
@@ -303,7 +303,7 @@ export const sqliteDriver: DriverModule = {
       fk.refColumns.push(to)
       fks.set(id, fk)
     }
-    // SQLite 외래 키는 이름이 없어서 차례 번호로 구별한다 (SQL에는 이름을 쓰지 않음)
+    // SQLite foreign keys are unnamed; tell them apart by sequence number (names aren't written in SQL)
     const foreignKeys = [...fks.values()].map((f, i) => ({ ...f, name: `#${i + 1}`, orig: `#${i + 1}` }))
     return {
       name: ref.table,

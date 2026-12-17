@@ -1,4 +1,4 @@
-# SSH 터널 시험용 서버 (비밀번호 로그인 + TCP 전달만 허용)
+# SSH server for tunnel tests (password login and TCP forwarding only)
 FROM alpine:3
 RUN apk add --no-cache openssh \
  && ssh-keygen -A \

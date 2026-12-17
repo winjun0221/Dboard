@@ -1,5 +1,4 @@
-// 드라이버 공통 틀: DB 연결 하나(Session)와 DB 종류별 모듈(DriverModule — 연결 열기 + 시스템 표 읽기)
-// 새 DB 종류를 붙이려면 이 두 가지를 구현하고 drivers/index.ts에 등록한다.
+// Driver base: Session (one DB connection) and DriverModule (per-DB-kind connection opener and catalog reader); register new kinds in drivers/index.ts
 import fs from 'node:fs'
 import net from 'node:net'
 import { beginSql } from '../../shared/dialect'
@@ -12,7 +11,7 @@ import type {
   Cell, ColumnInfo, ConnectionConfig, DatabaseList, DataQuery, DbObject, DesignForeignKey, DesignIndex, Dialect, ExtraKind, ExtraObject, FkAction, SearchHit, ServerSession, ServerStats, ForeignKeyInfo, IndexInfo, ObjectKind, ResultColumn, StatementResult, TableDesign, TableRef,
 } from '../../shared/types'
 
-/** 사용자가 직접 쓴 트랜잭션 문장 (수동 커밋에서 감싸지 않고 그대로) */
+/** Transaction statements written by the user; passed through unwrapped in manual commit mode */
 const TX_WORDS = new Set(['BEGIN', 'START', 'COMMIT', 'ROLLBACK', 'END', 'ABORT', 'SAVEPOINT', 'RELEASE'])
 
 export interface Endpoint {
@@ -22,20 +21,19 @@ export interface Endpoint {
 
 export interface OpenOptions {
   config: ConnectionConfig
-  /** SSH 터널을 쓰면 127.0.0.1:터널 포트 */
+  /** 127.0.0.1:tunnel port when an SSH tunnel is used */
   endpoint: Endpoint
   password: string
-  /** '' = 기본 DB */
+  /** '' = default DB */
   database: string
-  /** SSL 개인 키 암호 · Oracle 지갑 암호 */
+  /** SSL private key passphrase / Oracle wallet password */
   sslPassphrase?: string
-  /** SSH·프록시 터널을 거침 (endpoint가 127.0.0.1 — 인증서 이름은 config.host로 확인) */
+  /** Goes through an SSH/proxy tunnel (endpoint is 127.0.0.1; certificate name is checked against config.host) */
   tunneled?: boolean
-  /** 사람이 없는 연결(예약 실행): 브라우저 로그인 창을 띄우지 않는다 */
+  /** Unattended (scheduled run): never show the browser login window */
   unattended?: boolean
 }
 
-/** 접속 정보의 SSL 인증서 파일 읽기 (비운 칸은 없음) */
 export function readSslFiles(o: OpenOptions): { ca?: Buffer; cert?: Buffer; key?: Buffer; passphrase?: string } {
   const f = o.config.sslFiles
   if (!f || o.config.ssl === 'off') return {}
@@ -52,7 +50,7 @@ export function readSslFiles(o: OpenOptions): { ca?: Buffer; cert?: Buffer; key?
   return out
 }
 
-/** TLS에서 인증서 이름을 맞춰 볼 이름 (터널이면 127.0.0.1이 아니라 원래 호스트) */
+/** Name to verify the TLS certificate against (the original host when tunneled, not 127.0.0.1) */
 export function tlsServerName(o: OpenOptions): string | undefined {
   const h = o.config.host
   return o.tunneled && h && !net.isIP(h) ? h : undefined
@@ -61,7 +59,6 @@ export function tlsServerName(o: OpenOptions): string | undefined {
 const LOST_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED', 'ECONNABORTED', 'ENOTCONN', 'EHOSTUNREACH', 'PROTOCOL_CONNECTION_LOST', 'ESOCKET', 'ECLOSE', 'ERR_STREAM_DESTROYED'])
 const LOST_TEXT = /Connection terminated|connection is closed|Connection lost|connection in closed state|socket hang up|Client has encountered a connection error|NJS-500|NJS-501|NJS-003|DPI-1010|DPI-1080|ORA-03113|ORA-03114|ORA-03135|ORA-02396|ORA-01012|Firebird server was lost/i
 
-/** 연결이 끊겨서 난 오류인지 (그 연결은 버리고 다음에 새로 연다) */
 export function isConnectionLost(e: unknown): boolean {
   if (!e || typeof e !== 'object') return false
   const x = e as { code?: unknown; message?: unknown; fatal?: unknown }
@@ -76,29 +73,27 @@ export interface Rows {
 }
 
 export type OnColumns = (columns: ResultColumn[]) => void
-/** 행 묶음. Promise를 돌려주면 끝날 때까지 다음 묶음을 기다린다(파일 쓰기 속도에 맞춤) */
+/** Row batch; if a Promise is returned, the next batch waits for it (paces to file write speed) */
 export type OnRows = (rows: Cell[][]) => void | Promise<void>
 
 export interface Tx {
   exec(sql: string, params?: Cell[]): Promise<number | null>
   query(sql: string, params?: Cell[]): Promise<Rows>
-  /** 여러 행 넣기 (가져오기·데이터 옮기기). 넣은 행 수 */
   insertMany(ref: TableRef, columns: string[], rows: Cell[][]): Promise<number>
 }
 
-/** DB 연결 하나. 한 번에 한 작업만(차례대로) — SQL Server 드라이버는 동시에 두 요청을 못 보낸다 */
+/** One DB connection, one operation at a time (queued); the SQL Server driver cannot send two requests concurrently */
 export abstract class Session {
   abstract readonly dialect: Dialect
-  /** 연결이 끊겼으면 true (다음에 새로 연다) */
+  /** True if the connection dropped (reopened next time) */
   dead = false
   private chain: Promise<unknown> = Promise.resolve()
-  /** 실행 중이거나 차례를 기다리는 작업 수 (연결 유지 쿼리는 쉬는 연결에만) */
+  /** Running or queued operations (keep-alive queries run only on idle connections) */
   private queued = 0
-  /** 수동 커밋 (편집기 연결만). MySQL autocommit=0, SQL Server IMPLICIT_TRANSACTIONS, PostgreSQL·SQLite는 우리가 BEGIN */
+  /** Manual commit (editor connections only). MySQL autocommit=0, SQL Server IMPLICIT_TRANSACTIONS, PostgreSQL/SQLite: we issue BEGIN */
   private manual = false
-  /** PostgreSQL·SQLite·DuckDB: 우리가 연 트랜잭션이 열려 있는지 */
   private txOpen = false
-  /** transaction() 안 (Oracle 드라이버가 문장마다 자동 커밋하지 않게) */
+  /** Inside transaction() (keeps the Oracle driver from autocommitting each statement) */
   protected inTransaction = false
 
   protected lock<T>(fn: () => Promise<T>): Promise<T> {
@@ -122,14 +117,12 @@ export abstract class Session {
     return this.queued > 0
   }
 
-  /** 문장 하나(SQL Server는 배치 하나) 실행. 결과 표는 maxRows까지 */
   protected abstract runRaw(sql: string, maxRows: number): Promise<StatementResult[]>
-  /** binLimit: 바이너리를 앞 몇 바이트까지 (화면 표는 64, 값 보기는 전부) */
+  /** binLimit: max leading bytes of binary values (64 for grid, all for the value viewer) */
   protected abstract queryRaw(sql: string, params: Cell[], binLimit: number): Promise<Rows>
-  /** 바뀐 행 수 */
   protected abstract execRaw(sql: string, params: Cell[]): Promise<number | null>
   protected abstract streamRaw(sql: string, onColumns: OnColumns, onRows: OnRows): Promise<number>
-  /** 여러 행 INSERT. 기본은 여러 행 VALUES 문장들 (Oracle은 executeMany로 바꿔 쓴다) */
+  /** Multi-row INSERT; default is multi-row VALUES statements (Oracle overrides with executeMany) */
   protected async insertManyRaw(ref: TableRef, columns: string[], rows: Cell[][]): Promise<number> {
     let n = 0
     for (const b of buildInsertMany(this.dialect, ref, columns, rows)) {
@@ -138,12 +131,11 @@ export abstract class Session {
     }
     return n
   }
-  /** 실행 중인 문장 취소 (차례를 기다리지 않음) */
   abstract cancel(): Promise<void>
   abstract close(): Promise<void>
-  /** 기본 DB 바꾸기. 못 하면 false (PostgreSQL — 새로 연결해야 함) */
+  /** Returns false if unsupported (PostgreSQL needs a new connection) */
   abstract useDatabase(db: string): Promise<boolean>
-  /** 기본 스키마 (PostgreSQL search_path). 나머지는 아무것도 안 함 */
+  /** Default schema (PostgreSQL search_path); no-op elsewhere */
   abstract setSchema(schema: string): Promise<void>
 
   run(sql: string, maxRows: number) {
@@ -154,13 +146,13 @@ export abstract class Session {
     return this.manual
   }
 
-  /** 수동 커밋 켜고 끄기. 끌 때 남은 트랜잭션은 되돌린다 (화면이 먼저 커밋·롤백을 묻는다) */
+  /** Turning it off rolls back any open transaction (the UI asks commit or rollback first) */
   async setManualCommit(on: boolean) {
     if (on === this.manual) return
     if (on && !features(this.dialect).transactions) throw new Error(t('이 DB는 트랜잭션이 없어서 수동 커밋을 쓸 수 없어요'))
     await this.lock(async () => {
       if (this.dialect === 'oracle' || this.dialect === 'firebird') {
-        // Oracle·Firebird는 드라이버가 트랜잭션을 연다: 수동이면 자동 커밋을 끈다
+        // Oracle/Firebird: the driver opens transactions; manual mode just disables autocommit
         if (!on) await this.execRaw('ROLLBACK', [])
       } else if (this.dialect === 'mysql') {
         if (!on) await this.execRaw('ROLLBACK', [])
@@ -176,8 +168,10 @@ export abstract class Session {
     })
   }
 
-  /** 편집기 실행. 수동 커밋이면 PostgreSQL·SQLite·DuckDB는 트랜잭션을 열고,
-   *  PostgreSQL은 문장마다 SAVEPOINT로 감싸 오류가 나도 앞의 작업이 살아 있게 한다 (오류 = 트랜잭션 전체 중단을 막음) */
+  /**
+   * Editor execution. In manual commit, PostgreSQL/SQLite/DuckDB open a transaction;
+   * PostgreSQL wraps each statement in a SAVEPOINT so an error does not abort the whole transaction
+   */
   runManaged(sql: string, maxRows: number) {
     if (!this.manual || (this.dialect !== 'postgres' && this.dialect !== 'sqlite' && this.dialect !== 'duckdb')) return this.run(sql, maxRows)
     return this.lock(async () => {
@@ -206,7 +200,6 @@ export abstract class Session {
     })
   }
 
-  /** 수동 커밋의 트랜잭션 확정(commit) 또는 되돌리기 */
   endTransaction(commit: boolean) {
     return this.lock(async () => {
       const word = commit ? 'COMMIT' : 'ROLLBACK'
@@ -220,7 +213,7 @@ export abstract class Session {
     })
   }
 
-  /** 읽기 전용 접속: 서버 쪽에서도 막는다 (SQL Server·Oracle은 세션 설정이 없어 메인의 문장 검사만, ClickHouse·DuckDB는 드라이버가 따로) */
+  /** Read-only connection, enforced server-side too (SQL Server/Oracle have no session setting, so only the main process statement check; ClickHouse/DuckDB handled in their drivers) */
   async applyReadOnly() {
     const sql: Partial<Record<Dialect, string>> = { mysql: 'SET SESSION TRANSACTION READ ONLY', postgres: 'SET default_transaction_read_only = on', sqlite: 'PRAGMA query_only = ON' }
     const s = sql[this.dialect]
@@ -239,7 +232,7 @@ export abstract class Session {
     return this.lock(() => this.streamRaw(sql, onColumns, onRows))
   }
 
-  /** 여러 문장을 한 트랜잭션으로. 실패하면 되돌린다 (ClickHouse는 트랜잭션이 없어 그냥 차례로) */
+  /** Runs statements in one transaction, rolled back on failure (ClickHouse has none, so sequential) */
   transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
     return this.lock(async () => {
       const tx: Tx = {
@@ -259,7 +252,7 @@ export abstract class Session {
         try {
           await this.execRaw('ROLLBACK', [])
         } catch {
-          // 연결이 끊긴 경우 등 — 원래 오류를 알려 준다
+          // Connection may be gone; report the original error
         }
         throw e
       } finally {
@@ -275,9 +268,8 @@ export interface MetaOptions {
 
 export interface DriverModule {
   dialect: Dialect
-  /** PostgreSQL: DB마다 연결을 따로 열어야 함 */
+  /** PostgreSQL: needs a separate connection per DB */
   perDatabase: boolean
-  /** 연결의 기본 DB 이름 (탐색기·편집기 처음 값) */
   defaultDatabase(config: ConnectionConfig): string
   open(o: OpenOptions): Promise<Session>
   version(s: Session): Promise<string>
@@ -289,41 +281,38 @@ export interface DriverModule {
   ddl(s: Session, ref: TableRef, kind: ObjectKind): Promise<string>
   foreignKeys(s: Session, ref: TableRef): Promise<ForeignKeyInfo[]>
   completion(s: Session, db: string, schema: string): Promise<Record<string, string[]>>
-  /** 이름 찾기 (DB 하나 안에서). like = '%글%' (\\로 % _ 가림) */
+  /** Name search within one DB; like is '%text%' with \ escaping % and _ */
   searchNames(s: Session, db: string, like: string, o: MetaOptions): Promise<SearchHit[]>
-  /** 사용자·권한 (SQLite는 null) */
+  /** Users and grants (null for SQLite) */
   users: null | {
     list(s: Session): Promise<DbUser[]>
     grants(s: Session, name: string, host: string, db: string): Promise<string[]>
   }
-  /** 서버 상태 (SQLite는 null) */
+  /** Server status (null for SQLite) */
   stats: null | ((s: Session) => Promise<Omit<ServerStats, 'at'>>)
-  /** 표의 파티션 (없으면 null) */
+  /** Table partitions (null if none) */
   partitions?: (s: Session, ref: TableRef) => Promise<TablePartitions>
-  /** 테이블스페이스 (없으면 null) */
   tablespaces?: (s: Session) => Promise<TablespaceInfo[]>
-  /** 잠금 대기 (features.locks인 DB만) */
+  /** Lock waits (only DBs with features.locks) */
   locks?: (s: Session) => Promise<LockWait[]>
-  /** 세션 관리자 (SQLite는 없음: null) */
+  /** Session manager (null for SQLite) */
   sessions: null | {
     list(s: Session): Promise<ServerSession[]>
-    /** queryOnly: 실행 중인 쿼리만 취소 (SQL Server는 못 함) */
+    /** queryOnly: cancel only the running query (not possible on SQL Server) */
     kill(s: Session, id: string, queryOnly: boolean): Promise<void>
   }
-  /** 표·뷰 말고 다른 개체 (프로시저·함수·트리거·시퀀스·이벤트) */
   extras(s: Session, db: string, schema: string): Promise<ExtraObject[]>
-  /** 개체 원본 (CREATE 문). id는 extras가 준 값 */
+  /** Object source (CREATE statement); id comes from extras */
   source(s: Session, db: string, schema: string, kind: ExtraKind, id: string): Promise<string>
-  /** 표 설계 화면: 열(기본값은 SQL 식)·기본 키·인덱스(기본 키 말고)·외래 키(ON DELETE·UPDATE) */
+  /** Table design: columns (defaults are SQL expressions), primary key, indexes (excluding the PK), foreign keys (ON DELETE/UPDATE) */
   design(s: Session, ref: TableRef): Promise<TableDesign>
-  /** SQL이 아닌 DB(Redis·MongoDB): 표 데이터·행 수를 드라이버가 직접 읽는다 (filter는 DB 말로 쓴 조건 — MongoDB는 찾기 조건 객체) */
+  /** Non-SQL DBs (Redis, MongoDB): the driver reads table data and counts itself (filter is in the DB's own language; MongoDB takes a find-filter object) */
   nosql?: {
     data(s: Session, ref: TableRef, q: DataQuery): Promise<{ columns: ResultColumn[]; rows: Cell[][]; hasMore: boolean }>
     count(s: Session, ref: TableRef, filter: string): Promise<number>
   }
 }
 
-/** 시스템 표의 참조 동작 글자(NO_ACTION, SET NULL, c 등) → FkAction */
 export function fkAction(v: string): FkAction {
   const u = v.trim().toUpperCase().replace(/_/g, ' ')
   const code: Record<string, FkAction> = { A: 'NO ACTION', R: 'RESTRICT', C: 'CASCADE', N: 'SET NULL', D: 'SET DEFAULT' }
@@ -331,18 +320,16 @@ export function fkAction(v: string): FkAction {
   return (['NO ACTION', 'RESTRICT', 'CASCADE', 'SET NULL', 'SET DEFAULT'] as const).find((a) => a === u) ?? 'NO ACTION'
 }
 
-/** 행 하나의 n번째 칸을 글자로 (시스템 표 읽을 때) */
 export const str = (v: Cell | undefined): string => (v === null || v === undefined ? '' : typeof v === 'object' ? '' : String(v))
 export const bool = (v: Cell | undefined): boolean => v === true || v === 1 || v === '1' || v === 'YES' || v === 't' || v === 'true'
 
-/** 표 이름 → 열 이름들 (행: [표, 열]) */
 export function groupColumns(rows: Cell[][]): Record<string, string[]> {
   const out: Record<string, string[]> = {}
   for (const r of rows) (out[str(r[0])] ??= []).push(str(r[1]))
   return out
 }
 
-/** 외래 키 행들([이름, 열, 참조 스키마(MySQL은 DB), 참조 표, 참조 열]) → ForeignKeyInfo[] */
+/** FK rows [name, column, ref schema (DB for MySQL), ref table, ref column] to ForeignKeyInfo[] */
 export function groupForeignKeys(rows: Cell[][], target: (schemaOrDb: string, table: string) => TableRef): ForeignKeyInfo[] {
   const map = new Map<string, ForeignKeyInfo>()
   for (const r of rows) {
@@ -358,7 +345,7 @@ export function groupForeignKeys(rows: Cell[][], target: (schemaOrDb: string, ta
   return [...map.values()]
 }
 
-/** 설계용 외래 키 행들([이름, 열, 참조 스키마(MySQL은 DB), 참조 표, 참조 열, ON UPDATE, ON DELETE]) → DesignForeignKey[] */
+/** Design FK rows [name, column, ref schema (DB for MySQL), ref table, ref column, ON UPDATE, ON DELETE] to DesignForeignKey[] */
 export function groupDesignFks(rows: Cell[][]): DesignForeignKey[] {
   const map = new Map<string, DesignForeignKey>()
   for (const r of rows) {
@@ -374,7 +361,7 @@ export function groupDesignFks(rows: Cell[][]): DesignForeignKey[] {
   return [...map.values()]
 }
 
-/** 설계용 인덱스 행들([이름, unique, 열, UNIQUE 제약인지]) → DesignIndex[] (기본 키는 빼고 넘길 것) */
+/** Design index rows [name, unique, column, is UNIQUE constraint] to DesignIndex[] (exclude the primary key) */
 export function groupDesignIndexes(rows: Cell[][], expr: string): DesignIndex[] {
   const map = new Map<string, DesignIndex>()
   for (const r of rows) {
@@ -389,7 +376,7 @@ export function groupDesignIndexes(rows: Cell[][], expr: string): DesignIndex[] 
   return [...map.values()]
 }
 
-/** 인덱스 행들([이름, unique, primary, 열]) → IndexInfo[] */
+/** Index rows [name, unique, primary, column] to IndexInfo[] */
 export function groupIndexes(rows: Cell[][]): IndexInfo[] {
   const map = new Map<string, IndexInfo>()
   for (const r of rows) {

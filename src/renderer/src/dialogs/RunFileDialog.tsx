@@ -1,4 +1,4 @@
-// SQL 파일 실행 (덤프 다시 넣기 등): 파일 고르기 → 이 접속·DB에 문장마다 차례로. 오류 나면 멈추고 어디서인지 보여 준다
+// Run a SQL file (e.g. restore a dump): pick a file, run statements one by one on this connection/DB. Stops on error and shows where
 import { useState } from 'react'
 import { FileCode2, FolderOpen, LoaderCircle, Square, TriangleAlert } from 'lucide-react'
 import { api, errorText, useRefreshConn } from '../api'
@@ -9,7 +9,7 @@ import { fmtNum, formatMs, randomKey } from '../format'
 import { Dialog } from '../components/Dialog'
 import { DriverBadge } from '../components/DriverBadge'
 
-// 대화 상자는 작업 공간(WsProvider) 바깥에 그려지므로 접속 정보·연결 함수는 props로 받는다
+// Dialogs render outside the workspace (WsProvider), so connection info and functions come via props
 export function RunFileDialog({ conn, ensureConnected, db, schema, onClose }: {
   conn: ConnectionInfo
   ensureConnected: () => Promise<boolean>

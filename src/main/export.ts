@@ -1,5 +1,5 @@
-// 결과·표 내보내기: CSV · 엑셀(xlsx) · JSON · Markdown · HTML · XML · 글(TXT) · SQL(INSERT). 큰 결과도 조금씩 파일에 쓴다.
-// 엑셀은 큰 라이브러리 없이 fflate로 zip(xlsx)을 바로 만든다 (글자는 inlineStr, 첫 줄 굵게·고정).
+// Result/table export: CSV, Excel (xlsx), JSON, Markdown, HTML, XML, text (TXT), SQL (INSERT); large results are written in chunks
+// xlsx is zipped directly with fflate, no big library (strings as inlineStr, first row bold and frozen)
 import fs from 'node:fs'
 import { Zip, ZipDeflate, strToU8 } from 'fflate'
 import { csvLine } from '../shared/csv'
@@ -9,7 +9,7 @@ import { isBin, type Cell, type CsvWriteOptions } from '../shared/types'
 
 export type RowSource = (onColumns: (names: string[]) => void, onRows: (rows: Cell[][]) => Promise<void>) => Promise<number>
 
-/** 엑셀 한 시트의 최대 행 (머리글 포함) */
+/** Max rows per Excel sheet (including header) */
 const XLSX_MAX_ROWS = 1_048_576
 const XLSX_MAX_TEXT = 32_767
 
@@ -34,7 +34,7 @@ td.null { color: #9aa1ad; font-style: italic; }
 <table>
 `
 
-/** 고정 폭 글자에서 보이는 폭 (한글·한자·전각 = 2칸) */
+/** Display width in fixed-width text (Korean/CJK/full-width = 2 columns) */
 export function textWidth(s: string): number {
   let w = 0
   for (const ch of s) {
@@ -43,14 +43,13 @@ export function textWidth(s: string): number {
   }
   return w
 }
-/** 글(TXT) 표: 칸 폭은 머리글과 처음 묶음에서 (40칸까지 — 더 긴 값은 그대로 써서 그 줄만 밀린다) */
+/** Text (TXT) table: column widths come from the header and first batch, up to 40 (longer values are written as is and shift only that line) */
 const TXT_MAX_WIDTH = 40
 const padText = (s: string, w: number, right: boolean) => {
   const gap = ' '.repeat(Math.max(0, w - textWidth(s)))
   return right ? gap + s : s + gap
 }
 
-/** 디스크가 따라오게 쓰기 (drain 기다림) */
 function fileWriter(file: string) {
   const out = fs.createWriteStream(file)
   let failed: Error | null = null
@@ -75,7 +74,7 @@ function fileWriter(file: string) {
 
 const binText = (v: Cell) => (v !== null && isBin(v) ? '0x' + v.bin.toUpperCase() : v)
 
-/** 열 이름이 겹치면 _2, _3 (JSON 키) */
+/** Duplicate column names get _2, _3 (JSON keys) */
 function uniqueNames(names: string[]): string[] {
   const seen = new Map<string, number>()
   return names.map((n) => {
@@ -87,7 +86,7 @@ function uniqueNames(names: string[]): string[] {
 
 const XML_BAD = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g
 const xmlText = (s: string) => s.replace(XML_BAD, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-/** 숫자로 넣어도 값이 안 바뀌는 글자 (앞자리 0 없음, 15자리 이하) */
+/** Strings safe to write as numbers (no leading zero, up to 15 digits) */
 const SAFE_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?$/
 
 function xlsxCell(v: Cell, style = ''): string {
@@ -170,7 +169,7 @@ async function writeXlsx(file: string, o: CsvWriteOptions, run: RowSource): Prom
   }
 }
 
-/** 결과를 파일로. 형식은 o.format, 반환은 쓴 행 수 */
+/** Format is o.format; returns the number of rows written */
 export async function writeExport(file: string, o: CsvWriteOptions, run: RowSource): Promise<number> {
   if (o.format === 'xlsx') return writeXlsx(file, o, run)
   const out = fileWriter(file)
@@ -195,7 +194,6 @@ export async function writeExport(file: string, o: CsvWriteOptions, run: RowSour
         header = out.write(`<?xml version="1.0" encoding="UTF-8"?>\n<export${o.table.trim() ? ` table="${xmlText(o.table.trim()).replace(/"/g, '&quot;')}"` : ''}>\n`)
       }
     }
-    // 글(TXT): 첫 묶음을 보고 칸 폭을 정한 뒤 머리글을 쓴다
     let widths: number[] | null = null
     const txtCell = (v: Cell) => (v === null ? o.nullText : String(binText(v))).replace(/\r?\n/g, '↵').replace(/\t/g, ' ')
     const isNum = (v: Cell) => typeof v === 'number' || (typeof v === 'string' && SAFE_NUMBER.test(v))
@@ -240,7 +238,6 @@ export async function writeExport(file: string, o: CsvWriteOptions, run: RowSour
     if (o.format === 'json') await out.write(first ? ']\n' : '\n]\n')
     if (o.format === 'html') await out.write('</tbody>\n</table>\n</body>\n</html>\n')
     if (o.format === 'xml') await out.write('</export>\n')
-    // 행이 하나도 없으면 글(TXT)도 머리글만
     if (o.format === 'txt' && !widths && o.header) await out.write(names.join(' | ') + '\n')
     await out.end()
     return n

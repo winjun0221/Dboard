@@ -1,5 +1,5 @@
-// 스키마 문서 만들기: 표·뷰·열·인덱스·관계·설명 + ER 그림을 HTML 한 파일 또는 Markdown(Mermaid)으로 저장.
-// 표마다 열·인덱스·외래 키를 차례로 읽어 모은다(진행 표시). 대화 상자라 useWs 금지: 접속은 props로
+// Schema documentation: tables, views, columns, indexes, relations, comments plus an ER diagram, saved as one HTML file or Markdown (Mermaid)
+// Reads columns, indexes and foreign keys table by table (with progress). Dialog, so no useWs: connections via props
 import { useState } from 'react'
 import { BookText, LoaderCircle } from 'lucide-react'
 import { docHtml, docMarkdown, type DocTable } from '../../../shared/schemadoc'

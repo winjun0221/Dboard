@@ -1,4 +1,3 @@
-// 3-1단계: 스키마 비교 · 데이터 옮기기(다른 종류 DB 포함) · ER 모델 — 실제 DB 서버(Docker). npm run test:db 로 돌린다
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -100,7 +99,6 @@ describe.skipIf(!ON)('stage 3-1 on real servers', () => {
           const tw = await m.editorSession(b, 'tr', bdb, bsch)
           const res = await transferData({ mod: la.mod, s: tr, db: adb, schema: asch, o: O }, { mod: lb.mod, s: tw, db: bdb, schema: bsch, o: O }, ['child', 'parent'], { create: false, truncate: true, batch: 500, stopOnError: true }, () => false)
           expect(res.tables.map((x) => [x.name, x.rows, x.error])).toEqual([['parent', 2, null], ['child', 1, null]])
-          // 자동 번호가 옮긴 값 다음부터 이어진다
           const sb = await m.editorSession(b, 'w2', bdb, bsch)
           await sb.run(`INSERT INTO parent (name) VALUES (${d === 'mssql' ? "N'p3'" : "'p3'"})`, 1)
           expect(Number((await sb.query('SELECT MAX(id) FROM parent')).rows[0][0])).toBe(3)
@@ -129,11 +127,10 @@ describe.skipIf(!ON)('stage 3-1 on real servers', () => {
               { mod: lx.mod, s: await m.editorSession(x, 'dst', xdb, xsch), db: xdb, schema: xsch, o: O }, ['items'], { create: true, truncate: false, batch: 100, stopOnError: true }, () => false)
             expect(res.tables[0]).toMatchObject({ name: 'items', rows: 2, created: true, error: null })
             const q = await (await m.editorSession(x, 'chk', xdb, xsch)).query(`SELECT ${['id', 'name', 'price', 'active'].map((c) => quoteIdent(d, c)).join(', ')} FROM ${quoteIdent(d, 'items')} ORDER BY 1`, [], 1000)
-            // 소수는 DB마다 글자 모양이 달라서(12.50 / 12.5) 숫자로 비교
+            // Compare decimals as numbers: text form differs per DB (12.50 vs 12.5)
             expect(q.rows.map((r) => r.map((v, i) => (v === null ? null : i === 2 ? Number(v) : String(v))))).toEqual([['1', '가나다', 12.5, d === 'mssql' ? 'true' : '1'], ['2', 'b', null, d === 'mssql' ? 'false' : '0']])
           })
         }
-        // SQLite 파일로
         const file = path.join(dir, 'x.db')
         fs.writeFileSync(file, '')
         await m.connect('lite', resolved(config('sqlite', { file })))

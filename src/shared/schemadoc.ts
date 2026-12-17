@@ -1,5 +1,4 @@
-// 스키마 문서: 표·뷰·열·인덱스·외래 키(참조하는 표·참조되는 표)·설명을 HTML 한 파일(ER 그림 넣음) 또는 Markdown(Mermaid ER 그림)으로.
-// 화면이 정보를 모아 넘기고, 여기서는 글만 만든다 (시험이 그대로 부른다)
+// Schema doc generator: HTML (with ER diagram) or Markdown (Mermaid ER); builds text only, the UI supplies the data
 import { t } from './i18n'
 import type { ColumnInfo, ForeignKeyInfo, IndexInfo, ObjectKind } from './types'
 
@@ -9,15 +8,14 @@ export interface DocTable {
   comment: string
   columns: ColumnInfo[]
   indexes: IndexInfo[]
-  /** 이 표에서 나가는 외래 키 */
   foreignKeys: ForeignKeyInfo[]
-  /** 뷰의 정의 (CREATE VIEW …) */
+  /** View definition (CREATE VIEW ...) */
   ddl: string
 }
 
 export interface DocModel {
   title: string
-  /** 접속 · DB · 스키마 등 */
+  /** Connection, DB, schema, etc. */
   place: string
   generated: string
   tables: DocTable[]
@@ -26,7 +24,6 @@ export interface DocModel {
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const anchor = (name: string) => 'obj-' + encodeURIComponent(name).replace(/%/g, '_')
 
-/** 들어오는 외래 키 (이 표를 참조하는 표들) */
 function incoming(m: DocModel, name: string): { from: string; fk: ForeignKeyInfo }[] {
   return m.tables.flatMap((x) => x.foreignKeys.filter((f) => f.ref.table === name).map((fk) => ({ from: x.name, fk })))
 }
@@ -81,7 +78,7 @@ ${views.length ? `<h2>${esc(t('뷰'))}</h2>${views.map(section).join('\n')}` : '
 `
 }
 
-/** Mermaid 이름: 글자·숫자·_만 */
+/** Mermaid identifiers: letters, digits and _ only */
 const mid = (s: string) => s.replace(/[^\p{L}\p{N}_]/gu, '_') || '_'
 const mdCell = (s: string) => s.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
 

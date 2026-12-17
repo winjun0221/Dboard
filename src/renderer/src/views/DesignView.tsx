@@ -1,4 +1,4 @@
-// 표 설계: 열·기본 키·인덱스·외래 키를 고치고, 바뀐 것을 SQL(새 표는 CREATE TABLE, 고친 표는 ALTER)로 미리 본 뒤 실행
+// Table designer: edit columns, keys, indexes and foreign keys, preview the generated SQL, then run it
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Columns3, KeyRound, Link2, ListTree, LoaderCircle, Lock, Plus, RotateCcw, Save, Trash2, TriangleAlert } from 'lucide-react'
@@ -21,7 +21,6 @@ const TYPES: Partial<Record<Dialect, string[]>> = {
   duckdb: ['INTEGER', 'BIGINT', 'SMALLINT', 'DECIMAL(10,2)', 'DOUBLE', 'FLOAT', 'VARCHAR', 'BOOLEAN', 'DATE', 'TIMESTAMP', 'TIMESTAMPTZ', 'TIME', 'UUID', 'BLOB', 'INTEGER[]', 'VARCHAR[]'],
 }
 
-/** 새 열의 기본 타입 */
 const TEXT_TYPE: Partial<Record<Dialect, string>> = { sqlite: 'TEXT', mysql: 'VARCHAR(255)', postgres: 'text', mssql: 'nvarchar(255)', oracle: 'VARCHAR2(255 CHAR)', clickhouse: 'String', duckdb: 'VARCHAR' }
 
 function newDesign(d: Dialect): TableDesign {
@@ -36,7 +35,7 @@ const clone = (x: TableDesign): TableDesign => JSON.parse(JSON.stringify(x)) as 
 const parseList = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean)
 const replaceIn = (list: string[], from: string, to: string) => list.map((x) => (x === from ? to : x))
 
-/** "a, b" 처럼 쉼표로 쓰는 열 목록. 입력하는 동안은 쓴 글자 그대로 둔다 */
+/** Comma-separated column list; keeps the raw typed text while editing */
 function ListInput({ value, onChange, disabled, placeholder, label }: { value: string[]; onChange: (v: string[]) => void; disabled?: boolean; placeholder?: string; label: string }) {
   const ext = value.join(', ')
   const [text, setText] = useState(ext)
@@ -74,7 +73,7 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
       setBefore(q.data)
       setDraft(clone(q.data))
     }
-    // dirty는 일부러 빼고: 새로 읽은 것만 반영
+    // dirty is intentionally omitted: only freshly loaded data is applied
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q.data])
 
@@ -96,7 +95,7 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
   const updateCol = (i: number, patch: Partial<DesignColumn>) => set((x) => {
     const c = x.columns[i]
     if (patch.name !== undefined && patch.name !== c.name) {
-      // 이름을 바꾸면 기본 키·인덱스·외래 키의 열 이름도 같이
+      // Renaming a column also updates its references in the primary key, indexes and foreign keys
       x.primaryKey = replaceIn(x.primaryKey, c.name, patch.name)
       for (const ix of x.indexes) ix.columns = replaceIn(ix.columns, c.name, patch.name)
       for (const fk of x.foreignKeys) fk.columns = replaceIn(fk.columns, c.name, patch.name)
@@ -255,7 +254,7 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
                 const b = c.orig !== null ? beforeCol.get(c.orig) : undefined
                 const state = !b ? 'added' : JSON.stringify({ ...b, orig: null }) !== JSON.stringify({ ...c, orig: null }) ? 'changed' : ''
                 const pk = draft.primaryKey.includes(c.name)
-                // SQL Server는 IDENTITY를 못 바꾸고, Oracle은 있는 열을 IDENTITY로 못 바꾼다. DuckDB·ClickHouse는 자동 증가가 없다
+                // SQL Server cannot alter IDENTITY and Oracle cannot turn an existing column into IDENTITY; DuckDB/ClickHouse have no auto-increment
                 const lockAuto = !f.autoIncrement || (!!b && (d === 'mssql' || (d === 'oracle' && !b.autoIncrement)))
                 return (
                   <tr key={i} className={state}>

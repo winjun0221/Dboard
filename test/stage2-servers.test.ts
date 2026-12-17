@@ -1,4 +1,3 @@
-// 2단계: 표 설계(새 표·ALTER)·이름 바꾸기·비우기·지우기 — 실제 DB 서버(Docker). npm run test:db 로 돌린다
 import { describe, expect, it } from 'vitest'
 import { Manager } from '../src/main/conn'
 import { runStatements } from '../src/main/dump'
@@ -53,7 +52,7 @@ describe.skipIf(!ON)('stage 2 on real servers', () => {
       const adminExec = async (sql: string) => (await admin.metaSession(kind === 'postgres' ? 'dboard_test' : undefined)).exec(sql)
       try {
         await adminExec(`CREATE DATABASE ${quoteIdent(d, db)}`)
-        // PostgreSQL은 DB마다 연결 → 새 DB로 접속
+        // PostgreSQL connects per database, so reconnect to the new one
         await m.connect('x', resolved(kind === 'postgres' ? config('postgres', { database: db }) : base))
         const live = m.get('x')
         const design = async (table: string) => live.mod.design(await live.metaSession(db), { db, schema, table })
@@ -68,7 +67,6 @@ describe.skipIf(!ON)('stage 2 on real servers', () => {
         const work = await m.editorSession('x', 'work', db, schema)
         const q = (n: string) => quoteIdent(d, n)
 
-        // 새 표 두 개 (자동 증가 기본 키 · 외래 키 · 인덱스 · 설명)
         const parent: TableDesign = {
           name: 'parent', comment: 'parents', primaryKey: ['id'], pkName: '', unsupported: [], indexes: [], foreignKeys: [],
           columns: [col('id', T.int, { nullable: false, autoIncrement: true }), col('name', T.text, { nullable: false, default: T.str('none'), comment: 'the name' })],
@@ -85,7 +83,6 @@ describe.skipIf(!ON)('stage 2 on real servers', () => {
         await work.run(`INSERT INTO ${q('parent')} (${q('name')}) VALUES (${T.str('p2')})`, 1)
         await work.run(`INSERT INTO ${q('child')} (${q('id')}, ${q('parent_id')}, ${q('old')}) VALUES (1, 1, ${T.str('o')})`, 1)
 
-        // 프로시저·함수·트리거·시퀀스: 목록 · 원본 · 지우기
         for (const sql of EXTRA_SQL[d]) await work.run(sql, 1)
         const meta = async () => live.mod.extras(await live.metaSession(db), db, schema)
         const ours = (list: Awaited<ReturnType<typeof meta>>) => list.filter((e) => ['p_one', 'f_one', 'tr_one', 's_one'].includes(e.name))
@@ -113,7 +110,6 @@ describe.skipIf(!ON)('stage 2 on real servers', () => {
         expect(before.foreignKeys[0]).toMatchObject({ name: 'fk_child_parent', columns: ['parent_id'], refTable: 'parent', refColumns: ['id'] })
         expect(before.columns.find((c) => c.name === 'qty')?.default).toMatch(/1/)
 
-        // 고치기: 열 이름·타입·NULL·기본값·설명, 열 추가·지우기, 인덱스, 외래 키 동작, 기본 키, 표 이름
         const after = clone(before)
         const qty = after.columns.find((c) => c.name === 'qty')!
         qty.name = 'amount'
@@ -144,7 +140,6 @@ describe.skipIf(!ON)('stage 2 on real servers', () => {
         const r = await work.query(`SELECT ${q('id')}, ${q('amount')}, ${q('note')} FROM ${q('children')}`)
         expect(r.rows.map((row) => row.map(String))).toEqual([['1', '1', 'n']])
 
-        // 외래 키 지우기 · 기본값 없애기 · NULL 허용으로
         const again = clone(x)
         again.foreignKeys = []
         const am = again.columns.find((c) => c.name === 'amount')!
@@ -154,7 +149,6 @@ describe.skipIf(!ON)('stage 2 on real servers', () => {
         expect(y.foreignKeys).toEqual([])
         expect(y.columns.find((c) => c.name === 'amount')?.default).toBe('')
 
-        // 세션 관리자: 목록에 다른 연결이 보이고, 끊으면 그 연결은 더 못 쓴다
         const victim = await m.editorSession('x', 'victim', db, schema)
         const idSql = { mysql: 'SELECT CONNECTION_ID()', postgres: 'SELECT pg_backend_pid()', mssql: 'SELECT @@SPID' }[d]
         const vid = String((await victim.query(idSql)).rows[0][0])
@@ -165,7 +159,6 @@ describe.skipIf(!ON)('stage 2 on real servers', () => {
         await expect(victim.query('SELECT 1')).rejects.toThrow()
         await m.closeEditor('victim')
 
-        // 이름 바꾸기 · 비우기 · 지우기
         await run(objectSql(d, { db, schema, table: 'children' }, 'table', 'rename', 'kids'))
         await run(objectSql(d, { db, schema, table: 'kids' }, 'table', 'truncate'))
         expect(Number((await work.query(`SELECT COUNT(*) FROM ${q('kids')}`)).rows[0][0])).toBe(0)

@@ -1,5 +1,4 @@
-// 비주얼 쿼리 빌더의 모델 → SELECT 문. 표(별칭)·고른 열(집계·별칭·정렬)·조인·조건·DISTINCT·행 수 한도.
-// 화면(미리 보기)과 시험이 같이 쓴다
+// Visual query builder: model to SELECT (aliased tables, columns with aggregates/sort, joins, filters, DISTINCT, row limit)
 import { literal, qualify, quoteIdent } from './dialect'
 import type { Cell, Dialect, TableRef } from './types'
 
@@ -12,17 +11,16 @@ export const QB_AGGS: readonly QbAgg[] = ['', 'COUNT', 'SUM', 'AVG', 'MIN', 'MAX
 export interface QbTable {
   alias: string
   ref: TableRef
-  /** 캔버스 위치 */
   x: number
   y: number
 }
 
 export interface QbColumn {
   alias: string
-  /** '*'이면 그 표의 모든 열 */
+  /** '*' means all columns of the table */
   column: string
   agg: QbAgg
-  /** 결과 열 이름 ('' = 그대로) */
+  /** Result column name ('' = unchanged) */
   as: string
   sort: '' | 'ASC' | 'DESC'
 }
@@ -39,7 +37,7 @@ export interface QbFilter {
   alias: string
   column: string
   op: QbOp
-  /** 값 (IN은 쉼표로 나눔, :이름은 쿼리 변수로 그대로) */
+  /** IN values are comma-separated; :name is passed through as a query variable */
   value: string
 }
 
@@ -49,13 +47,13 @@ export interface QbModel {
   joins: QbJoin[]
   filters: QbFilter[]
   distinct: boolean
-  /** 0 = 한도 없음 */
+  /** 0 = no limit */
   limit: number
 }
 
 export const emptyModel = (): QbModel => ({ tables: [], columns: [], joins: [], filters: [], distinct: false, limit: 0 })
 
-/** 새 별칭: 표 이름 첫 글자들 + 필요하면 번호 (a, o, oi, o2 …) */
+/** New alias: initials of the table name words, plus a number if needed (a, o, oi, o2) */
 export function newAlias(m: QbModel, table: string): string {
   const words = table.replace(/[^A-Za-z0-9_가-힣]/g, '_').split(/_+/).filter(Boolean) // i18n-ignore
   const base = (words.map((w) => w[0]).join('') || 't').toLowerCase()
@@ -64,7 +62,7 @@ export function newAlias(m: QbModel, table: string): string {
   for (let i = 2; ; i++) if (!used.has(base + i)) return base + i
 }
 
-/** 값 글자 → SQL 값: 숫자는 그대로, :이름 쿼리 변수는 그대로, 나머지는 문자열 */
+/** Value text to SQL: numbers and :name query variables pass through, anything else becomes a string */
 function valueSql(d: Dialect, v: string): string {
   const s = v.trim()
   if (/^-?\d+(\.\d+)?$/.test(s)) return s
@@ -85,8 +83,7 @@ export function buildQuery(d: Dialect, m: QbModel): string {
   const top = d === 'mssql' && m.limit > 0 ? `TOP (${m.limit}) ` : ''
   const lines = [`SELECT ${m.distinct ? 'DISTINCT ' : ''}${top}${items.join(',\n       ')}`]
 
-  // FROM: 첫 표부터, 조인으로 이어진 표를 차례로 붙인다 (이어지지 않은 표는 CROSS JOIN)
-  // 표 별칭에는 AS를 쓰지 않는다 (Oracle은 AS를 받지 않음)
+  // No AS before table aliases (Oracle rejects it); unconnected tables use CROSS JOIN
   const tableSql = (t: QbTable) => `${qualify(d, t.ref)} ${q(t.alias)}`
   const placed = new Set<string>([m.tables[0].alias])
   lines.push(`FROM ${tableSql(m.tables[0])}`)
@@ -102,7 +99,7 @@ export function buildQuery(d: Dialect, m: QbModel): string {
     }
     const [t] = rest.splice(i, 1)
     const conds = m.joins.filter((j) => (j.right === t.alias && placed.has(j.left)) || (j.left === t.alias && placed.has(j.right)))
-    // 조인 종류는 새 표 쪽에서 본 것 (왼쪽에 이미 놓인 표)
+    // Join type as seen from the new table (the one already placed is on the left)
     const j0 = conds[0]
     const type = j0.right === t.alias ? j0.type : j0.type === 'LEFT' ? 'RIGHT' : j0.type === 'RIGHT' ? 'LEFT' : j0.type
     lines.push(`${type === 'INNER' ? 'JOIN' : type + ' JOIN'} ${tableSql(t)} ON ${conds.map((j) => `${col(j.left, j.leftCol)} = ${col(j.right, j.rightCol)}`).join(' AND ')}`)

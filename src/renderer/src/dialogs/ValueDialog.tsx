@@ -1,4 +1,4 @@
-// 값 보기·고치기: 글(여러 줄·NULL) / JSON 보기 좋게 / 바이너리는 16진수·이미지 미리 보기, 파일로 저장
+// View/edit a value: text (multiline, NULL), pretty JSON, binary as hex or image preview, save to file
 import { useEffect, useMemo, useState } from 'react'
 import { ClipboardCopy, Download, LoaderCircle, Pencil } from 'lucide-react'
 import { isBin, type Cell } from '../../../shared/types'
@@ -9,7 +9,6 @@ import { t } from '../i18n'
 
 type Mode = 'text' | 'json' | 'hex' | 'image'
 
-/** 16진수 → 바이트 (보기용으로 limit까지) */
 function bytesOf(hex: string, limit = Infinity): Uint8Array {
   const n = Math.min(hex.length / 2, limit)
   const out = new Uint8Array(n)
@@ -17,7 +16,6 @@ function bytesOf(hex: string, limit = Infinity): Uint8Array {
   return out
 }
 
-/** 이미지 형식 알아보기 (앞 바이트) */
 function imageType(b: Uint8Array): string | null {
   const at = (...xs: number[]) => xs.every((x, i) => b[i] === x)
   if (at(0x89, 0x50, 0x4e, 0x47)) return 'image/png'
@@ -28,7 +26,6 @@ function imageType(b: Uint8Array): string | null {
   return null
 }
 
-/** 주소 | 16바이트 | 글자 */
 function hexDump(b: Uint8Array, limit = 64 * 1024): string {
   const lines: string[] = []
   const n = Math.min(b.length, limit)
@@ -56,9 +53,8 @@ export function ValueDialog({ column, type, value, readOnly, load, save, onClose
   type: string
   value: Cell
   readOnly?: boolean
-  /** 값 전체 불러오기 (화면 표의 바이너리는 앞부분만) */
+  /** Load the full value (grid binaries hold only the leading part) */
   load?: () => Promise<Cell>
-  /** 파일로 저장 */
   save?: () => Promise<void>
   onClose: () => void
   onSubmit?: (v: Cell) => void
@@ -74,7 +70,7 @@ export function ValueDialog({ column, type, value, readOnly, load, save, onClose
   const image = bytes ? imageType(bytes) : null
   const [mode, setMode] = useState<Mode>(bin ? 'hex' : 'text')
 
-  // 바이너리는 열자마자 전체를 불러온다 (이미지·16진수)
+  // Binaries load in full on open (for image and hex views)
   useEffect(() => {
     if (!load || value === null || !isBin(value) || value.size <= value.bin.length / 2) return
     setLoading(true)

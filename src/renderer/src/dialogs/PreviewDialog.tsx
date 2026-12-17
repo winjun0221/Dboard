@@ -5,7 +5,7 @@ import { SqlEditor } from '../components/SqlEditor'
 import { api } from '../api'
 import { t } from '../i18n'
 
-/** 저장 전에 실행할 SQL 보기 (값은 읽기 좋게 글자로 넣어 보여 주고, 실제로는 자리 표시 + 값으로 보낸다) */
+/** Show the SQL to run before saving (values are inlined as text for readability; the real call sends placeholders plus values) */
 export function PreviewDialog({ driver, sql, summary, warn, onClose, onSubmit }: {
   driver: DriverKind
   sql: string

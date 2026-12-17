@@ -1,4 +1,3 @@
-// 5단계 (서버 없이): 파일을 DB처럼 · 스키마 문서 · 결과 비교 · SQL 검사 · 작업 예약 · 마스터 비밀번호
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -37,7 +36,6 @@ describe('files as a database', () => {
         await onRows(sheetRows)
         return 2
       })
-      // Parquet: DuckDB로 만들어 둔다
       const conn = await m.connect('mk', resolved(config('duckdb', { id: 'mk', file: path.join(dir, '..', path.basename(dir) + '-tmp.duckdb') })))
       const s0 = await m.editorSession('mk', 'x', conn.defaultDb, 'main')
       await s0.exec(`COPY (SELECT 1 AS id, 'p' AS tag UNION ALL SELECT 2, 'q') TO '${path.join(dir, 'tags.parquet').replace(/'/g, "''")}' (FORMAT parquet)`)
@@ -55,7 +53,7 @@ describe('files as a database', () => {
       expect((await s.query('SELECT count(*), max(qty) FROM items')).rows[0].map(Number)).toEqual([2, 2])
       expect((await s.query('SELECT kind FROM events ORDER BY id')).rows).toEqual([['login'], ['buy']])
       expect((await s.query('SELECT tag FROM tags ORDER BY id')).rows).toEqual([['p'], ['q']])
-      // 파일을 더하거나 고치면 탐색기를 새로 고칠 때 다시 읽는다
+      // Added or modified files are re-read when the explorer refreshes
       fs.writeFileSync(path.join(dir, 'customers.csv'), 'id,name,city\n1,김민준,서울\n')
       fs.utimesSync(path.join(dir, 'customers.csv'), new Date(), new Date(Date.now() + 5000))
       fs.writeFileSync(path.join(dir, 'extra.csv'), 'a\n1\n')
@@ -65,7 +63,6 @@ describe('files as a database', () => {
       fs.rmSync(path.join(dir, 'extra.csv'))
       expect((await live.mod.objects(await live.metaSession(), 'memory', 'main', { showSystem: false })).map((o) => o.name)).not.toContain('extra')
 
-      // 다른 DB로 옮기기 (SQLite)
       const db = path.join(dir, '..', path.basename(dir) + '-out.db')
       fs.writeFileSync(db, '')
       await m.connect('out', resolved(config('sqlite', { id: 'out', file: db })))
@@ -94,8 +91,6 @@ describe('files as a database', () => {
     }
   })
 })
-
-// ───────── 스키마 문서 · 결과 비교 · SQL 검사 · 예약 · 마스터 비밀번호 ─────────
 
 describe('schema document', () => {
   const model = {
@@ -167,7 +162,7 @@ describe('sql lint', () => {
 
 describe('task schedule', () => {
   it('daily, weekly, interval; off', () => {
-    const at = new Date(2026, 11, 16, 10, 30) // 수요일
+    const at = new Date(2026, 11, 16, 10, 30) // Wednesday
     expect(nextRun({ ...NO_SCHEDULE, kind: 'daily', time: '09:00' }, at)).toEqual(new Date(2026, 11, 17, 9, 0))
     expect(nextRun({ ...NO_SCHEDULE, kind: 'daily', time: '11:15' }, at)).toEqual(new Date(2026, 11, 16, 11, 15))
     expect(nextRun({ ...NO_SCHEDULE, kind: 'weekly', time: '08:00', days: [1, 5] }, at)).toEqual(new Date(2026, 11, 18, 8, 0))
@@ -190,7 +185,6 @@ describe('master password', () => {
       const c = newConnection('postgres')
       const info = store.save({ ...c, name: 'pg' }, { password: 'db-secret' })
       expect(store.secrets(info.id)).toEqual({ password: 'db-secret' })
-      // 켜기
       expect(() => master.setPassword(store, 'abc')).toThrow(/4자 이상/)
       master.setPassword(store, 'master-1')
       expect(master.enabled()).toBe(true)
@@ -198,7 +192,6 @@ describe('master password', () => {
       expect(raw).not.toContain('db-secret')
       expect(raw).toContain('dpapi:m1:')
       expect(store.secrets(info.id)).toEqual({ password: 'db-secret' })
-      // 새로 켠 앱 = 잠김
       const master2 = new MasterLock(dir, base)
       const store2 = new Store(dir, master2.crypto)
       expect(master2.locked()).toBe(true)
@@ -207,18 +200,15 @@ describe('master password', () => {
       expect(master2.unlock('wrong')).toBe(false)
       expect(master2.unlock('master-1')).toBe(true)
       expect(store2.secrets(info.id)).toEqual({ password: 'db-secret' })
-      // 바꾸기 (지금 비밀번호가 맞아야)
       expect(() => master2.setPassword(store2, 'master-2', 'nope')).toThrow(/맞지 않아요/)
       master2.setPassword(store2, 'master-2', 'master-1')
       const master3 = new MasterLock(dir, base)
       expect(master3.unlock('master-1')).toBe(false)
       expect(master3.unlock('master-2')).toBe(true)
-      // 끄기 → Windows 암호화만
       master3.disable(new Store(dir, master3.crypto), 'master-2')
       expect(master3.enabled()).toBe(false)
       expect(fs.readFileSync(path.join(dir, 'connections.json'), 'utf8')).not.toContain('m1:')
       expect(new Store(dir, new MasterLock(dir, base).crypto).secrets(info.id)).toEqual({ password: 'db-secret' })
-      // 잊었을 때: 비밀번호를 지우고 끔
       master3.setPassword(new Store(dir, master3.crypto), 'master-3')
       const m4 = new MasterLock(dir, base)
       m4.reset(new Store(dir, m4.crypto))
@@ -243,7 +233,6 @@ describe('error text', () => {
     expect(errorMessage('')).toBe('알 수 없는 오류예요 (자세한 내용이 없어요)')
     expect(errorMessage(new Error('보통 오류'))).toBe('보통 오류')
     expect(errorMessage(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' }))).toMatch(/^서버에 연결하지 못했어요.*\nconnect ECONNREFUSED 127\.0\.0\.1:1$/)
-    // 실제: 꺼진 포트로 localhost 연결 (PostgreSQL 드라이버)
     const port = await new Promise<number>((ok) => {
       const srv = net.createServer().listen(0, '127.0.0.1', () => {
         const p = (srv.address() as net.AddressInfo).port
@@ -258,7 +247,7 @@ describe('error text', () => {
     expect(text.trim()).not.toBe('')
     expect(text).toContain('ECONNREFUSED')
     expect(text.split('서버에 연결하지 못했어요').length).toBe(2)
-    // 화면까지 가는 글(IPC가 한 번 더 errorMessage)도 같은 모양
+    // Text that reaches the UI (IPC applies errorMessage again) keeps the same form
     expect(errorMessage(new Error(text))).toBe(text)
   }, 30_000)
 })

@@ -1,5 +1,5 @@
-// SQL이 아닌 DB(Redis·MongoDB)의 명령 글: 나누기·가리기·읽기 전용/위험 판단 (화면·메인이 같이 쓴다)
-// Redis = redis-cli처럼 한 줄에 명령 하나, MongoDB = mongosh처럼 db.컬렉션.메서드(…) (; 또는 줄바꿈으로 나눔)
+// Command text handling for non-SQL DBs (Redis, MongoDB): split, mask, read-only/dangerous checks
+// Redis: one redis-cli style command per line; MongoDB: mongosh style db.collection.method(...), split by ; or newline
 import type { Dialect } from './types'
 
 export const isNosql = (d: Dialect): d is 'redis' | 'mongodb' => d === 'redis' || d === 'mongodb'
@@ -11,17 +11,17 @@ export interface NosqlStmt {
   text: string
 }
 
-/** 같은 길이의 글: 문자열·주석(·MongoDB 정규식)은 공백으로 */
+/** Same-length text with strings, comments (and MongoDB regexes) blanked */
 export function maskNosql(src: string, d: Dialect): string {
   const out = src.split('')
   const blank = (a: number, b: number) => {
-    // 줄바꿈도 공백으로 (여러 줄 주석·문자열 안의 줄바꿈에서 명령을 나누지 않게)
+    // Blank newlines too, so multi-line comments/strings don't split commands
     for (let k = a; k < b && k < out.length; k++) out[k] = ' '
   }
   const n = src.length
   let i = 0
   if (d === 'redis') {
-    // 줄 처음의 # 또는 // = 주석, 따옴표는 줄을 넘지 않는다
+    // A leading # or // on a line is a comment; quotes don't span lines
     let lineStart = true
     while (i < n) {
       const c = src[i]
@@ -54,7 +54,6 @@ export function maskNosql(src: string, d: Dialect): string {
     }
     return out.join('')
   }
-  // MongoDB (JS): 문자열 '…' "…" `…`, 주석 // /* */, 정규식 /…/
   let prev = ''
   while (i < n) {
     const c = src[i]
@@ -82,7 +81,7 @@ export function maskNosql(src: string, d: Dialect): string {
       prev = '"'
       continue
     }
-    // 정규식: 값이 올 자리(앞이 연산자·괄호·쉼표·시작)의 /
+    // Regex literal: a / where a value may start (after operator, bracket, comma or start)
     if (c === '/' && (prev === '' || /[(,:[!&|?{};=]/.test(prev))) {
       let j = i + 1
       let cls = false
@@ -107,7 +106,7 @@ export function maskNosql(src: string, d: Dialect): string {
   return out.join('')
 }
 
-/** 명령 나누기: Redis는 줄마다, MongoDB는 ; 또는 괄호 밖 줄바꿈 (다음 줄이 .으로 시작하거나 줄이 연산자로 끝나면 이어짐) */
+/** Split commands: Redis per line; MongoDB by ; or newline outside brackets (continues if the next line starts with . or the line ends with an operator) */
 export function splitNosql(src: string, d: Dialect): NosqlStmt[] {
   const m = maskNosql(src, d)
   const out: NosqlStmt[] = []
@@ -152,9 +151,7 @@ export function splitNosql(src: string, d: Dialect): NosqlStmt[] {
   return out
 }
 
-// ───────── Redis ─────────
-
-/** redis-cli처럼 낱말 나누기: 공백, "…"(\n \t \" \\ \xHH), '…'(\'만). 낱말마다 바이트 (\xHH는 그 바이트 그대로) */
+/** redis-cli style tokenizing: whitespace, "..." (\n \t \" \\ \xHH), '...' (only \'); bytes per token */
 export function redisTokenBytes(line: string): Uint8Array[] {
   const enc = new TextEncoder()
   const out: Uint8Array[] = []
@@ -210,13 +207,11 @@ export function redisTokenBytes(line: string): Uint8Array[] {
   return out
 }
 
-/** 낱말 나누기 (글자로) */
 export function redisTokens(line: string): string[] {
   const dec = new TextDecoder()
   return redisTokenBytes(line).map((b) => dec.decode(b))
 }
 
-/** 값을 redis-cli 낱말로 (공백·따옴표·특수 글자가 있으면 "…") */
 export function redisQuote(v: string): string {
   if (v !== '' && /^[^\s"'\\#]+$/.test(v) && !/[\x00-\x1f\x7f]/.test(v)) return v
   return '"' + v.replace(/[\\"]/g, (c) => '\\' + c).replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, (c) => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0')) + '"'
@@ -233,7 +228,7 @@ const REDIS_READ = new Set(
     'INFO PING ECHO TIME LASTSAVE ROLE COMMAND SELECT LOLWUT'
   ).split(' '),
 )
-/** 하위 명령까지 봐야 하는 명령: 읽기만 하는 하위 명령 */
+/** Commands that need the subcommand checked: read-only subcommands */
 const REDIS_READ_SUB: Record<string, string[]> = {
   CONFIG: ['GET'],
   CLIENT: ['LIST', 'INFO', 'GETNAME', 'ID'],
@@ -260,8 +255,6 @@ function redisHead(text: string): [string, string] {
 }
 const maskComments = (text: string) => text.replace(/^\s*(#|\/\/).*$/gm, '')
 
-// ───────── MongoDB ─────────
-
 const MONGO_READ = new Set([
   'find', 'findOne', 'countDocuments', 'estimatedDocumentCount', 'count', 'distinct', 'getIndexes', 'listIndexes', 'indexes', 'stats', 'dataSize', 'storageSize',
   'totalSize', 'totalIndexSize', 'explain', 'getCollectionNames', 'getCollectionInfos', 'listCollections', 'serverStatus', 'hostInfo', 'version', 'getName',
@@ -269,13 +262,12 @@ const MONGO_READ = new Set([
 ])
 const MONGO_READ_COMMANDS = new Set(['ping', 'buildinfo', 'serverstatus', 'dbstats', 'collstats', 'listcollections', 'listindexes', 'count', 'distinct', 'find', 'aggregate', 'hello', 'ismaster', 'connectionstatus', 'listdatabases', 'getparameter', 'hostinfo', 'currentop', 'top', 'replsetgetstatus', 'getcmdlineopts', 'usersinfo', 'rolesinfo', 'explain', 'getlog', 'validate', 'dbhash', 'datasize'])
 
-/** MongoDB 문장에서 부르는 메서드 이름들 (.이름( 또는 db.이름() */
 function mongoMethods(text: string): string[] {
   const m = maskNosql(text, 'mongodb')
   return [...m.matchAll(/\.\s*([A-Za-z_$][\w$]*)\s*\(/g)].map((x) => x[1])
 }
 
-/** 바꾸지 않는(읽기만 하는) 명령인지 — 읽기 전용 접속에서 막을지 */
+/** Whether the command only reads; used to block writes on read-only connections */
 export function isReadOnlyCommand(text: string, d: Dialect): boolean {
   if (d === 'redis') {
     const [cmd, sub] = redisHead(text)
@@ -288,7 +280,7 @@ export function isReadOnlyCommand(text: string, d: Dialect): boolean {
   const methods = mongoMethods(text)
   if (methods.length === 0) return false
   if (!methods.every((x) => MONGO_READ.has(x))) return false
-  // aggregate의 $out·$merge, runCommand의 쓰기 명령
+  // aggregate with $out/$merge, and write commands via runCommand
   if (methods.includes('aggregate') && /["']?\$(out|merge)["']?\s*:/.test(text)) return false
   if (methods.includes('runCommand') || methods.includes('adminCommand')) {
     const k = /(?:runCommand|adminCommand)\s*\(\s*(?:\{\s*["']?([A-Za-z]+)|["']([A-Za-z]+)["'])/.exec(text)
@@ -299,7 +291,7 @@ export function isReadOnlyCommand(text: string, d: Dialect): boolean {
   return true
 }
 
-/** 확인을 받아야 하는 명령: 전체 지우기·고치기, 컬렉션·DB 지우기, FLUSHDB 등 */
+/** Commands needing confirmation: clearing/modifying everything, dropping collections/DBs, FLUSHDB, etc. */
 export function isDangerousCommand(text: string, d: Dialect): boolean {
   if (d === 'redis') {
     const [cmd, sub] = redisHead(text)
@@ -307,12 +299,11 @@ export function isDangerousCommand(text: string, d: Dialect): boolean {
   }
   const methods = mongoMethods(text)
   if (methods.some((x) => x === 'drop' || x === 'dropDatabase' || x === 'dropIndexes')) return true
-  // 조건이 빈 deleteMany·updateMany·remove
   const m = maskNosql(text, 'mongodb')
   return /\.\s*(deleteMany|updateMany|remove|replaceMany)\s*\(\s*(\{\s*\}\s*)?[,)]/.test(m)
 }
 
-/** 첫 낱말 (Redis 명령 이름 / MongoDB 마지막이 아닌 첫 메서드) — 대문자 */
+/** First word, uppercased (Redis command name; first MongoDB method) */
 export function firstCommand(text: string, d: Dialect): string {
   if (d === 'redis') return redisHead(text)[0]
   return (mongoMethods(text)[0] ?? '').toUpperCase()

@@ -1,4 +1,4 @@
-// 서버 상태: 2초마다 읽어 연결 수·실행 중·초당 쿼리·초당 트랜잭션·잠금 대기 등을 작은 그래프로. 대화 상자라 useWs 금지
+// Server status: polled every 2s; connections, running, queries/s, transactions/s, lock waits etc. as small graphs. Dialog, so no useWs
 import { useEffect, useRef, useState } from 'react'
 import { Gauge, Pause, Play } from 'lucide-react'
 import type { ConnectionInfo, ServerStats } from '../../../shared/types'
@@ -61,7 +61,7 @@ export function StatsDialog({ conn, onClose }: { conn: ConnectionInfo; onClose: 
             next[k] = [...(next[k] ?? []), Math.max(0, v)].slice(-KEEP)
           }
           for (const [k, v] of Object.entries(s.gauges)) push(k, v)
-          // 쌓이는 값은 지난번과의 차이 ÷ 시간 = 초당
+          // Cumulative counters become per-second rates (delta / elapsed time)
           if (prev) for (const [k, v] of Object.entries(s.counters)) push(k, (v - (prev.counters[k] ?? v)) / Math.max(0.5, (s.at - prev.at) / 1000))
           return next
         })

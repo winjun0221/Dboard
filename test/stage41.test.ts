@@ -1,4 +1,3 @@
-// 4-1단계 (서버 없이): 프록시(SOCKS5·HTTP) · 터널 오류 알림 · 내보내기(HTML·XML·TXT) · 비밀 값 이름
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -18,7 +17,7 @@ import { maintenanceOps, maintenanceSql } from '../src/shared/maintenance'
 import { duckCatalog } from '../src/shared/features'
 import { config, memoryKeys, resolved } from './exercise'
 
-// 받은 것을 그대로 돌려주는 서버 (프록시 너머 목적지)
+// Echo server (the destination behind the proxy)
 let echo: net.Server
 let echoPort = 0
 beforeAll(async () => {
@@ -93,7 +92,7 @@ describe('proxy', () => {
     } finally {
       tn.close()
     }
-    // 목적지가 없으면: 로컬 포트는 받았다가 끊고, 이유는 takeError로
+    // No destination: the local port accepts then closes; the reason comes from takeError
     const bad = await openProxyForward({ config: cfg('socks5', p.port), password: '' }, { host: '127.0.0.1', port: 1 })
     try {
       const s = net.connect({ host: '127.0.0.1', port: bad.port })
@@ -152,7 +151,7 @@ describe('export html / xml / txt', () => {
   it('txt: aligned columns (Korean = 2 cells), numbers right, newline marked', async () => {
     const { text } = await run('txt', { nullText: 'NULL' })
     const lines = text.trimEnd().split('\n')
-    // 칸 폭은 첫 묶음(2행)에서: 뒤 묶음의 더 긴 값은 그 줄만 밀린다
+    // Column width comes from the first batch (2 rows); a longer value in a later batch only shifts its own line
     expect(lines[0]).toBe('id | 이름 | note')
     expect(lines[1]).toBe('---+------+------------')
     expect(lines[2]).toBe(' 1 | 사과 | <b>&"x"</b>')
@@ -205,13 +204,12 @@ describe('connection settings', () => {
       expect(info.saved['jumpPassword:a']).toBe(true)
       expect(info.saved.proxyPassword).toBe(true)
       expect(store.secrets(info.id)).toMatchObject({ 'jumpPassword:a': 'pa', 'jumpPassword:b': 'pb', proxyPassword: 'pp', sshPassword: 'ps' })
-      // 순서를 바꾸고 a를 빼면: b의 비밀번호는 그대로, a는 지워짐 · 프록시를 끄면 프록시 비밀번호도
+      // Reordering and dropping a removes its password and keeps b's; disabling the proxy removes the proxy password
       const again = store.save({ ...store.config(info.id), ssh: { ...store.config(info.id).ssh, jumps: [jumps[1]] }, proxy: { type: 'none', host: '', port: 1080, user: '' } }, {})
       const sec = store.secrets(again.id)
       expect(sec['jumpPassword:b']).toBe('pb')
       expect(sec['jumpPassword:a']).toBeUndefined()
       expect(sec.proxyPassword).toBeUndefined()
-      // 경유 서버를 키 인증으로 바꾸면 그 비밀번호도 지움
       const keyAuth = store.save({ ...store.config(info.id), ssh: { ...store.config(info.id).ssh, jumps: [{ ...jumps[1], auth: 'key', keyFile: 'C:\\k' }] } }, {})
       expect(store.secrets(keyAuth.id)['jumpPassword:b']).toBeUndefined()
     } finally {
@@ -227,8 +225,6 @@ describe('connection settings', () => {
     expect(isConnectionLost(new Error('syntax error at or near "x"'))).toBe(false)
   })
 })
-
-// ───────── 데이터 비교 · 유지 보수 · 연결 후 SQL (SQLite · DuckDB) ─────────
 
 describe('data compare', () => {
   const setup = async (m: Manager, id: string, file: string, kind: 'sqlite' | 'duckdb', rows: string) => {
@@ -246,7 +242,7 @@ describe('data compare', () => {
     try {
       const a = path.join(dir, 'a.db')
       const b = path.join(dir, 'shop.duckdb')
-      // 1: 같음(1.5 = 1.50, 날짜 T 표기) · 2: 이름 다름 · 3: 원본에만 · 4: 대상에만
+      // 1: same (1.5 = 1.50, date with T), 2: different name, 3: source only, 4: target only
       await setup(m, 'a', a, 'sqlite', "(1, '사과', 1.5, '2024-01-01T10:00:00', 'x'), (2, '배', 2, '2024-01-02 00:00:00', NULL), (3, '감', NULL, NULL, 'only src')")
       await setup(m, 'b', b, 'duckdb', "(1, '사과', 1.50, '2024-01-01 10:00:00', 'x'), (2, '배!', 2, '2024-01-02', NULL), (4, '귤', 9, NULL, 'only dst')")
       const sa = await m.editorSession('a', 'cmp-src', 'main', '')
@@ -263,7 +259,6 @@ describe('data compare', () => {
       expect(result.sample.find((x) => x.kind === 'delete')!.target![1]).toBe('귤')
       expect(result.sample.find((x) => x.kind === 'insert')!.source![0]).toBe(3)
 
-      // SQL: 지우기·고치기·넣기 (DuckDB 문법)
       const sql = diffSql(diff, { insert: true, update: true, delete: true })
       expect(sql.split('\n')).toContain('BEGIN;')
       expect(sql).toContain('DELETE FROM "shop"."main"."items" WHERE "id" = 4;')
@@ -271,7 +266,7 @@ describe('data compare', () => {
       expect(sql).toMatch(/INSERT INTO "shop"\."main"\."items" \("id", "name", "price", "made", "note"\) VALUES \(3, '감', NULL, NULL, 'only src'\);/)
       expect(sql.trimEnd().endsWith('COMMIT;')).toBe(true)
 
-      // 지우기는 빼고 적용 → 다시 비교하면 대상에만 1행만 남는다
+      // Apply without deletes; recompare leaves only the 1 target-only row
       const r = await applyDiff(diff, sb, { insert: true, update: true, delete: false }, () => false)
       expect(r).toEqual({ inserted: 1, updated: 1, deleted: 0 })
       const again = await compareData(src, dst, { key: [], columns: [], sample: 50 }, () => false)
@@ -279,11 +274,9 @@ describe('data compare', () => {
       await applyDiff(again.diff, sb, { insert: true, update: true, delete: true }, () => false)
       expect((await compareData(src, dst, { key: [], columns: [], sample: 50 }, () => false)).result).toMatchObject({ same: 3, inserts: 0, updates: 0, deletes: 0, targetRows: 3 })
 
-      // 다른 열로 맞추기 · 겹치는 값이면 알려 줌 · 취소
       await sa.exec("UPDATE items SET note = 'dup'")
       await expect(compareData(src, dst, { key: ['note'], columns: [], sample: 5 }, () => false)).rejects.toThrow(/겹쳐요/)
       await expect(compareData(src, dst, { key: [], columns: [], sample: 5 }, () => true)).rejects.toThrow(/취소/)
-      // 비교할 열만 고르기 (note는 빼고) → 같음
       expect((await compareData(src, dst, { key: [], columns: ['name', 'price', 'made'], sample: 5 }, () => false)).result).toMatchObject({ same: 3, updates: 0 })
     } finally {
       await m.disconnectAll()

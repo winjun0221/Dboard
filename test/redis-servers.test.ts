@@ -1,4 +1,3 @@
-// Redis 실제 서버 시험 (npm run test:db): 연결 → DB 목록 → 키 목록 → 종류별 표 → 명령 실행 결과 → 키 원본 → 읽기 전용
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Manager } from '../src/main/conn'
 import * as ops from '../src/main/ops'
@@ -40,7 +39,6 @@ describe.skipIf(!ON)('Redis (server)', () => {
     expect(dbs.databases).toContain('db5')
     const objs = await live.mod.objects(s, 'db5', '', { showSystem: false })
     expect(objs.map((o) => `${o.name}:${o.comment}`)).toEqual(['bin:string', 'events:stream', 'greeting:string', 'queue:list', 'rank:zset', 'tags:set', 'user:1:hash'])
-    // 다른 DB에는 없다
     expect(await live.mod.objects(await live.metaSession('db6'), 'db6', '', { showSystem: false })).toEqual([])
   })
 
@@ -76,7 +74,6 @@ describe.skipIf(!ON)('Redis (server)', () => {
     expect((await run('INCR counter'))[0].rows).toEqual([[1]])
     await expect(run('HGET greeting x')).rejects.toThrow(/WRONGTYPE/)
     await expect(run('SUBSCRIBE news')).rejects.toThrow(/SUBSCRIBE/)
-    // 잘림
     const big = await (await m.editorSession('r', 'ed', 'db5', '')).run('LRANGE queue 0 -1', 2)
     expect(big[0].truncated).toBe(true)
   })
@@ -91,7 +88,6 @@ describe.skipIf(!ON)('Redis (server)', () => {
     expect(g).toMatch(/^SET greeting "안녕 Redis"$/m)
     expect(g).toMatch(/^EXPIRE greeting \d+$/m)
     expect(await live.mod.ddl(s, { db: 'db5', schema: '', table: 'bin' }, 'table')).toMatch(/^SET bin "\\x00\\xff"$/m)
-    // 다시 만들어 보기
     await run('DEL user:1')
     for (const st of splitSql(ddl, 'redis')) await run(st.text)
     expect((await run('HGET user:1 name'))[0].rows).toEqual([['김철수']])

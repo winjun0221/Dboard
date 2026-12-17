@@ -1,4 +1,4 @@
-// 스키마 비교·데이터 옮기기에 쓰는 순수 계산: 설계 맞대기(이름이 달라도 내용이 같으면 같은 것), 바뀐 점 글, 타입 바꾸기, 표 만들 설계 바꾸기, 외래 키 순서
+// Pure helpers for schema compare and data transfer: design alignment (same content counts as same even if names differ), diff text, type mapping, FK ordering
 import { t } from './i18n'
 import type { DesignColumn, DesignForeignKey, DesignIndex, Dialect, TableDesign } from './types'
 
@@ -6,21 +6,20 @@ const low = (s: string) => s.toLowerCase()
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => low(x) === low(b[i]))
 const clone = (x: TableDesign): TableDesign => JSON.parse(JSON.stringify(x)) as TableDesign
 
-/** 비교용 타입: 대소문자 무시, MySQL 정수 표시 폭(int(11)) 무시 (tinyint(1)은 참·거짓이라 남김) */
+/** Normalize type for comparison: case-insensitive, ignore MySQL integer display width (int(11)); tinyint(1) is kept since it means boolean */
 export function normType(type: string): string {
   const x = low(type.trim()).replace(/\s+/g, ' ')
   return /^tinyint\(1\)/.test(x) ? x : x.replace(/^(tinyint|smallint|mediumint|int|integer|bigint)\(\d+\)/, '$1')
 }
 
 const ixKey = (i: DesignIndex) => `${i.unique}|${!!i.constraint}|${i.columns.map(low).join(',')}`
-/** UNIQUE 제약과 고유 인덱스는 하는 일이 같아서, 내용으로 맞댈 때는 구별하지 않는다 */
+/** UNIQUE constraints and unique indexes do the same job, so content matching does not distinguish them */
 const ixBody = (i: DesignIndex) => `${i.unique}|${i.columns.map(low).join(',')}`
 const fkKey = (f: DesignForeignKey) => `${f.columns.map(low).join(',')}>${low(f.refTable)}(${f.refColumns.map(low).join(',')})|${f.onDelete}|${f.onUpdate}`
 
 /**
- * 원본 설계(src)를 대상 설계(dst)에 맞대어, designSql(dst → 결과)로 대상을 원본처럼 바꾸게 한다.
- * 열은 이름으로, 인덱스·외래 키는 이름 또는 내용(열·참조)이 같으면 같은 것으로 본다 (자동 이름이 서버마다 달라서).
- * mapSchema: 원본의 참조 스키마 → 대상 스키마
+ * Align source design (src) to target (dst) so designSql(dst → result) turns the target into the source
+ * Columns match by name; indexes/FKs by name or content, since auto names differ per server; mapSchema maps a source ref schema to the target's
  */
 export function alignDesign(src: TableDesign, dst: TableDesign, mapSchema: (s: string) => string): TableDesign {
   const after = clone(src)
@@ -28,7 +27,7 @@ export function alignDesign(src: TableDesign, dst: TableDesign, mapSchema: (s: s
   const dstCols = new Map(dst.columns.map((c) => [low(c.name), c]))
   after.columns = src.columns.map((c) => {
     const d = dstCols.get(low(c.name))
-    // 같은 타입이면 대상 표기를 그대로 써서 표시 폭 같은 차이로 바꾸지 않게
+    // For the same type keep the target's notation so display-width differences don't cause a change
     return { ...c, name: d ? d.name : c.name, type: d && normType(d.type) === normType(c.type) ? d.type : c.type, orig: d ? d.name : null }
   })
   const rename = (n: string) => dstCols.get(low(n))?.name ?? n
@@ -39,7 +38,7 @@ export function alignDesign(src: TableDesign, dst: TableDesign, mapSchema: (s: s
     const byName = dst.indexes.find((x) => low(x.name) === low(i.name) && !usedIx.has(x.name))
     const byBody = byName ?? dst.indexes.find((x) => !usedIx.has(x.name) && ixBody(x) === ixBody({ ...i, columns: cols }))
     if (byBody) usedIx.add(byBody.name)
-    // 내용으로 맞댄 것은 대상의 이름·형태(제약/인덱스)를 그대로 쓴다
+    // Content-matched ones keep the target's name and form (constraint/index)
     if (byBody && !byName) return { ...i, columns: cols, name: byBody.name, constraint: byBody.constraint, orig: byBody.name, sql: byBody.sql }
     return { ...i, columns: cols, orig: byBody ? byBody.name : null, sql: byBody?.sql }
   })
@@ -58,7 +57,6 @@ export function alignDesign(src: TableDesign, dst: TableDesign, mapSchema: (s: s
   return after
 }
 
-/** 대상(before) → 맞댄 원본(after)의 바뀐 점 (사람이 읽는 글). 없으면 빈 배열 */
 export function describeDiff(before: TableDesign, after: TableDesign, d: Dialect): string[] {
   const out: string[] = []
   const bCol = new Map(before.columns.map((c) => [c.name, c]))
@@ -97,7 +95,7 @@ export function describeDiff(before: TableDesign, after: TableDesign, d: Dialect
   return out
 }
 
-/** 뷰 정의 비교용: 공백·대소문자·DB/스키마 이름·DEFINER 무시 */
+/** View definition comparison: ignore whitespace, case, DB/schema names, DEFINER */
 export function normViewSql(sql: string): string {
   return low(sql)
     .replace(/definer\s*=\s*\S+/g, '')
@@ -108,11 +106,9 @@ export function normViewSql(sql: string): string {
     .trim()
 }
 
-// ───────── 데이터 옮기기: 다른 종류 DB로 타입 바꾸기 ─────────
-
 type Kind = 'tinyint' | 'smallint' | 'int' | 'bigint' | 'bool' | 'decimal' | 'real' | 'double' | 'varchar' | 'char' | 'text' | 'date' | 'time' | 'datetime' | 'tz' | 'binary' | 'json' | 'uuid' | 'other'
 
-/** ClickHouse 타입 이름 (Int8 = 1바이트 — PostgreSQL int8과 다르다) */
+/** ClickHouse type names (Int8 is 1 byte, unlike PostgreSQL int8) */
 const CH_KIND: Record<string, Kind> = {
   int8: 'tinyint', uint8: 'smallint', int16: 'smallint', uint16: 'int', int32: 'int', uint32: 'bigint', int64: 'bigint',
   uint64: 'decimal', int128: 'decimal', uint128: 'decimal', int256: 'decimal', uint256: 'decimal',
@@ -124,7 +120,6 @@ const CH_KIND: Record<string, Kind> = {
 export function kindOf(from: Dialect, type: string): { kind: Kind; args: string } {
   let x = low(type.trim()).replace(/\s+/g, ' ')
   if (from === 'clickhouse') {
-    // Nullable(…)·LowCardinality(…)는 벗기고
     for (;;) {
       const w = /^(nullable|lowcardinality)\((.*)\)$/.exec(x)
       if (!w) break
@@ -137,14 +132,13 @@ export function kindOf(from: Dialect, type: string): { kind: Kind; args: string 
     if (k === 'decimal') {
       const bits: Record<string, string> = { uint64: '20,0', int128: '39,0', uint128: '39,0', int256: '77,0', uint256: '78,0', decimal32: '9', decimal64: '18', decimal128: '38', decimal256: '76' }
       const p = bits[c[1]]
-      // DecimalN(s)는 자릿수가 정해져 있다
+      // DecimalN(s) has fixed precision
       if (p && /^decimal\d+$/.test(c[1])) return { kind: k, args: `${p},${(c[2] ?? '0').trim()}` }
       return { kind: k, args: p ?? (c[2] ?? '').trim() }
     }
     if (k === 'char') return { kind: k, args: (c[2] ?? '1').trim() }
     return { kind: k, args: '' }
   }
-  // Oracle: VARCHAR2(10 CHAR), TIMESTAMP(6) WITH TIME ZONE
   if (from === 'oracle') {
     x = x.replace(/\(\s*(\d+)\s+(char|byte)\s*\)/, '($1)').replace(/^timestamp(\s*\(\d+\))?\s+with\s+(local\s+)?time\s+zone$/, 'timestamp with time zone')
     const num = /^number(?:\((\d+|\*)(?:\s*,\s*(-?\d+))?\))?$/.exec(x)
@@ -159,7 +153,7 @@ export function kindOf(from: Dialect, type: string): { kind: Kind; args: string 
     if (b && ora[b[1].trim()]) return { kind: ora[b[1].trim()], args: (b[2] ?? '').trim() }
     if (b && b[1].trim() === 'float') return { kind: 'double', args: '' }
   }
-  // Firebird: BLOB SUB_TYPE TEXT·BINARY, CHARACTER SET OCTETS = 바이트, FLOAT = 4바이트
+  // Firebird: BLOB SUB_TYPE TEXT/BINARY, CHARACTER SET OCTETS = bytes, FLOAT = 4 bytes
   if (from === 'firebird') {
     if (/^blob(\s+sub_type\s+(text|1))?\b/.test(x)) return { kind: /sub_type\s+(text|1)/.test(x) ? 'text' : 'binary', args: '' }
     if (/character set octets$/.test(x)) return { kind: 'binary', args: '' }
@@ -192,7 +186,7 @@ export function kindOf(from: Dialect, type: string): { kind: Kind; args: string 
   }
   let kind = table[base] ?? 'other'
   if (from === 'sqlite') {
-    // SQLite 타입 이름 규칙 (INT가 들어가면 정수 등)
+    // SQLite type-name affinity rules (contains INT → integer, etc.)
     if (kind === 'other') kind = /int/.test(base) ? 'bigint' : /char|clob|text/.test(base) ? 'text' : /blob/.test(base) ? 'binary' : /real|floa|doub/.test(base) ? 'double' : 'decimal'
     if (kind === 'int') kind = 'bigint'
   }
@@ -201,7 +195,6 @@ export function kindOf(from: Dialect, type: string): { kind: Kind; args: string 
   return { kind, args }
 }
 
-/** 타입을 다른 종류 DB 이름으로. 같은 방언이면 그대로 */
 export function mapType(from: Dialect, to: Dialect, type: string): string {
   if (from === to) return type
   const { kind, args } = kindOf(from, type)
@@ -230,7 +223,7 @@ export function mapType(from: Dialect, to: Dialect, type: string): string {
       if (kind === 'char' && n > 0) return 'String'
       return { tinyint: 'Int8', smallint: 'Int16', int: 'Int32', bigint: 'Int64', bool: 'Bool', real: 'Float32', double: 'Float64', date: 'Date32', datetime: 'DateTime64(6)', tz: 'DateTime64(6)', uuid: 'UUID' }[kind as string] ?? 'String'
     case 'firebird':
-      // UTF8 VARCHAR는 8191글자까지
+      // UTF8 VARCHAR holds at most 8191 characters
       if (kind === 'varchar') return n > 8191 ? 'BLOB SUB_TYPE TEXT' : `VARCHAR(${n || 255})`
       if (kind === 'char') return n > 8191 ? 'BLOB SUB_TYPE TEXT' : `CHAR(${n || 1})`
       if (kind === 'decimal') {
@@ -250,7 +243,7 @@ export function mapType(from: Dialect, to: Dialect, type: string): string {
   }
 }
 
-/** 기본값을 다른 DB로: 숫자·글자·현재 시각만 옮기고 나머지는 뺀다 */
+/** Only numbers, strings and current time carry over; other defaults are dropped */
 export function mapDefault(expr: string, to: Dialect): string {
   let e = expr.trim()
   while (/^\(.*\)$/s.test(e)) e = e.slice(1, -1).trim()
@@ -263,17 +256,17 @@ export function mapDefault(expr: string, to: Dialect): string {
   return ''
 }
 
-/** 데이터 옮기기에서 대상에 만들 표 설계: 타입·기본값을 대상 DB에 맞추고, 외래 키·계산 열은 뺀다 */
+/** Table design to create on the target: types/defaults adapted, foreign keys and computed columns dropped */
 export function convertDesign(src: TableDesign, from: Dialect, to: Dialect): TableDesign {
   const keyCols = new Set([...src.primaryKey, ...src.indexes.flatMap((i) => i.columns)].map(low))
   const columns: DesignColumn[] = src.columns.filter((c) => !c.generated).map((c) => {
     let type = mapType(from, to, c.type)
-    // 키·인덱스 열은 길이 없는 글 타입이 안 되는 DB가 있다
+    // Some DBs reject unbounded text types for key/index columns
     if (keyCols.has(low(c.name))) {
       if (to === 'mysql' && /^(long|medium|tiny)?text$/i.test(type)) type = 'varchar(255)'
       if (to === 'mssql' && /^nvarchar\(max\)$/i.test(type)) type = 'nvarchar(450)'
       if (to === 'oracle' && type === 'CLOB') type = 'VARCHAR2(1000 CHAR)'
-      // Firebird 인덱스 키는 페이지 크기에 묶여서 짧게 (UTF8 = 글자당 4바이트)
+      // Firebird index keys are bound by page size, so keep them short (UTF8 = 4 bytes per char)
       if (to === 'firebird' && /^BLOB/.test(type)) type = 'VARCHAR(255)'
     }
     const serial = /^nextval\(/i.test(c.default.trim())
@@ -290,14 +283,14 @@ export function convertDesign(src: TableDesign, from: Dialect, to: Dialect): Tab
   })
   const names = new Set(columns.map((c) => low(c.name)))
   const primaryKey = src.primaryKey.filter((n) => names.has(low(n)))
-  // SQLite 자동 증가는 INTEGER 기본 키 하나에만
+  // SQLite auto-increment only works on a single INTEGER primary key
   if (to === 'sqlite') {
     const ok = primaryKey.length === 1 && columns.some((c) => low(c.name) === low(primaryKey[0]) && c.type === 'INTEGER')
     for (const c of columns) if (c.autoIncrement && !(ok && low(c.name) === low(primaryKey[0]))) c.autoIncrement = false
   }
-  // DuckDB·ClickHouse에는 자동 증가가 없다 (옮기는 값은 그대로 들어간다)
+  // DuckDB/ClickHouse have no auto-increment (transferred values are inserted as-is)
   if (to === 'duckdb' || to === 'clickhouse') for (const c of columns) c.autoIncrement = false
-  // ClickHouse 정렬 키(기본 키) 열은 NULL일 수 없다
+  // ClickHouse sort key (primary key) columns cannot be NULL
   if (to === 'clickhouse') for (const c of columns) if (primaryKey.some((p) => low(p) === low(c.name))) c.nullable = false
   for (const c of columns) if (c.autoIncrement && to !== 'mysql') c.default = ''
   const indexes = to === 'clickhouse' ? [] : src.indexes
@@ -316,7 +309,7 @@ export function convertDesign(src: TableDesign, from: Dialect, to: Dialect): Tab
   }
 }
 
-/** 외래 키 부모가 먼저 오게 (이름 목록 안에서만, 고리는 원래 순서대로) */
+/** Parents before children, within the name list only (cycles keep the original order) */
 export function orderByParents(names: string[], parentsOf: (name: string) => string[]): string[] {
   const set = new Set(names)
   const out: string[] = []

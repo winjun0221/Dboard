@@ -1,4 +1,4 @@
-// ER 다이어그램 탭: 표 상자와 외래 키 선. 끌어서 옮기기(위치 기억), 바탕 끌기·가운데 단추로 이동, Ctrl+휠 확대, 맞추기, 찾기, 그림 저장
+// ER diagram tab: table boxes and FK lines; drag to move (positions remembered), Ctrl+wheel zoom, fit, search, image export
 import { useEffect, useMemo, useRef, useState, type MouseEvent as RMouseEvent, type PointerEvent as RPointerEvent, type WheelEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Expand, FileCode2, ImageDown, KeyRound, LayoutGrid, Link2, LoaderCircle, Minus, PencilRuler, Plus, RefreshCw, Search, Table2, TriangleAlert, X } from 'lucide-react'
@@ -20,7 +20,6 @@ function loadJson<T>(key: string, fallback: T): T {
   }
 }
 
-/** 글자 폭 (상자 크기 계산) */
 const canvas = document.createElement('canvas').getContext('2d')
 const measure = (text: string, bold = false) => {
   if (!canvas) return text.length * 7
@@ -42,7 +41,7 @@ export function ErView({ tab, active }: { tab: ErTab; active: boolean }) {
   const drag = useRef<{ kind: 'pan' | 'move'; name?: string; sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null)
   const fitted = useRef(false)
 
-  // 관련 표만 보기 (표에서 열었을 때): 그 표 + 바로 이어진 표
+  // Focus mode (opened from a table): that table plus directly linked ones
   const model = useMemo(() => {
     const m = q.data
     if (!m || !tab.focus) return m
@@ -78,7 +77,6 @@ export function ErView({ tab, active }: { tab: ErTab; active: boolean }) {
       fitted.current = true
       fit()
     }
-    // 처음 한 번만 맞춘다
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [boxes, active])
 
@@ -87,7 +85,7 @@ export function ErView({ tab, active }: { tab: ErTab; active: boolean }) {
     try {
       localStorage.setItem(posKey(tab), JSON.stringify(next))
     } catch {
-      // 기억 못 해도 지금은 그대로
+      // Not persisted; keep the current state
     }
   }
   const zoomAt = (factor: number, cx?: number, cy?: number) => setView((v) => {
@@ -156,7 +154,7 @@ export function ErView({ tab, active }: { tab: ErTab; active: boolean }) {
       let data = svg
       if (kind === 'png') {
         const img = new Image()
-        // 화면 보안 정책(CSP)이 blob: 그림을 막아서 data: 주소로
+        // CSP blocks blob: images, so use a data: URL
         const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)
         await new Promise<void>((resolve, reject) => {
           img.onload = () => resolve()
@@ -201,7 +199,7 @@ export function ErView({ tab, active }: { tab: ErTab; active: boolean }) {
           <select value={mode} onChange={(e) => {
             const m = e.target.value as ErMode
             setMode(m)
-            try { localStorage.setItem(MODE_KEY, JSON.stringify(m)) } catch { /* 무시 */ }
+            try { localStorage.setItem(MODE_KEY, JSON.stringify(m)) } catch { /* ignore */ }
           }}>
             <option value="all">{t('모든 열')}</option>
             <option value="keys">{t('키 열만')}</option>

@@ -1,5 +1,5 @@
-// SQLite 작업 스레드: 메인 프로세스가 보낸 요청 { id, op, args }를 SqliteEngine으로 처리하고 { id, ok, data | error }로 답한다.
-// 오래 걸리는 쿼리를 취소할 때는 메인이 이 스레드를 통째로 끝낸다.
+// SQLite worker thread: handles { id, op, args } requests from main with SqliteEngine and replies { id, ok, data | error }
+// To cancel a long query, main terminates this thread entirely
 import { parentPort, workerData } from 'node:worker_threads'
 import { setLang, type Lang } from '../shared/i18n'
 import { dispatch, SqliteEngine, type EngineOpenOptions } from './drivers/sqlite-engine'

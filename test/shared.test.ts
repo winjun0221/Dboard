@@ -169,7 +169,6 @@ describe('csv', () => {
   })
   it('detects EUC-KR vs UTF-8', () => {
     expect(detectEncoding(new TextEncoder().encode('이름,나이'))).toBe('utf8')
-    // '이름' in EUC-KR
     expect(detectEncoding(new Uint8Array([0xc0, 0xcc, 0xb8, 0xa7, 0x2c, 0x31]))).toBe('euc-kr')
   })
 })

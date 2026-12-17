@@ -1,4 +1,4 @@
-// 왼쪽 탐색기: 접속 → DB → (스키마) → 표·뷰 묶음 → 표 → 열·인덱스. 펼칠 때 읽고, 새로고침 전까지 기억
+// Left explorer: connection > DB > (schema) > table/view groups > table > columns/indexes. Loaded on expand, cached until refresh
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import {
   ChevronRight, ChevronsDownUp, Columns3, Copy, Database, DatabaseBackup, Eraser, Eye, FilePlay, ScrollText, FileCode2, FilePlus2, Folder, FolderTree, KeyRound, ListTree, LoaderCircle, Pencil, PencilRuler, PenLine, Plug, Plus, RefreshCw, Search, SquareTerminal, Table2, Trash2, Unplug, Upload, X, Download, Workflow, SquareFunction, Zap, ListOrdered, CalendarClock, Activity, FolderInput, FolderMinus, Network, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users, Package, Lock, Wrench, Shapes, Link2, Globe, Puzzle, Layers, HardDrive, RefreshCcw, Dices, Blocks, BookText } from 'lucide-react'
@@ -30,7 +30,6 @@ import { SearchDialog } from '../dialogs/SearchDialog'
 import { StatsDialog } from '../dialogs/StatsDialog'
 import { UsersDialog } from '../dialogs/UsersDialog'
 
-/** 전체 검색·서버 상태·사용자 창 */
 export function useServerTools() {
   const ws = useWs()
   const ui = useUi()
@@ -49,7 +48,6 @@ export function useServerTools() {
   }
 }
 
-/** 스키마 비교·데이터 옮기기 창 (대화 상자 안에서 useWs를 못 쓰니 필요한 것을 넘긴다) */
 function useCompareTransfer() {
   const ws = useWs()
   const ui = useUi()
@@ -68,7 +66,6 @@ function useCompareTransfer() {
   }
 }
 
-/** 표·뷰 이름 바꾸기·비우기·지우기: 실행할 SQL을 보여 주고 확인받은 뒤 실행. 열린 탭도 맞춘다 */
 function useObjectAction() {
   const ws = useWs()
   const ui = useUi()
@@ -119,7 +116,6 @@ function useObjectAction() {
 
 const EXPAND_KEY = 'dboard.tree.expanded'
 
-/** 들여쓰기: 줄 깊이 + 접속 폴더 안이면 한 칸 더 (--tree-indent) */
 const pad = (px: number): CSSProperties => ({ paddingLeft: `calc(${px}px + var(--tree-indent, 0px))` })
 
 const EXTRA_LABEL: Record<ExtraKind, string> = { procedure: tk('프로시저'), function: tk('함수'), package: tk('패키지'), trigger: tk('트리거'), sequence: tk('시퀀스'), event: tk('이벤트'), type: tk('타입'), domain: tk('도메인'), synonym: tk('시노님'), dblink: tk('DB 링크'), extension: tk('확장') }
@@ -133,7 +129,6 @@ function loadExpanded(): Set<string> {
   }
 }
 
-/** 고른 줄이 가리키는 것 (위 도구 줄 단추가 쓴다) */
 interface SelMeta {
   connId: string
   db?: string
@@ -142,14 +137,12 @@ interface SelMeta {
   kind?: ObjectKind
 }
 
-/** 키보드로 움직일 때 쓰는 줄 정보 (그릴 때마다 채움) */
 interface RowEntry {
   meta?: SelMeta
   depth: number
   expandable: boolean
   open: boolean
   toggle(): void
-  /** Enter·더블클릭: 표는 데이터 열기, 묶음은 펼치기·접기 */
   activate(): void
 }
 
@@ -162,13 +155,11 @@ interface TreeCtx {
   rows: Map<string, RowEntry>
 }
 
-// 누르기: 고르기 + (묶음은) 펼치기·접기. chevronOnly인 줄(표·뷰)은 화살표를 눌러야 펼치고, 더블클릭은 바로 연다.
-// 더블클릭의 두 번째 누르기(detail 2)는 펼침을 되돌리지 않는다.
+// Click: select, and expand/collapse for groups. chevronOnly rows (tables, views) expand only via the arrow; double-click opens directly.
+// The second click of a double-click (detail 2) must not undo the expansion
 function Row({ depth, k, ctx, icon, label, extra, expandable, loading, onOpen, onMenu, onDouble, title, className, open: openProp, onToggle, meta, chevronOnly }: {
   meta?: SelMeta
-  /** 화살표를 눌렀을 때만 펼치기 (표·뷰: 한 번 누르면 고르기만) */
   chevronOnly?: boolean
-  /** 펼침 상태를 바깥에서 정할 때 (처음부터 펼친 묶음) */
   open?: boolean
   onToggle?: () => void
   depth: number
@@ -233,7 +224,6 @@ function saveExpanded(n: Set<string>) {
   try {
     localStorage.setItem(EXPAND_KEY, JSON.stringify([...n].slice(-500)))
   } catch {
-    // 무시
   }
 }
 
@@ -258,7 +248,7 @@ export function Navigator() {
   const rows = useRef(new Map<string, RowEntry>()).current
   const ctx: TreeCtx = { expanded, toggle, selected: sel?.key ?? null, select: (key, meta) => setSel({ key, meta }), filter: filter.trim().toLowerCase(), rows }
 
-  // 키보드: ↑↓ 줄 옮기기, → 펼치기(펼쳐 있으면 아래로), ← 접기(접혀 있으면 위 묶음으로), Enter 열기, Home·End
+  // Keys: Up/Down move, Right expands (if already open, go down), Left collapses (if closed, go to the parent group), Enter opens, Home/End
   const onTreeKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const tree = e.currentTarget
     const keys = [...tree.querySelectorAll<HTMLElement>('.tree-row[data-key]')].map((el) => el.dataset.key!)
@@ -296,7 +286,6 @@ export function Navigator() {
     e.preventDefault()
   }
 
-  // 도구 줄: 고른 줄의 접속(·DB·표)에 대해
   const meta = sel?.meta && ws.conn(sel.meta.connId) ? sel.meta : undefined
   const selOn = !!meta && ws.connected.has(meta.connId)
   const tableRef = meta?.table !== undefined ? { db: meta.db ?? '', schema: meta.schema ?? '', table: meta.table } : null
@@ -324,7 +313,6 @@ export function Navigator() {
         <span className="tool-sep" />
         <button className="icon-btn small" title={t('새 SQL 편집기')} disabled={!meta} onClick={() => void newEditorSel()}><SquareTerminal /></button>
         <button className="icon-btn small" title={t('데이터 보기')} disabled={!tableRef} onClick={() => meta && tableRef && ws.openTable(meta.connId, tableRef, meta.kind ?? 'table', 'data')}><Table2 /></button>
-        {/* 표를 고르면 그 표의 DDL, DB·스키마를 고르면 전체 DDL 내보내기 */}
         <button
           className="tool-text"
           title={tableRef ? t('DDL 보기') : t('DDL 내보내기…')}
@@ -364,7 +352,6 @@ export function Navigator() {
   )
 }
 
-/** 접속 폴더: 처음부터 펼쳐 두고 접은 것만 기억 */
 function ConnFolder({ name, conns, folders, ctx }: { name: string; conns: ConnectionInfo[]; folders: string[]; ctx: TreeCtx }) {
   const ui = useUi()
   const qc = useQueryClient()
@@ -475,7 +462,6 @@ function DbNode({ c, db, hasSchemas, ctx }: { c: ConnectionInfo; db: string; has
   const open = ctx.expanded.has(k)
   const schemas = useSchemas(c.id, db, open && hasSchemas)
   const def = defaultContext(c)
-  // Redis·MongoDB DB: 편집기·이름 복사·새로고침만 (SQL 기능 없음)
   const sqlDb = features(dialectOf(c.driver)).sql
   const menu = (e: MouseEvent) => ui.menu(e, !sqlDb ? [
     { label: t('새 명령 편집기'), icon: SquareTerminal, onClick: () => ws.openEditor(c.id, { db, schema: '' }) },
@@ -491,7 +477,7 @@ function DbNode({ c, db, hasSchemas, ctx }: { c: ConnectionInfo; db: string; has
     !hasSchemas && { label: t('전체 검색…'), icon: FileSearch, onClick: () => tools.search(c, db, '') },
     !hasSchemas && { label: t('데이터 옮기기…'), icon: ArrowRightLeft, onClick: () => ct.transfer(c, db, '') },
     'sep',
-    // 스키마가 있는 DB(PostgreSQL·SQL Server)는 스키마에서 덤프
+    // For DBs with schemas (PostgreSQL, SQL Server), dump from the schema
     !hasSchemas && { label: t('DDL 내보내기…'), icon: ScrollText, onClick: () => ui.open((close) => <DumpDialog conn={c} db={db} schema="" content="structure" onClose={close} />) },
     !hasSchemas && { label: t('SQL 덤프 내보내기…'), icon: DatabaseBackup, onClick: () => ui.open((close) => <DumpDialog conn={c} db={db} schema="" onClose={close} />) },
     { label: t('SQL 파일 실행…'), icon: FilePlay, onClick: () => ui.open((close) => <RunFileDialog conn={c} ensureConnected={() => ws.ensureConnected(c.id)} db={db} schema={hasSchemas ? def.schema : ''} onClose={close} />) },
@@ -559,14 +545,12 @@ function ObjectFolders({ c, db, schema, depth, ctx }: { c: ConnectionInfo; db: s
   )
 }
 
-/** 구체화 뷰 새로 고침 문장 (못 하는 DB는 null — ClickHouse는 저절로) */
 function refreshSql(d: ReturnType<typeof dialectOf>, ref: TableRef): string | null {
   if (d === 'postgres') return `REFRESH MATERIALIZED VIEW ${quoteIdent(d, ref.schema)}.${quoteIdent(d, ref.table)}`
   if (d === 'oracle') return `BEGIN DBMS_MVIEW.REFRESH('${(ref.schema + '.' + ref.table).replace(/'/g, "''")}'); END;`
   return null
 }
 
-/** 접속 아래 테이블스페이스 (있을 때만, 서버 단위) */
 function TablespaceFolder({ c, ctx }: { c: ConnectionInfo; ctx: TreeCtx }) {
   const k = `ts:${c.id}`
   const ts = useTablespaces(c.id, true)
@@ -588,7 +572,6 @@ function TablespaceFolder({ c, ctx }: { c: ConnectionInfo; ctx: TreeCtx }) {
   )
 }
 
-/** 프로시저·함수·트리거·시퀀스·이벤트 묶음 (있는 것만) */
 function ExtraFolders({ c, db, schema, depth, ctx }: { c: ConnectionInfo; db: string; schema: string; depth: number; ctx: TreeCtx }) {
   const extras = useExtras(c.id, db, schema, true)
   if (extras.error) return <ErrorRow depth={depth} error={extras.error} />
@@ -676,7 +659,6 @@ function Folder2({ c, db, schema, kind, materialized, items, depth, ctx }: { c: 
   const ui = useUi()
   const k = `f:${c.id}:${db}:${schema}:${materialized ? 'mview' : kind}`
   const menu = kind === 'table' && features(dialectOf(c.driver)).sql ? (e: MouseEvent) => ui.menu(e, [{ label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, schema) }]) : undefined
-  // 찾기 중에는 묶음을 펼친 것으로
   const open = ctx.expanded.has(k) || (!!ctx.filter && items.length > 0)
   return (
     <>
@@ -686,7 +668,6 @@ function Folder2({ c, db, schema, kind, materialized, items, depth, ctx }: { c: 
   )
 }
 
-/** Redis 키·MongoDB 컬렉션을 여는 명령 (새 편집기에 넣는 글) */
 function openCommand(driver: string, obj: DbObject): string {
   if (driver === 'mongodb') return (/^[A-Za-z_$][\w$]*$/.test(obj.name) ? `db.${obj.name}` : `db.getCollection(${JSON.stringify(obj.name)})`) + '.find({}).limit(100)'
   const k = redisQuote(obj.name)
@@ -709,7 +690,6 @@ function ObjectNode({ c, ref2, obj, depth, ctx }: { c: ConnectionInfo; ref2: Tab
   }
   const menu = (e: MouseEvent) => {
     if (!features(dialectOf(c.driver)).sql) {
-      // Redis 키·MongoDB 컬렉션: 보기와 명령 편집기만
       ui.menu(e, [
         { label: t('데이터 보기'), icon: Table2, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'data') },
         { label: t('구조 (열)'), icon: Columns3, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'columns') },
@@ -793,14 +773,13 @@ function ObjectNode({ c, ref2, obj, depth, ctx }: { c: ConnectionInfo; ref2: Tab
 
 function TableChildren({ c, ref2, isView, depth, ctx }: { c: ConnectionInfo; ref2: TableRef; isView: boolean; depth: number; ctx: TreeCtx }) {
   const base = `${c.id}:${ref2.db}:${ref2.schema}:${ref2.table}`
-  // 열 묶음은 처음부터 펼쳐 둔다 (접은 것만 기억)
   const kc = 'tcx:' + base
   const ki = 'ti:' + base
   const colsOpen = !ctx.expanded.has(kc)
   const cols = useColumns(c.id, ref2, colsOpen)
   const idxOpen = ctx.expanded.has(ki)
   const idx = useIndexes(c.id, ref2, idxOpen && !isView)
-  // 파티션은 표를 펼칠 때 읽어서 있으면 묶음을 보여 준다
+  // Partitions are read when the table expands; show the group if any exist
   const kp = 'tp:' + base
   const parts = usePartitions(c.id, ref2, !isView)
   const partsOpen = ctx.expanded.has(kp)

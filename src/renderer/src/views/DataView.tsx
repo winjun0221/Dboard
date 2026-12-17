@@ -1,6 +1,4 @@
-// 표 데이터 보기·고치기: 서버 쪽 정렬·조건·더 가져오기, 칸 고치기·행 추가·삭제(저장 전엔 표시만),
-// 되돌리기(Ctrl+Z·전부), 저장 전에 실행할 SQL 미리 보기 → 한 트랜잭션으로 저장.
-// 외래 키 따라가기, 고른 행으로 INSERT·UPDATE·DELETE 만들기, 행 세로 보기, 고른 칸 계산, 값 보기(바이너리·JSON)
+// Table data view: server-side sort/filter/paging, pending edits saved in one transaction
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -28,10 +26,10 @@ import { ResultChart } from '../components/ResultChart'
 import { saveTaskFlow } from '../components/TasksPanel'
 
 interface Pending {
-  /** 원래 행 → 열 → 새 값 */
+  /** Original row → column → new value */
   edits: Record<number, Record<number, Cell>>
   deleted: number[]
-  /** 새 행: 열 → 값 (없는 열은 DB 기본값) */
+  /** New row: column → value (missing columns use the DB default) */
   added: Record<number, Cell>[]
 }
 
@@ -44,7 +42,7 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
   target: TableRef
   objKind: ObjectKind
   active: boolean
-  /** 외래 키 따라가기로 열 때의 조건 (filterSeq가 바뀌면 다시 건다) */
+  /** Filter applied when opened by following a foreign key (re-applied when filterSeq changes) */
   initialFilter?: string
   filterSeq?: number
 }) {
@@ -67,9 +65,9 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
   const isOn = ws.connected.has(connId)
   const cols = useColumns(connId, target, isOn)
   const connReadOnly = conn?.readOnly === true
-  // ClickHouse는 행을 하나씩 고치지 못한다 (가져오기는 된다)
+  // ClickHouse cannot edit rows one by one (import still works)
   const noRowEdit = !features(d).editRows
-  // Redis·MongoDB: 조건은 DB 말(MongoDB 찾기 조건 객체, Redis는 없음), SQL 내보내기·가져오기 없음
+  // Redis/MongoDB: the filter uses the DB's own syntax; no SQL export/import
   const sqlDb = features(d).sql
   const readOnly = objKind === 'view' || connReadOnly || noRowEdit
   const changes = count(pending)
@@ -105,7 +103,6 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
     }
   }
 
-  // 외래 키 따라가기로 열렸거나 다시 불렸으면 그 조건으로
   useEffect(() => {
     if (filterSeq === undefined || filterSeq === lastSeq.current || !active) return
     lastSeq.current = filterSeq
@@ -114,7 +111,7 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterSeq, active])
 
-  // 처음 보일 때 읽는다 (다시 켰을 때 열려 있던 탭이 한꺼번에 연결하지 않게)
+  // Load on first display so restored tabs don't all connect at once
   useEffect(() => {
     if (active && !started.current) {
       started.current = true
@@ -123,7 +120,6 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active])
 
-  /** 바뀐 것을 버려도 되는지 */
   const discardOk = async () => {
     if (changes === 0) return true
     return ui.confirm({ title: t('저장하지 않은 변경'), message: t('저장하지 않은 변경 {n}건을 버릴까요?', { n: changes }), confirm: t('버리기'), danger: true })
@@ -166,7 +162,7 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
       const orig = base[r][c]
       change((p) => {
         const row = { ...(p.edits[r] ?? {}) }
-        // 원래 값으로 돌아오면 바뀐 것에서 뺀다
+        // Drop the edit when the value returns to the original
         if ((orig === null && v === null) || (orig !== null && v !== null && !isBin(orig) && cellText(orig) === cellText(v))) delete row[c]
         else row[c] = v
         const edits = { ...p.edits }
@@ -213,14 +209,14 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
     setUndo((u) => u.slice(0, -1))
   }
 
-  /** 원래 행의 키 값 (TableData.key 순서, rowid면 [rowid]) */
+  /** Original row's key values (TableData.key order; [rowid] for rowid) */
   const keyOf = (r: number): Cell[] => {
     if (!data) return []
     if (data.key.kind === 'rowid') return [data.rowids?.[r] ?? null]
     return data.key.columns.map((name) => base[r][data.columns.findIndex((c) => c.name === name)])
   }
 
-  /** 고른 행으로 INSERT·UPDATE·DELETE 문 만들어 복사 (값은 지금 화면의 값, 앞부분만 있는 바이너리는 뺌) */
+  /** Copy selected rows as INSERT/UPDATE/DELETE using displayed values; partial binaries are skipped */
   const copyAsSql = (rows: number[], op: 'insert' | 'update' | 'delete') => {
     if (!data) return
     const list = rows.filter((r) => r < base.length)
@@ -249,7 +245,6 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
     }
   }
 
-  /** 이 열을 쓰는 외래 키 (값 고르기) */
   const fkFor = (c: number) => {
     const name = columns[c]?.name
     return name ? fks.data?.find((f) => f.columns.includes(name)) : undefined
@@ -268,7 +263,6 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
     ))
   }
 
-  /** 외래 키 칸 → 참조하는 표를 그 값으로 걸러서 열기 */
   const followFk = (r: number, c: number) => {
     const name = columns[c]?.name
     return (fks.data ?? []).filter((f) => f.columns.includes(name)).map((f) => {
@@ -365,7 +359,7 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
 
   const doImport = () => ui.open((close) => <ImportDialog connId={connId} target={target} onClose={close} onDone={() => void load(true)} />)
 
-  // 값 보기·고치기: 바이너리는 전체를 불러와 16진수·이미지, 저장된 행이면 파일로 저장도
+  // Binary is loaded in full for hex/image view; saved rows can also be written to a file
   const editValue = (r: number, c: number) => {
     const v = cellAt(r, c)
     const col = columns[c]
@@ -394,7 +388,6 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
   const rowsOf = (sel: { r0: number; r1: number }) => Array.from({ length: sel.r1 - sel.r0 + 1 }, (_, i) => sel.r0 + i)
 
   const deleted = new Set(pending.deleted)
-  // 고른 칸 계산 (숫자만 합계·평균·최소·최대)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const stats = useMemo(() => selectionStats(sel, cellAt), [sel, pending, data])
   if (!conn) return null

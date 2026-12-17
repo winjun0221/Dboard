@@ -1,7 +1,7 @@
-// 자동 업데이트 (electron-updater, generic 방식): 업데이트 주소 폴더의 latest.yml을 보고 새 버전을 받아 둔다.
-// 받은 뒤에는 "다시 시작해서 설치" 또는 앱을 끌 때 조용히 설치된다.
-// 주소: 설치 파일에 박힌 주소(package.json build.publish → resources/app-update.yml, GitHub 릴리스).
-// 시험할 때만 환경 변수 DBOARD_UPDATE_URL로 바꿀 수 있다(예: npm run serve-updates의 http://127.0.0.1:8765/).
+// Auto update (electron-updater, generic provider): reads latest.yml in the update URL folder and downloads new versions
+// After download, installs on "restart and install" or silently when the app quits
+// URL: baked into the installer (package.json build.publish -> resources/app-update.yml, GitHub releases)
+// Only for testing, env var DBOARD_UPDATE_URL overrides it (e.g. http://127.0.0.1:8765/ from npm run serve-updates)
 import { app } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import fs from 'node:fs'
@@ -10,7 +10,6 @@ import type { UpdateStatus } from '../shared/types'
 import { t } from '../shared/i18n'
 import { errorMessage } from './errors'
 
-/** 아직 정하지 않은 기본 주소 (package.json build.publish의 자리 표시) */
 const PLACEHOLDER = 'example.invalid'
 const EVERY = 4 * 60 * 60 * 1000
 
@@ -25,7 +24,7 @@ let status: UpdateStatus = {
 }
 let timer: NodeJS.Timeout | undefined
 
-/** https는 어디든, http는 이 PC·사내망(사설 IP, 점 없는 서버 이름)만. 아이디·비밀번호가 든 주소는 거부 */
+/** https anywhere; http only for this PC or the intranet (private IP, dotless hostname). URLs with credentials are rejected */
 export function validUpdateUrl(u: string): boolean {
   let x: URL
   try {
@@ -49,11 +48,9 @@ function log(level: string, msg: unknown) {
     if (fs.existsSync(file) && fs.statSync(file).size > 1_000_000) fs.rmSync(file)
     fs.appendFileSync(file, `${new Date().toISOString()} ${level} ${msg instanceof Error ? msg.message : String(msg)}\n`)
   } catch {
-    // 기록 못 해도 그만
   }
 }
 
-/** 설치 파일에 박힌 기본 주소 (resources/app-update.yml의 url) */
 function defaultUrl(): string {
   try {
     const yml = fs.readFileSync(path.join(process.resourcesPath, 'app-update.yml'), 'utf8')
@@ -104,11 +101,10 @@ export async function check(): Promise<UpdateStatus> {
 export function install(): void {
   if (status.state !== 'ready') throw new Error(t('받아 둔 새 버전이 없어요'))
   log('info', t('설치하고 다시 시작: {version}', { version: String(status.newVersion) }))
-  // 조용히 설치하고(isSilent) 끝나면 다시 켠다(isForceRunAfter)
+  // Silent install (isSilent), relaunch when done (isForceRunAfter)
   setImmediate(() => autoUpdater.quitAndInstall(true, true))
 }
 
-/** 설정이 바뀌면(주소·자동 확인) 다시 맞춘다 */
 export function settingsChanged(): void {
   if (status.state === 'error' || status.state === 'latest') status = { ...status, state: 'idle', message: null }
   schedule()
@@ -132,7 +128,7 @@ export function initUpdater(getSettings: typeof settings): void {
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.allowDowngrade = false
-  autoUpdater.disableWebInstaller = true // 웹 설치 파일은 안 씀 (경고 끄기)
+  autoUpdater.disableWebInstaller = true // We don't use the web installer (silences a warning)
   autoUpdater.logger = {
     info: (m: unknown) => log('info', m),
     warn: (m: unknown) => log('warn', m),

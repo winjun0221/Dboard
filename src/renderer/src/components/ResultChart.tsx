@@ -1,6 +1,6 @@
-// 결과 차트: 쿼리 결과·표 데이터를 막대·선·원(도넛)·점 그래프로. 라이브러리 없이 SVG로 그린다.
-// 색은 순서가 정해진 범주 색(색각 이상·밝기 검사를 통과한 8색, styles.css --series-1~8)을 열 순서대로 — 돌려 쓰지 않고 8개까지.
-// 시리즈가 둘 이상이면 범례, 마우스를 올리면 값 풍선, 표로 돌아가는 단추가 있어서 색만으로 구별하지 않는다.
+// Result chart: bar, line, pie (donut) and scatter charts of query results or table data, drawn as SVG without a library
+// Colors are an ordered categorical palette (8 colors passing color-blind and lightness checks, styles.css --series-1..8) in column order, up to 8 with no reuse
+// Multiple series get a legend, hover shows a value tooltip, and a button returns to the table, so color is not the only cue
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { BarChart3, ChartLine, ChartPie, ChartScatter, Download } from 'lucide-react'
 import { isBin, type Cell, type ResultColumn } from '../../../shared/types'
@@ -20,7 +20,6 @@ const num = (v: Cell): number | null => {
 }
 const label = (v: Cell) => (v === null ? 'NULL' : isBin(v) ? '0x…' : String(v))
 
-/** 숫자 열: 값이 있는 칸의 90% 이상이 숫자 */
 export function numericColumns(rows: Cell[][], n: number): boolean[] {
   return Array.from({ length: n }, (_, c) => {
     let have = 0
@@ -34,7 +33,6 @@ export function numericColumns(rows: Cell[][], n: number): boolean[] {
   })
 }
 
-/** 눈금: 보기 좋은 간격 (1·2·5 × 10^n) */
 export function niceTicks(lo: number, hi: number, count = 5): number[] {
   if (lo === hi) {
     lo -= 1
@@ -59,7 +57,7 @@ export function ResultChart({ columns, rows, name }: { columns: ResultColumn[]; 
   const svgRef = useRef<SVGSVGElement>(null)
   const [size, setSize] = useState({ w: 800, h: 360 })
   const numeric = useMemo(() => numericColumns(rows, columns.length), [rows, columns.length])
-  // 처음 고르기: x = 처음 나오는 숫자 아닌 열(없으면 첫 열), y = 나머지 숫자 열 (8개까지)
+  // Initial pick: x = first non-numeric column (else first column), y = remaining numeric columns (up to 8)
   const firstX = Math.max(0, numeric.findIndex((n) => !n))
   const [kind, setKind] = useState<ChartKind>('bar')
   const [x, setX] = useState(firstX)
@@ -101,7 +99,7 @@ export function ResultChart({ columns, rows, name }: { columns: ResultColumn[]; 
     const svg = svgRef.current
     if (!svg) return
     try {
-      // CSS 변수를 실제 색으로 바꿔 그림 하나로
+      // Inline CSS variables as real colors so the image stands alone
       const clone = svg.cloneNode(true) as SVGSVGElement
       const cs = getComputedStyle(svg)
       const text = new XMLSerializer().serializeToString(clone).replace(/var\((--[\w-]+)\)/g, (_m, v: string) => cs.getPropertyValue(v).trim() || '#888')
@@ -130,7 +128,7 @@ export function ResultChart({ columns, rows, name }: { columns: ResultColumn[]; 
 
   const toggleY = (i: number) => setYs((cur) => (cur.includes(i) ? cur.filter((v) => v !== i) : [...cur, i].slice(-MAX_SERIES)))
 
-  // 원: 첫 시리즈를 큰 순서로, 9번째부터는 "기타"
+  // Pie: first series sorted descending, from the 9th slice on grouped as "Other"
   const pie = useMemo(() => {
     if (kind !== 'pie' || !series.length) return []
     const items = data.map((r) => ({ name: label(r[x]), v: Math.max(0, num(r[series[0]]) ?? 0) })).filter((p) => p.v > 0).sort((a, b) => b.v - a.v)
@@ -243,7 +241,6 @@ export function ResultChart({ columns, rows, name }: { columns: ResultColumn[]; 
                     const top = yAt(Math.max(v, 0))
                     const h = Math.abs(yAt(v) - yAt(0))
                     const rr = Math.min(4, bw / 2, h)
-                    // 끝(값 쪽)만 둥글게, 기준선 쪽은 각지게
                     const d = v >= 0
                       ? `M ${bx} ${top + h} V ${top + rr} Q ${bx} ${top} ${bx + rr} ${top} H ${bx + bw - rr} Q ${bx + bw} ${top} ${bx + bw} ${top + rr} V ${top + h} Z`
                       : `M ${bx} ${top} V ${top + h - rr} Q ${bx} ${top + h} ${bx + rr} ${top + h} H ${bx + bw - rr} Q ${bx + bw} ${top + h} ${bx + bw} ${top + h - rr} V ${top} Z`

@@ -1,12 +1,10 @@
-// DB 종류 로고: simple-icons 16.39.0 (CC0-1.0, https://simpleicons.org)의 SVG 경로·브랜드 색을 그대로 옮김.
-// 로고는 각 회사·재단의 상표다 (그 DB에 붙는 접속이라는 표시로만 쓴다). Oracle·SQL Server는 simple-icons에 없어서 글자 배지로 둔다.
-// 다시 만들기: simple-icons 꾸러미의 icons/<slug>.svg에서 d를, data/simple-icons.json에서 hex를
+// DB logos: SVG paths and brand colors copied as-is from simple-icons 16.39.0 (CC0-1.0, https://simpleicons.org)
+// Logos are trademarks of their owners, used only to mark which DB a connection is for. Oracle and SQL Server are not in simple-icons, so they use text badges
+// To regenerate: d from icons/<slug>.svg and hex from data/simple-icons.json in the simple-icons package
 import type { DriverKind } from '../../../shared/types'
 
 export interface DbLogo {
-  /** 24×24 SVG 경로 */
   path: string
-  /** 브랜드 색 (#없이) */
   hex: string
 }
 

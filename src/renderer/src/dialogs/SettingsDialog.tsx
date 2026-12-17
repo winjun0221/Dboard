@@ -8,7 +8,7 @@ import { api, errorText, useUpdateStatus } from '../api'
 import { useUi } from '../ui'
 import { t } from '../i18n'
 
-// 언어 이름은 그 언어로 쓴다
+// Language names are written in their own language
 const KOREAN = '한국어' // i18n-ignore
 
 export function SettingsDialog({ initial, initialTab, onClose }: { initial: AppSettings; initialTab?: 'general' | 'editor' | 'security' | 'about'; onClose: () => void }) {

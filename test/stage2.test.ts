@@ -1,4 +1,3 @@
-// 2단계: 표 설계(ALTER·새 표·SQLite 다시 만들기)·이름 바꾸기·비우기·지우기 (SQLite. 서버 DB는 stage2-servers.test.ts)
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -106,11 +105,10 @@ describe('table design (sqlite)', () => {
     expect(d.indexes.some((i) => i.unique && i.columns[0] === 'code')).toBe(true)
     expect(d.triggers?.length).toBe(1)
     expect(await rows('SELECT id, title, qty FROM items ORDER BY id')).toEqual([[1, 'a', 3], [2, 'b', 5]])
-    // 이름이 바뀐 표를 뷰·트리거가 따라간다
+    // Views and triggers follow the renamed table
     expect(await rows('SELECT COUNT(*) FROM item_view')).toEqual([[2]])
     await (await session()).run("INSERT INTO items (parent_id, title, qty, code) VALUES (1, 'c', 1, 'c3')", 1)
     expect(await rows('SELECT COUNT(*) FROM log')).toEqual([[3]])
-    // UNIQUE는 그대로 지켜진다
     await expect((await session()).run("INSERT INTO items (code) VALUES ('c1')", 1)).rejects.toThrow()
   })
 
@@ -151,7 +149,6 @@ describe('table design (sqlite)', () => {
     const after = clone(before)
     after.columns[1].nullable = false
     expect(() => designSql('sqlite', W, before, after)).toThrow(/CHECK/)
-    // ALTER로 되는 바뀜은 그대로 된다
     const add = clone(before)
     add.columns.push({ name: 'c', type: 'INT', nullable: true, default: '', autoIncrement: false, comment: '', generated: false, orig: null })
     await apply(before, add)
@@ -185,7 +182,7 @@ describe('table design (sqlite)', () => {
     await runStatements(s, 'sqlite', objectSql('sqlite', ref('item_view'), 'view', 'drop'))
     expect(await rows("SELECT COUNT(*) FROM sqlite_master WHERE name = 'item_view'")).toEqual([[0]])
     expect(() => objectSql('sqlite', ref('item_view'), 'view', 'rename', 'v2')).toThrow()
-    // 실패하면 몇 번째 문장인지 알려 주고 되돌린다
+    // On failure, report which statement failed and roll back
     await expect(runStatements(s, 'sqlite', ['BEGIN', 'DROP TABLE log2', 'DROP TABLE nope', 'COMMIT'])).rejects.toThrow(/3/)
     expect(await rows("SELECT COUNT(*) FROM sqlite_master WHERE name = 'log2'")).toEqual([[1]])
   })

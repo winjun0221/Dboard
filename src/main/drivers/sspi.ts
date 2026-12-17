@@ -1,8 +1,6 @@
-// SQL Server "Windows 인증": 지금 Windows에 로그인한 계정으로 비밀번호 없이 (SSPI Negotiate = Kerberos, 안 되면 NTLM).
-// Windows 보안 함수는 kerberos 패키지의 네이티브 파일(kerberos.node, N-API)로 부른다 — JS 부분은 묶지 않고 파일만 설치본 resources/native에 넣는다.
-// tedious는 SSPI를 모르므로 'ntlm' 길을 타게 하고 두 곳을 이 연결에서만 바꾼다:
-//  1) LOGIN7 패킷의 SSPI 칸: NTLM 협상 메시지 대신 Windows가 만든 첫 토큰
-//  2) 서버가 SSPI 토큰을 보내면: 비밀번호로 NTLM 응답을 만드는 대신 Windows에 다음 단계를 물어 보냄
+// SQL Server Windows authentication: signs in as the current Windows account without a password (SSPI Negotiate = Kerberos, falling back to NTLM)
+// Windows security functions are called through the kerberos package's native file kerberos.node (N-API); only that file ships, in resources/native
+// tedious doesn't know SSPI, so it takes the 'ntlm' path and two spots are patched for this connection only: the LOGIN7 SSPI field gets Windows's first token, and server SSPI tokens are answered by asking Windows for the next step
 import { once } from 'node:events'
 import path from 'node:path'
 import type { Connection } from 'tedious'
@@ -18,11 +16,11 @@ interface NativeClient {
 interface Binding {
   initializeClient(service: string, options: { mechOID: number }, cb: (err: Error | null, c: NativeClient) => void): void
 }
-/** kerberos 패키지: GSS_MECH_OID_SPNEGO → Windows "Negotiate" 패키지 */
+/** kerberos package: GSS_MECH_OID_SPNEGO → Windows Negotiate package */
 const MECH_SPNEGO = 6
 
 let bindingPath: string | null = null
-/** kerberos.node 위치 (main.ts: 설치본은 resources/native, 개발은 node_modules) */
+/** Location of kerberos.node (installed: resources/native, dev: node_modules); set by main.ts */
 export function setSspiBindingPath(p: string | null) {
   bindingPath = p
 }
@@ -38,13 +36,11 @@ function load(): Binding {
 }
 
 export interface SspiLogin {
-  /** LOGIN7에 넣을 첫 토큰 */
   first: Buffer
-  /** 서버가 보낸 토큰 → 다음 토큰 */
   step(challenge: Buffer): Promise<Buffer>
 }
 
-/** Windows 보안 문맥 시작. spn = MSSQLSvc/호스트:포트 (Kerberos가 이 이름을 못 찾으면 Negotiate가 NTLM으로) */
+/** Starts a Windows security context. spn = MSSQLSvc/host:port (if Kerberos can't find this name, Negotiate falls back to NTLM) */
 export async function startSspi(spn: string): Promise<SspiLogin> {
   const b = load()
   const client = await new Promise<NativeClient>((ok, no) => b.initializeClient(spn, { mechOID: MECH_SPNEGO }, (e, c) => (e ? no(e) : ok(c))))
@@ -55,7 +51,7 @@ export async function startSspi(spn: string): Promise<SspiLogin> {
   return { first, step }
 }
 
-// ── LOGIN7 SSPI 칸 바꾸기: Login7Payload.sspi에 setter를 걸고, 이 연결이 LOGIN7을 만드는 동안(동기)만 바꾼다 ──
+// LOGIN7 SSPI field swap: a setter on Login7Payload.sspi, active only (synchronously) while this connection builds LOGIN7
 const SLOT = Symbol('sspi')
 let activeToken: Buffer | null = null
 let installed = false
@@ -73,7 +69,7 @@ function installSetter() {
   })
 }
 
-/** 서버 응답 맨 앞의 SSPI 토큰(0xED + 길이 2바이트)을 떼어 낸다 — tedious는 이것을 NTLM 모양으로 읽으려다 짧은 토큰에서 실패한다 */
+/** Strips the leading SSPI token (0xED + 2-byte length) from the server response; tedious would parse it as NTLM and fail on short tokens */
 export function takeSspiToken(buf: Buffer): { token: Buffer | null; rest: Buffer } {
   if (buf.length >= 3 && buf[0] === 0xed) {
     const len = buf.readUInt16LE(1)
@@ -104,7 +100,7 @@ async function abortRace<T>(signal: AbortSignal, fn: (aborted: Promise<never>) =
   }
 }
 
-/** 이 tedious 연결이 SSPI로 로그인하게 한다 (authentication은 { type: 'ntlm' }로 만들 것) */
+/** Makes this tedious connection log in via SSPI (build authentication as { type: 'ntlm' }) */
 export function useSspi(conn: Connection, login: SspiLogin) {
   installSetter()
   const c = conn as unknown as Internal

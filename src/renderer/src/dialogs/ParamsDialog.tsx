@@ -1,4 +1,4 @@
-// 쿼리 변수(:이름, ${이름}) 값 넣기. 값은 SQL에 그대로 들어간다 (글자는 따옴표까지)
+// Values for query variables (:name, ${name}). Values go into the SQL verbatim (strings need their own quotes)
 import { useState } from 'react'
 import { Variable } from 'lucide-react'
 import { Dialog } from '../components/Dialog'

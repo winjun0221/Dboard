@@ -1,15 +1,15 @@
-// 작업 예약: 매일 몇 시 · 매주 무슨 요일 몇 시 · 몇 분마다. 다음 실행 때를 계산한다 (이 PC 시간 기준)
+// Task schedule: daily, weekly or every N minutes; computes the next run (local time)
 import { t, tk } from './i18n'
 
 export interface TaskSchedule {
   kind: 'off' | 'daily' | 'weekly' | 'interval'
-  /** HH:MM (daily·weekly) */
+  /** HH:MM (daily, weekly) */
   time: string
-  /** 0 = 일요일 … 6 = 토요일 (weekly) */
+  /** 0 = Sunday ... 6 = Saturday (weekly) */
   days: number[]
-  /** interval: 분 (5 ~ 1440) */
+  /** Minutes (5 to 1440), interval only */
   minutes: number
-  /** 앱이 꺼져 있던 동안 놓친 실행을 켤 때 한 번 */
+  /** Run once on startup for runs missed while the app was off */
   catchUp: boolean
 }
 
@@ -22,7 +22,7 @@ const hm = (s: string): [number, number] => {
   return [h, mm]
 }
 
-/** after 다음(같은 때는 빼고)의 실행 때. 예약이 없으면 null. unit = 1분의 ms (시험만 줄인다) */
+/** Next run after `after` (equal time excluded); null if unscheduled. unit = ms per minute (only tests shorten it) */
 export function nextRun(s: TaskSchedule | undefined, after: Date, unit = 60_000): Date | null {
   if (!s || s.kind === 'off') return null
   if (s.kind === 'interval') return new Date(after.getTime() + Math.max(5, Math.min(1440, s.minutes || 60)) * unit)
@@ -38,7 +38,6 @@ export function nextRun(s: TaskSchedule | undefined, after: Date, unit = 60_000)
 
 const DAY = [tk('일'), tk('월'), tk('화'), tk('수'), tk('목'), tk('금'), tk('토')]
 
-/** 화면 글: "매일 09:00", "매주 월·수·금 18:30", "30분마다" */
 export function describeSchedule(s: TaskSchedule | undefined): string {
   if (!s || s.kind === 'off') return ''
   if (s.kind === 'interval') return s.minutes % 60 === 0 ? t('{n}시간마다', { n: s.minutes / 60 }) : t('{n}분마다', { n: s.minutes })

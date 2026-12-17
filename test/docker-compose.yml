@@ -1,5 +1,5 @@
-# 시험용 DB 서버 (이 PC 안에서만: 127.0.0.1에만 열림). 비밀번호는 시험 전용 값이다.
-# 사용: npm run test:db   (올리기 → 테스트 → 그대로 둠, 끄려면 docker compose -f test/docker-compose.yml down)
+# Local test DB servers, bound to 127.0.0.1 only. Passwords are test-only values
+# npm run test:db leaves them running; stop with: docker compose -f test/docker-compose.yml down
 name: dboard-test
 services:
   mysql:
@@ -106,10 +106,10 @@ services:
       interval: 3s
       timeout: 5s
       retries: 60
-  # SSH 터널 시험: 이 서버를 거쳐 postgres(같은 Docker 망 안의 이름)로 붙는다
+  # SSH tunnel tests: reach postgres (Docker network name) through this server
   sshd:
     build: ./sshd
     ports: ["127.0.0.1:22221:22"]
-  # 여러 단계 SSH 시험: 이 PC → sshd → sshd2(밖으로 안 열림, sshd를 거쳐야만 닿음) → postgres
+  # Multi-hop SSH tests: this PC → sshd → sshd2 (not exposed, only via sshd) → postgres
   sshd2:
     build: ./sshd

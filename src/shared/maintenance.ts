@@ -1,18 +1,18 @@
-// 표 유지 보수: DB마다 통계 갱신·공간 정리·검사·인덱스 다시 만들기 문장. 화면(미리 보기)과 메인(실행)이 같이 쓴다
+// Table maintenance statements per DB (stats refresh, space reclaim, check, reindex), shared by renderer (preview) and main (execution)
 import { literal, qualify, quoteIdent } from './dialect'
 import { tk } from './i18n'
 import type { Dialect, TableRef } from './types'
 
 export interface MaintOp {
   id: string
-  /** 화면 글 (번역 키) */
+  /** UI text (translation key) */
   label: string
   desc: string
-  /** 데이터·구조·통계를 바꾼다 (읽기 전용 접속에서는 못 함). 검사만 하는 것은 false */
+  /** Changes data, structure or statistics (not allowed on read-only connections); false for check-only */
   changes: boolean
-  /** 표를 오래 잠가서 다른 작업을 막을 수 있다 */
+  /** May lock the table for a long time and block other work */
   heavy?: boolean
-  /** 표 하나가 아니라 DB 전체에 한다 */
+  /** Applies to the whole DB, not one table */
   wholeDb?: boolean
 }
 
@@ -62,13 +62,13 @@ const OPS: Partial<Record<Dialect, MaintOp[]>> = {
 
 export const maintenanceOps = (d: Dialect): MaintOp[] => OPS[d] ?? []
 
-/** Firebird: 표의 인덱스마다 문장 하나 (userOnly = 기본 키·외래 키·UNIQUE 제약 인덱스는 빼고 — 끌 수 없다) */
+/** Firebird: one statement per index (userOnly skips PK/FK/UNIQUE-constraint indexes, which cannot be deactivated) */
 function fbIndexLoop(table: string, head: string, tail: string, userOnly: boolean): string {
   const cons = userOnly ? ' AND NOT EXISTS (SELECT 1 FROM RDB$RELATION_CONSTRAINTS c WHERE c.RDB$INDEX_NAME = i.RDB$INDEX_NAME)' : ''
   return `EXECUTE BLOCK AS DECLARE n VARCHAR(63); BEGIN FOR SELECT TRIM(i.RDB$INDEX_NAME) FROM RDB$INDICES i WHERE i.RDB$RELATION_NAME = ${literal('firebird', table)}${cons} INTO :n DO EXECUTE STATEMENT '${head} "' || REPLACE(n, '"', '""') || '"${tail ? ' ' + tail : ''}'; END`
 }
 
-/** 문장들 (Oracle 인덱스 다시 만들기는 PL/SQL 블록 하나) */
+/** Statements (Oracle reindex is a single PL/SQL block) */
 export function maintenanceSql(d: Dialect, ref: TableRef, id: string): string[] {
   const t = qualify(d, ref)
   switch (`${d}.${id}`) {

@@ -1,5 +1,4 @@
-// 개발 실행: 화면은 Vite 개발 서버(고치면 바로 반영), 메인 프로세스는 esbuild watch(고치면 앱 다시 시작)
-// 사용: npm run dev
+// Dev run: Vite dev server for the UI, esbuild watch for the main process (restarts the app on change)
 import { spawn } from 'node:child_process'
 import { context } from 'esbuild'
 import { createServer } from 'vite'

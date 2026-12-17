@@ -1,7 +1,7 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 
-/** 개발 서버(npm run dev)에서만 CSP를 푼다: React 새로고침 기능이 인라인 스크립트와 ws 연결을 쓰기 때문 */
+/** Relax the CSP only on the dev server: React refresh needs inline scripts and a ws connection */
 function devCsp(): Plugin {
   return {
     name: 'dev-csp',
@@ -10,10 +10,10 @@ function devCsp(): Plugin {
   }
 }
 
-// 화면(renderer)만 Vite로 묶는다. 메인 프로세스·preload·SQLite 작업 스레드는 esbuild(scripts/build-main.mjs).
+// Vite bundles only the renderer; main, preload and the SQLite worker use esbuild (scripts/build-main.mjs)
 export default defineConfig({
   root: 'src/renderer',
-  base: './', // file://로 열리므로 상대 경로
+  base: './', // Relative path because it is opened via file://
   plugins: [react(), devCsp()],
   build: {
     outDir: '../../dist/renderer',
@@ -25,7 +25,7 @@ export default defineConfig({
     root: '.',
     include: ['test/**/*.test.ts'],
     environment: 'node',
-    // 실제 DB 서버(Docker)에 붙는 테스트가 있어서 느린 PC·서버에서도 넉넉하게
+    // Some tests hit real DB servers (Docker), so allow generous timeouts on slow machines
     testTimeout: 60_000,
     hookTimeout: 120_000,
   },

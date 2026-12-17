@@ -1,5 +1,5 @@
-// DuckDB 엔진 받기: DuckDB는 네이티브 파일이 커서 설치 파일에 넣지 않고, 처음 쓸 때 한 번 받는다 (사용자 결정).
-// 받는 곳(npm 레지스트리)·크기를 보여 주고, 받는 동안 진행 막대. 대화 상자라 useWs 금지
+// Fetch the DuckDB engine: its native files are large, so it is not bundled and is downloaded once on first use (user decision)
+// Shows the source (npm registry) and size, with a progress bar while downloading. Dialog, so no useWs
 import { useEffect, useState } from 'react'
 import { CircleCheck, HardDriveDownload } from 'lucide-react'
 import type { EngineStatus } from '../../../shared/types'
@@ -19,7 +19,7 @@ export function EngineDialog({ onDone }: { onDone: (ok: boolean) => void }) {
     let alive = true
     const tick = () => void api.engineStatus().then((s) => alive && setSt(s)).catch(() => undefined)
     tick()
-    // 받는 동안만 자주 물어본다
+    // Poll often only while downloading
     const timer = window.setInterval(tick, busy ? 250 : 2000)
     return () => {
       alive = false
@@ -36,7 +36,7 @@ export function EngineDialog({ onDone }: { onDone: (ok: boolean) => void }) {
     } catch (e) {
       setError(errorText(e))
       setBusy(false)
-      // 대화 상자는 닫지 않고 오류를 보여 준다
+      // Keep the dialog open and show the error
       throw e
     }
   }
@@ -66,7 +66,6 @@ export function EngineDialog({ onDone }: { onDone: (ok: boolean) => void }) {
   )
 }
 
-/** DuckDB 접속 전에: 엔진이 없으면 받기 창을 띄우고, 받았으면 true */
 export async function ensureDuckdbEngine(ui: Ui): Promise<boolean> {
   const st = await api.engineStatus()
   if (st.installed) return true

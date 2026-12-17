@@ -1,4 +1,3 @@
-// 3-1단계: ER 모델 · 스키마 비교 · 데이터 옮기기 · 타입 바꾸기 (SQLite. 서버 DB는 stage3-servers.test.ts)
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -62,7 +61,6 @@ describe('stage 3-1 (sqlite)', () => {
     const sizes = new Map(er.tables.map((x) => [x.name, boxSize(x, visibleColumns(x, undefined, 'all'), (s) => s.length * 7)]))
     const pos = autoLayout(er, sizes)
     expect(pos.get('parent')!.x).toBeLessThan(pos.get('child')!.x)
-    // 이어지지 않은 표는 아래쪽
     expect(pos.get('lonely')!.y).toBeGreaterThan(pos.get('parent')!.y)
   })
 
@@ -76,7 +74,7 @@ describe('stage 3-1 (sqlite)', () => {
     expect(by.parent.changes.join('\n')).toMatch(/extra/)
     expect(by.only_b.status).toBe('target')
     expect(by.v.status).toBe('source')
-    // 새 표는 부모가 먼저
+    // New tables: parent first
     const names = r.items.map((x) => x.name)
     expect(names.indexOf('parent')).toBeGreaterThan(-1)
     await run('b', r.items.filter((x) => x.status === 'source' || x.status === 'changed').flatMap((x) => x.statements))

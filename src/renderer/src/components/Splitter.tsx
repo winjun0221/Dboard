@@ -1,4 +1,4 @@
-// 칸 사이 경계: 드래그로 크기 조절, 더블클릭이면 처음 크기. 크기는 localStorage에 기억(PC마다)
+// Boundary between panes: drag to resize, double-click to reset. Size is remembered in localStorage (per PC)
 import { useCallback, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { t } from '../i18n'
 
@@ -13,7 +13,6 @@ function load(key: string, fallback: number): number {
   }
 }
 
-/** [크기, 바꾸기, 처음 크기로] */
 export function usePaneSize(key: string, fallback: number) {
   const [size, setSize] = useState(() => load(key, fallback))
   const set = useCallback((v: number) => {
@@ -21,7 +20,6 @@ export function usePaneSize(key: string, fallback: number) {
     try {
       localStorage.setItem(KEY(key), String(Math.round(v * 10) / 10))
     } catch {
-      // 기억 못 해도 지금 크기는 바뀐다
     }
   }, [key])
   const reset = useCallback(() => {
@@ -29,7 +27,6 @@ export function usePaneSize(key: string, fallback: number) {
     try {
       localStorage.removeItem(KEY(key))
     } catch {
-      // 무시
     }
   }, [key, fallback])
   return [size, set, reset] as const
@@ -37,13 +34,13 @@ export function usePaneSize(key: string, fallback: number) {
 
 export const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(Math.max(min, max), v))
 
-/** dir: 'col' = 좌우로 끄는 세로 경계, 'row' = 위아래로 끄는 가로 경계. onDrag는 마우스 위치(clientX, clientY)를 받는다 */
+/** dir: 'col' = vertical divider dragged left/right, 'row' = horizontal divider dragged up/down. onDrag receives mouse position (clientX, clientY) */
 export function Splitter({ dir, onDrag, onReset }: { dir: 'col' | 'row'; onDrag: (x: number, y: number) => void; onReset: () => void }) {
   const start = (e: ReactMouseEvent) => {
     if (e.button !== 0) return
     e.preventDefault()
     const cls = dir === 'col' ? 'resizing-col' : 'resizing-row'
-    // 왼쪽 버튼이 눌린 움직임만 (다른 입력이 섞여도 크기가 튀지 않게). 창 밖에서 놓쳐도 포커스를 잃으면 끝
+    // Only moves with the left button down (other input does not make the size jump); losing focus ends the drag if the mouse-up was missed outside the window
     const move = (ev: MouseEvent) => {
       if ((ev.buttons & 1) === 1) onDrag(ev.clientX, ev.clientY)
     }

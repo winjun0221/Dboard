@@ -1,5 +1,4 @@
-// 표 유지 보수: DB에 맞는 작업(통계 갱신·정리·검사·인덱스 다시 만들기)을 골라 실행하고 결과(검사 결과 표 등)를 보여 준다.
-// 대화 상자라 useWs 금지: 접속은 props로
+// Table maintenance: pick a DB-specific operation (update statistics, vacuum, check, rebuild indexes), run it and show results (e.g. check output table). Dialog, so no useWs: connections via props
 import { useMemo, useState } from 'react'
 import { CircleAlert, CircleCheck, LoaderCircle, Square, TriangleAlert, Wrench } from 'lucide-react'
 import { maintenanceOps, maintenanceSql } from '../../../shared/maintenance'

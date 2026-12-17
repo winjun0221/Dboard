@@ -1,5 +1,5 @@
-// 옆 칸 "작업" 탭: 저장한 작업(내보내기·덤프·데이터 옮기기·데이터 비교) 목록 — 실행·이름 바꾸기·지우기, 마지막 실행 결과.
-// 작업은 각 대화 상자의 "작업으로 저장"으로 만든다 (saveTaskFlow)
+// Side panel "Tasks" tab: saved tasks (export, dump, data transfer, data compare) with run, rename, delete, and last result.
+// Tasks are created via "Save as task" in each dialog (saveTaskFlow)
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlarmClock, ArrowRightLeft, CircleAlert, CircleCheck, DatabaseBackup, Download, GitCompareArrows, ListChecks, LoaderCircle, PenLine, Play, Square, Trash2 } from 'lucide-react'
@@ -15,7 +15,6 @@ import { t, tk } from '../i18n'
 const ICON = { export: Download, dump: DatabaseBackup, transfer: ArrowRightLeft, compare: GitCompareArrows }
 const KIND: Record<TaskKind, string> = { export: tk('내보내기'), dump: tk('SQL 덤프'), transfer: tk('데이터 옮기기'), compare: tk('데이터 비교') }
 
-/** 작업 이름을 묻고(파일을 쓰는 작업은 파일도 고르고) 저장 */
 export async function saveTaskFlow(ui: Ui, draft: Omit<SavedTask, 'id' | 'name'>, defaultName: string, file?: { ext: string; set: (path: string) => Omit<SavedTask, 'id' | 'name'> }): Promise<void> {
   const name = await new Promise<string | null>((resolve) => {
     ui.open((close) => <RenameDialog title={t('작업으로 저장')} label={t('작업 이름')} current={defaultName} allowSame submitLabel={file ? t('다음') : t('저장')} onClose={() => { resolve(null); close() }} onSubmit={(v) => { resolve(v); close() }} />)
@@ -41,13 +40,12 @@ export function TasksPanel() {
   const ws = useWs()
   const ui = useUi()
   const qc = useQueryClient()
-  // 예약 실행 결과도 보이게 15초마다 다시 읽는다
   const tasks = useQuery({ queryKey: ['tasks'], queryFn: () => api.listTasks(), refetchInterval: 15_000 })
   const [running, setRunning] = useState<{ id: string; key: string } | null>(null)
   const refresh = () => void qc.invalidateQueries({ queryKey: ['tasks'] })
 
   const run = async (x: SavedTask) => {
-    // 쓰는 접속을 먼저 연결 (저장하지 않은 비밀번호는 물어봄)
+    // Connect the connections it uses first (asks for unsaved passwords)
     for (const id of taskConns(x)) {
       if (!ws.conn(id)) return ui.notify(t('작업이 쓰는 접속이 지워졌어요'), 'error')
       if (!(await ws.ensureConnected(id))) return
@@ -151,7 +149,6 @@ export function TasksPanel() {
 
 const DAYS = [tk('일'), tk('월'), tk('화'), tk('수'), tk('목'), tk('금'), tk('토')]
 
-/** 작업 예약: 안 함 · 매일 · 매주(요일) · 몇 분마다 */
 function ScheduleDialog({ task, onClose, onSave }: { task: SavedTask; onClose: () => void; onSave: (s: TaskSchedule) => void }) {
   const [s, setS] = useState<TaskSchedule>(task.schedule ?? NO_SCHEDULE)
   const set = (p: Partial<TaskSchedule>) => setS((x) => ({ ...x, ...p }))

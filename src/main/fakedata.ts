@@ -1,12 +1,12 @@
-// 시험용 가짜 데이터 넣기: 외래 키 후보 값·순번 시작 값을 DB에서 읽고(FakeContext), shared/fakedata의 generateRows로 만든 행을 한 트랜잭션에 넣는다.
-// Electron을 쓰지 않는다 (vitest에서 그대로 시험)
+// Inserts fake test data: reads FK candidate values and sequence start values from the DB (FakeContext), then inserts rows built by generateRows in shared/fakedata in one transaction
+// No Electron (vitest tests it directly)
 import { qualify, quoteIdent } from '../shared/dialect'
 import { generateRows, type FakeContext, type FakeSpec } from '../shared/fakedata'
 import { t } from '../shared/i18n'
 import type { Cell, Dialect, TableRef } from '../shared/types'
 import type { DriverModule, Session } from './drivers/base'
 
-/** 외래 키마다 참조 값을 이만큼까지 (그중에서 고른다) */
+/** Max referenced values read per foreign key (rows pick from these) */
 const FK_LIMIT = 5000
 
 const limit = (d: Dialect, sql: string, n: number) => (d === 'mssql' ? sql.replace(/^SELECT DISTINCT /, `SELECT DISTINCT TOP (${n}) `) : d === 'oracle' || d === 'firebird' ? `${sql} FETCH FIRST ${n} ROWS ONLY` : `${sql} LIMIT ${n}`)
@@ -38,13 +38,12 @@ export async function fakeContext(mod: DriverModule, s: Session, ref: TableRef, 
   return ctx
 }
 
-/** 미리 보기: 처음 몇 행 (넣지 않음) */
 export async function previewFake(mod: DriverModule, s: Session, ref: TableRef, spec: FakeSpec, n = 10): Promise<{ columns: string[]; rows: Cell[][] }> {
   const ctx = await fakeContext(mod, s, ref, spec)
   return { columns: spec.columns.filter((c) => c.kind !== 'skip').map((c) => c.column), rows: generateRows(mod.dialect, { ...spec }, ctx, 0, Math.min(n, spec.rows)) }
 }
 
-/** 넣기 (한 트랜잭션). 넣은 행 수 */
+/** One transaction; returns the number of rows inserted */
 export async function insertFake(mod: DriverModule, s: Session, ref: TableRef, spec: FakeSpec, isCancelled: () => boolean): Promise<number> {
   const d = mod.dialect
   const cols = spec.columns.filter((c) => c.kind !== 'skip').map((c) => c.column)

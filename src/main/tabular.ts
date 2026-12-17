@@ -1,4 +1,4 @@
-// 가져오기 파일 읽기: 엑셀(xlsx)·JSON → 머리글 + 글 행. CSV는 ops.readCsv
+// Import file reader: Excel (xlsx) and JSON -> headers + text rows. CSV is ops.readCsv
 import { strFromU8, unzipSync } from 'fflate'
 import { decodeText, detectEncoding } from '../shared/csv'
 import { t } from '../shared/i18n'
@@ -6,7 +6,6 @@ import { t } from '../shared/i18n'
 export interface Table {
   headers: string[]
   rows: string[][]
-  /** 엑셀 시트 이름들 */
   sheets?: string[]
 }
 
@@ -16,10 +15,9 @@ const unxml = (s: string) => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e: stri
   return ENT[e] ?? m
 })
 const attr = (tag: string, name: string) => new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1]
-/** <t> 조각들을 이어 붙인 글 (서식이 섞인 글은 <r><t>…</t></r> 여러 개) */
+/** Concatenated <t> pieces (rich text is several <r><t>...</t></r>) */
 const texts = (xml: string) => [...xml.matchAll(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g)].map((m) => unxml(m[1])).join('')
 
-/** A1의 열 글자 → 0부터 */
 function colIndex(ref: string): number {
   let n = 0
   for (const ch of ref) {
@@ -31,7 +29,6 @@ function colIndex(ref: string): number {
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
-/** 엑셀 날짜 일련번호 → 글 (1900 체계) */
 function excelDate(v: number): string {
   const d = new Date(Date.UTC(1899, 11, 30) + Math.round(v * 86400000))
   const date = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`
@@ -57,7 +54,7 @@ export function readXlsx(bytes: Uint8Array, sheet: number, header: boolean): Tab
   let target = rels.get(pick.rid) ?? 'worksheets/sheet1.xml'
   target = target.startsWith('/') ? target.slice(1) : 'xl/' + target.replace(/^\.\//, '')
   const shared = [...get('xl/sharedStrings.xml').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => texts(m[1]))
-  // 날짜 서식인 칸 모양(s) 찾기
+  // Find cell styles (s) that are date formats
   const styles = get('xl/styles.xml')
   const custom = new Map([...styles.matchAll(/<numFmt\b[^>]*>/g)].map((m) => [Number(attr(m[0], 'numFmtId')), attr(m[0], 'formatCode') ?? '']))
   const xfs = /<cellXfs[^>]*>([\s\S]*?)<\/cellXfs>/.exec(styles)?.[1] ?? ''
@@ -106,7 +103,7 @@ function withHeader(all: string[][], header: boolean, sheets?: string[]): Table 
 
 const cellText = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v))
 
-/** JSON: 객체 배열(열 = 키들) · 배열의 배열 · 배열 하나를 담은 객체({"data": [...]}) */
+/** JSON: array of objects (columns = keys), array of arrays, or an object holding one array ({"data": [...]}) */
 export function readJson(bytes: Uint8Array, header: boolean): Table {
   let data: unknown
   try {

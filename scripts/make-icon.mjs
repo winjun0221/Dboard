@@ -1,5 +1,5 @@
-// build/icon.svg → build/icon.png (1024px, 투명 배경). 설치 파일·exe 아이콘은 electron-builder가 이 PNG로 .ico를 만든다.
-// 사용: npx electron scripts/make-icon.mjs
+// build/icon.svg to build/icon.png (1024px, transparent); electron-builder derives the .ico from this PNG
+// Usage: npx electron scripts/make-icon.mjs
 import { app, BrowserWindow } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'

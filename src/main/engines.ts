@@ -1,6 +1,6 @@
-// 처음 쓸 때 내려받는 DB 엔진 (지금은 DuckDB 하나 — 네이티브 파일이 커서 설치 파일에 넣지 않는다, 사용자 결정)
-// 판을 정해 둔 npm 꾸러미(.tgz)를 받아 sha512를 맞춰 본 뒤 앱 데이터 폴더에 푼다. 받는 주소·지문은 코드에 박아 둔 값만 쓴다.
-// Electron을 쓰지 않는다 (받기는 main.ts가 넘겨 주는 fetch — 앱에서는 시스템 프록시를 따르는 net.fetch)
+// On-demand DB engines (currently only DuckDB; its native files are large, so they are not bundled in the installer)
+// Downloads a pinned npm package (.tgz), checks sha512, and extracts it into the app data folder; only the URL and hash hardcoded here are used
+// No Electron: fetch is supplied by main.ts (net.fetch in the app, which follows the system proxy)
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -10,13 +10,12 @@ import type { EngineStatus } from '../shared/types'
 import { errorMessage } from './errors'
 
 export const DUCKDB_ENGINE = {
-  /** @duckdb/node-api와 같은 판이어야 한다 (package.json의 판 그대로 — test/stage33.test.ts가 확인) */
+  /** Must match the @duckdb/node-api version in package.json (checked by test/stage33.test.ts) */
   version: '2.0.1-r.1',
   url: 'https://registry.npmjs.org/@duckdb/node-bindings-win32-x64/-/node-bindings-win32-x64-2.0.1-r.1.tgz',
   integrity: 'sha512-tIyo4NP52GhxRz5ReL9wy6JqcMNfsRr2mVOO40lsx9GB8jE1SRyXZEVFoIskQST8jTiSZV+ezLOPIof62Va/SA==',
-  /** 받을 크기 (진행 막대용 — 서버가 크기를 안 알려 줄 때) */
+  /** Download size (for the progress bar when the server omits it) */
   size: 20_726_172,
-  /** 꾸러미에서 꺼낼 파일 */
   files: ['duckdb.node', 'duckdb.dll', 'LICENSE'],
 }
 
@@ -24,23 +23,22 @@ export type FetchFn = (url: string) => Promise<Response>
 
 interface State {
   dir: string
-  /** 앱 밖(테스트·개발)에서는 node_modules의 것을 그대로 쓴다 */
+  /** Outside the app (tests/dev) use node_modules directly */
   allowNodeModules: boolean
-  /** 받는 중이면 진행 */
   progress: { done: number; total: number } | null
   error: string
-  /** 시험(e2e)에서만: 다른 주소·지문 */
+  /** e2e only: alternate URL and hash */
   source: { url: string; integrity: string }
 }
 
 const state: State = { dir: '', allowNodeModules: true, progress: null, error: '', source: { url: DUCKDB_ENGINE.url, integrity: DUCKDB_ENGINE.integrity } }
 
 declare global {
-  // 묶음 안의 @duckdb/node-bindings 대신 들어가는 duckdb-binding.cjs가 이 경로의 duckdb.node를 연다
+  // duckdb-binding.cjs, which replaces the bundled @duckdb/node-bindings, opens duckdb.node at this path
   var __dboardDuckdbBinding: string | undefined
 }
 
-/** main.ts가 앱 데이터 폴더를 알려 준다. 그러면 node_modules는 안 쓴다 */
+/** main.ts supplies the app data folder; node_modules is then not used */
 export function configureEngines(o: { dir: string; source?: { url: string; integrity: string } }) {
   state.dir = o.dir
   state.allowNodeModules = false
@@ -52,7 +50,6 @@ export function configureEngines(o: { dir: string; source?: { url: string; integ
 const engineDir = () => path.join(state.dir, `duckdb-${DUCKDB_ENGINE.version}-win32-x64`)
 const engineFile = () => path.join(engineDir(), 'duckdb.node')
 
-/** DuckDB를 지금 쓸 수 있는지 (앱 밖이면 node_modules에 있으면 됨) */
 export function duckdbReady(): boolean {
   if (state.allowNodeModules) return true
   return !!globalThis.__dboardDuckdbBinding
@@ -68,7 +65,6 @@ export function engineStatus(): EngineStatus {
   }
 }
 
-/** .tar에서 파일 꺼내기 (ustar: 512바이트 머리 + 내용) */
 export function untar(tar: Uint8Array): Map<string, Uint8Array> {
   const out = new Map<string, Uint8Array>()
   const text = (a: number, b: number) => Buffer.from(tar.subarray(a, b)).toString('utf8').replace(/\0.*$/s, '')
@@ -87,7 +83,7 @@ export function untar(tar: Uint8Array): Map<string, Uint8Array> {
   return out
 }
 
-/** 받은 꾸러미를 확인하고 엔진 폴더에 푼다 (반쯤 푼 폴더가 남지 않게 임시 폴더 → 이름 바꾸기) */
+/** Verify the package and extract into the engine folder (via temp folder + rename so no half-extracted folder remains) */
 export function installFromTgz(tgz: Uint8Array, integrity: string): string {
   const [algo, want] = integrity.split('-', 2)
   const got = crypto.createHash(algo).update(tgz).digest('base64')
@@ -113,7 +109,6 @@ export function installFromTgz(tgz: Uint8Array, integrity: string): string {
 
 let installing: Promise<void> | null = null
 
-/** DuckDB 엔진 받기. 이미 받는 중이면 그 일을 기다린다 */
 export function installDuckdb(fetchFn: FetchFn): Promise<void> {
   if (duckdbReady()) return Promise.resolve()
   if (!state.dir) return Promise.reject(new Error(t('엔진 폴더가 정해지지 않았어요')))

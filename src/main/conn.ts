@@ -1,5 +1,5 @@
-// 열린 연결 관리: 접속 정보 하나당 터널(SSH·프록시) + 시스템 표 읽는 연결(PostgreSQL은 DB마다) + SQL 편집기 탭마다 연결 하나
-// 끊긴 연결은 다음에 쓸 때 새로 연다 (터널이 끊겼으면 터널부터). Electron을 쓰지 않아서 테스트에서 그대로 쓴다.
+// Manages open connections: per config a tunnel (SSH/proxy), a metadata connection (per DB for PostgreSQL), and one connection per SQL editor tab
+// Dropped connections are reopened on next use (tunnel first). No Electron dependency, so tests use it directly
 import { t } from '../shared/i18n'
 import { splitSql } from '../shared/sql'
 import { dialectOf, isFileDriver, type ConnectionConfig, type ProxyConfig } from '../shared/types'
@@ -13,22 +13,20 @@ export interface Resolved {
   password: string
   sshPassword: string
   sshPassphrase: string
-  /** 경유 서버마다 (config.ssh.jumps 순서) */
   jumpSecrets?: SshSecrets[]
   proxyPassword?: string
-  /** SSL 개인 키 암호 · Oracle 지갑 암호 */
+  /** SSL private key passphrase / Oracle wallet password */
   sslPassphrase?: string
-  /** 사람이 없는 연결(예약 실행): 브라우저 로그인 창을 띄우지 않는다 */
+  /** Unattended (scheduled run): never show the browser login window */
   unattended?: boolean
 }
 
-/** 쓰는 프록시 (없으면 null) */
 export function proxyOf(c: ConnectionConfig): ProxyConfig | null {
   const p = c.proxy
   return p && p.type !== 'none' && p.host && p.port ? p : null
 }
 
-/** 이 PC에서 가까운 것부터: 경유 서버들 → 접속의 SSH 서버 */
+/** Nearest to this PC first: jump hosts, then the connection's SSH server */
 export function hopsOf(r: Resolved): HopSpec[] {
   const ssh = r.config.ssh
   const jumps = ssh.jumps ?? []
@@ -43,7 +41,7 @@ const PING: Partial<Record<string, string>> = { oracle: 'SELECT 1 FROM dual' }
 export class Live {
   readonly mod: DriverModule
   private meta = new Map<string, Promise<Session>>()
-  /** 이 접속으로 연 연결 전부 (터널이 끊기면 모두 끊긴 것으로) */
+  /** All connections opened for this config (all considered dead if the tunnel drops) */
   private sessions = new Set<Session>()
   private tunnel: Tunnel | null = null
   private opening: Promise<Endpoint> | null = null
@@ -63,13 +61,12 @@ export class Live {
     return this.mod.defaultDatabase(this.r.config)
   }
 
-  /** 터널로 가야 하는지 */
   private get tunneled() {
     const c = this.r.config
     return !isFileDriver(c.driver) && (c.ssh.enabled || !!proxyOf(c))
   }
 
-  /** DB로 가는 주소: 직접이면 접속 정보의 호스트, 터널이면 127.0.0.1:터널 포트 (끊겼으면 새로 연다) */
+  /** Address to the DB: config host if direct, else 127.0.0.1:tunnel port (tunnel reopened if dropped) */
   private endpoint(): Promise<Endpoint> {
     const c = this.r.config
     const direct: Endpoint = { host: c.host, port: c.port }
@@ -91,7 +88,6 @@ export class Live {
     return this.opening
   }
 
-  /** 처음 연결: 터널 + 시스템 표 연결로 확인 */
   async start() {
     const s = await this.metaSession()
     this.version = await this.mod.version(s)
@@ -102,7 +98,7 @@ export class Live {
     }
   }
 
-  /** 연결 유지: 쉬고 있는 연결에만 가벼운 쿼리 (실패하면 그 연결은 끊긴 것 — 다음에 새로 연다) */
+  /** Keep-alive: lightweight query on idle connections only (failure marks the connection dead; reopened next time) */
   private ping() {
     const sql = PING[this.mod.dialect] ?? 'SELECT 1'
     for (const s of this.sessions) {
@@ -120,7 +116,7 @@ export class Live {
     try {
       s = await this.mod.open({ config: c, endpoint, password: this.r.password, database: db, sslPassphrase: this.r.sslPassphrase ?? '', tunneled: this.tunneled, unattended: this.r.unattended })
     } catch (e) {
-      // 터널이 DB까지 잇지 못했으면 드라이버의 "연결이 끊김" 대신 그 이유를
+      // If the tunnel could not reach the DB, report its reason instead of the driver's generic 'connection lost'
       const why = this.tunnel?.takeError()
       throw why ? new Error(why) : e
     }
@@ -140,7 +136,6 @@ export class Live {
     return s
   }
 
-  /** 접속 정보의 "연결 후 실행할 SQL" */
   private async runInit(s: Session) {
     const sql = this.r.config.initSql?.trim()
     if (!sql) return
@@ -154,7 +149,7 @@ export class Live {
     }
   }
 
-  /** 시스템 표 읽기·표 데이터용 연결. PostgreSQL만 DB마다 따로 */
+  /** Metadata and table-data connection; only PostgreSQL gets one per DB */
   async metaSession(db = ''): Promise<Session> {
     const key = this.mod.perDatabase ? db || this.defaultDb : ''
     const cur = this.meta.get(key)
@@ -194,7 +189,6 @@ export class Manager {
 
   constructor(private hostKeys: HostKeys) {}
 
-  /** 터널을 열고 시스템 표 연결로 확인. 이미 열려 있으면 그대로 */
   async connect(id: string, r: Resolved): Promise<Live> {
     const cur = this.live.get(id)
     if (cur) return cur
@@ -244,7 +238,7 @@ export class Manager {
     await Promise.all([...this.live.keys()].map((id) => this.disconnect(id)))
   }
 
-  /** 편집기 탭의 연결. DB가 바뀌면 USE(되면) 아니면 새로 열고, 스키마는 search_path */
+  /** Editor tab connection: on DB change use USE if possible, otherwise reopen; schema via search_path */
   async editorSession(connId: string, tabKey: string, db: string, schema: string): Promise<Session> {
     const live = this.get(connId)
     const want = db || live.defaultDb
@@ -258,7 +252,7 @@ export class Manager {
       if (!s || s.dead) {
         this.editors.delete(tabKey)
         e = undefined
-        // 수동 커밋 중이었으면 커밋하지 않은 작업이 사라졌다 — 모르고 이어서 실행하지 않게 한 번 알린다
+        // Uncommitted work was lost with the dropped connection (manual commit); tell the user once instead of silently continuing
         if (s?.manualCommit) {
           void s.close().catch(() => undefined)
           throw new Error(t('연결이 끊겨서 커밋하지 않은 작업이 사라졌어요. 다시 실행하면 새로 연결해요.'))
@@ -296,7 +290,7 @@ export class Manager {
     return p
   }
 
-  /** 이미 열린 편집기 연결 (없으면 null — 커밋·롤백할 것도 없다) */
+  /** null if none open (nothing to commit or roll back) */
   async existingEditor(tabKey: string): Promise<Session | null> {
     const e = this.editors.get(tabKey)
     if (!e) return null

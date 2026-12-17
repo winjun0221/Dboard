@@ -12,7 +12,6 @@ const LABEL: Record<string, string> = {
   sslPassphrase: tk('SSL 키·지갑 암호'),
 }
 
-/** 비밀 값 이름 → 화면 글 (경유 서버는 몇 번째·어느 서버인지) */
 export function secretLabel(k: SecretName, config?: Pick<ConnectionConfig, 'ssh'> & Partial<Pick<ConnectionConfig, 'driver' | 'mssqlAuth'>>): string {
   const m = /^jump(Password|Passphrase):(.+)$/.exec(k)
   if (k === 'password' && config?.driver === 'mssql') {
@@ -32,7 +31,7 @@ export function secretLabel(k: SecretName, config?: Pick<ConnectionConfig, 'ssh'
   return m[1] === 'Password' ? t('경유 서버 {n} SSH 비밀번호 ({where})', { n: i + 1, where }) : t('경유 서버 {n} 개인 키 암호 ({where})', { n: i + 1, where })
 }
 
-/** 저장하지 않은 비밀번호를 연결할 때 묻는다 (이번 연결에만 쓰고 저장하지 않음) */
+/** Ask for unsaved passwords when connecting (used for this connection only, not stored) */
 export function PasswordDialog({ name, need, config, onClose, onSubmit }: { name: string; need: SecretName[]; config?: Pick<ConnectionConfig, 'ssh'> & Partial<Pick<ConnectionConfig, 'driver' | 'mssqlAuth'>>; onClose: () => void; onSubmit: (v: SecretsInput) => void }) {
   const [v, setV] = useState<SecretsInput>({})
   return (

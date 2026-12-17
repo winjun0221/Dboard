@@ -1,4 +1,4 @@
-// 스키마 비교: 원본과 대상의 표 설계를 맞대어 대상을 원본처럼 만드는 SQL을 표마다 만든다. 뷰는 정의만 비교
+// Schema compare: diff source and target table designs and generate per-table SQL that makes the target match the source; views are compared by definition only
 import { designSql, objectSql } from '../shared/alter'
 import { alignDesign, describeDiff, normViewSql, orderByParents } from '../shared/compare'
 import { t } from '../shared/i18n'
@@ -19,7 +19,6 @@ const msg = (e: unknown) => (errorMessage(e))
 export async function compareSchemas(src: Side, dst: Side): Promise<CompareResult> {
   const d: Dialect = dst.mod.dialect
   const w = { db: dst.db, schema: dst.schema }
-  // 원본의 참조 스키마(MySQL은 DB) → 대상
   const byDb = d === 'mysql' || d === 'clickhouse'
   const srcHome = byDb ? src.db : src.schema
   const dstHome = byDb ? dst.db : dst.schema
@@ -57,7 +56,7 @@ export async function compareSchemas(src: Side, dst: Side): Promise<CompareResul
         const fresh: TableDesign = {
           ...a,
           columns: a.columns.map((c) => ({ ...c, orig: null })),
-          // 식 인덱스는 빼고(열 이름으로 다시 만들 수 없음), 나머지는 열로 다시 만든다
+          // Expression indexes are dropped (cannot be rebuilt from column names); the rest are rebuilt from columns
           indexes: a.indexes.filter((i) => !i.columns.includes(t('(식)'))).map((i) => ({ ...i, sql: undefined, orig: null, ...(i.name.startsWith('sqlite_') ? { name: `uq_${a.name}_${i.columns.join('_')}` } : {}) })),
           foreignKeys: a.foreignKeys.map((f) => ({ ...f, refSchema: mapSchema(f.refSchema), orig: null })),
           pkName: '',
@@ -84,7 +83,7 @@ export async function compareSchemas(src: Side, dst: Side): Promise<CompareResul
     if (item.status === 'source') created.push(item)
     else changed.push(item)
   }
-  // 대상에만 있는 것 (지우기는 화면에서 골라야 들어간다)
+  // Only in target; drops are included only if selected in the UI
   const dropped: CompareItem[] = to.filter((x) => !srcNames.has(x.name.toLowerCase())).map((x) => ({
     name: x.name,
     kind: x.kind,
@@ -94,7 +93,7 @@ export async function compareSchemas(src: Side, dst: Side): Promise<CompareResul
     warnings: [],
     error: null,
   }))
-  // 새로 만들 표는 외래 키 부모가 먼저
+  // New tables: FK parents first
   const order = orderByParents(created.map((x) => x.name), (n) => (designs.get(n)?.foreignKeys ?? []).map((f) => f.refTable))
   const byName = new Map(created.map((x) => [x.name, x]))
   return { dialect: d, items: [...order.map((n) => byName.get(n)!), ...changed, ...dropped, ...views] }

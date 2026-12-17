@@ -1,5 +1,5 @@
-// 외래 키 값 고르기: 참조하는 표의 행을 찾아(키 + 알아보기 쉬운 글 열 몇 개) 골라 넣는다.
-// 화면 표의 칸 메뉴·Alt+↓·편집 칸의 ▾ 단추에서 연다. 대화 상자라 useWs 금지: 접속은 props로
+// Foreign key value picker: search rows of the referenced table (key plus a few readable text columns) and pick one.
+// Opened from the grid cell menu, Alt+Down, or the dropdown in the edit cell. Dialog, so no useWs: connections via props
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link2, LoaderCircle, Search, X } from 'lucide-react'
@@ -12,7 +12,6 @@ import { t } from '../i18n'
 const LIMIT = 200
 const TEXTY = /char|text|string|clob|name|varchar|nvarchar/i
 
-/** 키 말고 보여 줄 열: 글 열을 먼저, 3개까지 */
 export function labelColumns(cols: ColumnInfo[], keys: string[]): string[] {
   const rest = cols.filter((c) => !keys.includes(c.name))
   return [...rest.filter((c) => TEXTY.test(c.type)), ...rest.filter((c) => !TEXTY.test(c.type))].slice(0, 3).map((c) => c.name)
@@ -28,7 +27,7 @@ export function FkPickerDialog({ connId, d, fk, current, onPick, onClose }: { co
   const cols = useQuery({ queryKey: ['columns', connId, fk.ref.db, fk.ref.schema, fk.ref.table], queryFn: () => api.columns(connId, fk.ref) })
   const shown = useMemo(() => (cols.data ? [...fk.refColumns, ...labelColumns(cols.data, fk.refColumns)] : []), [cols.data, fk.refColumns])
 
-  // 글을 멈추고 0.3초 뒤에 찾기
+  // Search 0.3s after typing stops
   useEffect(() => {
     const id = window.setTimeout(() => setSearch(text.trim()), 300)
     return () => window.clearTimeout(id)

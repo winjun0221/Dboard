@@ -1,7 +1,5 @@
-// 번역 확인: 1) t()/tx()/tk() 밖에 남은 한글  2) 영어 사전(locales/en/*.json)에 없는 키  3) {자리} 불일치
-// 사용: node scripts/i18n-check.mjs [파일...]   (없으면 src 전체)
-//       node scripts/i18n-check.mjs --prune    (src 전체를 보고 안 쓰는 영어 항목을 json에서 지움)
-// 일부러 한글을 남길 줄에는 주석으로 i18n-ignore
+// Translation check: Hangul left outside t()/tx()/tk(), keys missing from locales/en/*.json, {placeholder} mismatches
+// Usage: node scripts/i18n-check.mjs [files...] (default: all of src); --prune deletes unused English entries; put i18n-ignore in a comment to keep Hangul on a line
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -33,11 +31,9 @@ const usedKeys = new Set()
 for (const file of files) {
   const rel = path.relative(root, file)
   let src = fs.readFileSync(file, 'utf8')
-  // 블록 주석 지우기 (줄 수는 유지)
   src = src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
   const lineOf = (i) => src.slice(0, i).split('\n').length
   const out = []
-  // 번역 호출의 첫 인자(글자 그대로)
   src = src.replace(/\b(t|tx|tk)\(\s*(['"`])((?:\\.|(?!\2)[^\\])*)\2/g, (m, fn, q, body, idx) => {
     if (q === '`' && body.includes('${')) out.push(`${rel}:${lineOf(idx)}  ${fn}()에 \${} 대신 {자리}와 값을 쓰세요`)
     const key = unescape(body)

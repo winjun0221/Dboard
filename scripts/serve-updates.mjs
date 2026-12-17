@@ -1,5 +1,5 @@
-// 자동 업데이트 시험용 서버: release/의 latest.yml과 거기 적힌 설치 파일만 이 PC(127.0.0.1)에서 내준다.
-// 사용: node scripts/serve-updates.mjs [포트=8765]  → 설치본을 환경 변수 DBOARD_UPDATE_URL=http://127.0.0.1:8765/ 로 실행
+// Auto-update test server: serves only latest.yml from release/ and the installer it lists, on 127.0.0.1
+// Usage: node scripts/serve-updates.mjs [port=8765], then run the installed app with DBOARD_UPDATE_URL=http://127.0.0.1:8765/
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url'
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'release')
 const port = Number(process.argv[2] || 8765)
 
-/** latest.yml에 적힌 파일과 그 .blockmap만 */
 function allowed() {
   const yml = fs.readFileSync(path.join(dir, 'latest.yml'), 'utf8')
   const files = new Set(['latest.yml'])
@@ -29,7 +28,7 @@ http.createServer((req, res) => {
     return
   }
   const size = fs.statSync(file).size
-  const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/) // 범위 하나만 (여러 범위면 전체를 줌)
+  const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/) // Single range only (multiple ranges get the whole file)
   if (range) {
     const start = Number(range[1])
     const end = range[2] ? Number(range[2]) : size - 1

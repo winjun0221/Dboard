@@ -2,12 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { LoaderCircle, X, type LucideIcon } from 'lucide-react'
 import { t } from '../i18n'
 
-/** 대화 상자 틀: 제목 · 내용 · 아래 버튼. 내용은 form이라 Enter로 확인. Esc·바깥 클릭으로 닫기 */
 export function Dialog({ title, icon: Icon, onClose, onSubmit, submitLabel = t('확인'), cancelLabel = t('취소'), danger, disabled, width = 520, footer, children, className }: {
   title: ReactNode
   icon?: LucideIcon
   onClose: () => void
-  /** 없으면 '닫기' 버튼만. Promise면 끝날 때까지 버튼이 돈다 */
   onSubmit?: () => unknown
   submitLabel?: string
   cancelLabel?: string
@@ -31,7 +29,6 @@ export function Dialog({ title, icon: Icon, onClose, onSubmit, submitLabel = t('
     return () => document.removeEventListener('keydown', key)
   }, [onClose, busy])
 
-  // 첫 입력 칸에 커서
   useEffect(() => {
     const el = ref.current?.querySelector<HTMLElement>('[data-autofocus], input:not([type=checkbox]):not([type=radio]), textarea, select')
     el?.focus()
@@ -101,7 +98,6 @@ export function Check({ checked, onChange, children, disabled }: { checked: bool
   )
 }
 
-/** 고르기 카드 (리셋 방식 등) */
 export function Choice<T extends string>({ value, onChange, options }: {
   value: T
   onChange: (v: T) => void
@@ -122,7 +118,6 @@ export function Choice<T extends string>({ value, onChange, options }: {
   )
 }
 
-/** 위쪽 탭 (설정 창 안) */
 export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; onChange: (v: T) => void; tabs: { value: T; label: string; icon?: LucideIcon }[] }) {
   return (
     <div className="seg" role="tablist">

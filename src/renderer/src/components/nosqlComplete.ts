@@ -1,4 +1,4 @@
-// Redis·MongoDB 편집기: 문법 색칠과 자동 완성 (Redis 명령 이름, MongoDB db.컬렉션·메서드·$연산자)
+// Redis/MongoDB editors: syntax highlighting and autocomplete (Redis command names; MongoDB db.collection, methods, $operators)
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete'
 import { javascriptLanguage } from '@codemirror/lang-javascript'
 import { javascript } from '@codemirror/lang-javascript'
@@ -18,7 +18,6 @@ const REDIS_COMMANDS = (
   'SELECT DBSIZE INFO PING ECHO TIME CONFIG CLIENT MEMORY SLOWLOG COMMAND FLUSHDB FLUSHALL MULTI EXEC DISCARD WATCH UNWATCH EVAL EVALSHA SCRIPT FUNCTION FCALL PUBLISH'
 ).split(' ')
 
-/** Redis: 첫 낱말 = 명령, "…"·'…' = 글, 숫자 */
 const redisLanguage = StreamLanguage.define<{ first: boolean }>({
   startState: () => ({ first: true }),
   token(stream: StringStream, state) {
@@ -71,7 +70,7 @@ const OPERATORS = (
   '$sum $avg $first $last $push $max $min $concat $toString $dateToString $cond $ifNull'
 ).split(' ')
 
-/** MongoDB: db. 뒤 = 컬렉션·DB 메서드, db.컬렉션. 뒤 = 메서드, ). 뒤 = 커서 메서드, $ = 연산자 */
+/** MongoDB: after db. = collections and DB methods, after db.collection. = methods, after ). = cursor methods, $ = operators */
 function mongoComplete(collections: () => string[]) {
   return (ctx: CompletionContext): CompletionResult | null => {
     const op = ctx.matchBefore(/\$\w*/)
@@ -92,7 +91,6 @@ function mongoComplete(collections: () => string[]) {
   }
 }
 
-/** 편집기 언어: Redis = 명령 줄, MongoDB = JavaScript */
 export function nosqlLanguage(driver: 'redis' | 'mongodb', schema?: Record<string, string[]>): Extension[] {
   if (driver === 'redis') return [redisLanguage, redisLanguage.data.of({ autocomplete: redisComplete })]
   return [javascript(), javascriptLanguage.data.of({ autocomplete: mongoComplete(() => Object.keys(schema ?? {}).sort()) })]

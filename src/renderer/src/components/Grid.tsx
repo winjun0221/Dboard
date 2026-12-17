@@ -1,5 +1,5 @@
-// 결과 표: 보이는 행만 그리기(수만 행도 가볍게), 칸 고르기(끌기·Shift — 가장자리 밖으로 끌면 저절로 넘어감), 가운데 단추로 끌어 옮기기,
-// 열 너비 조절, 머리글 눌러 정렬, 칸 고치기, 복사
+// Result grid: renders only visible rows (tens of thousands stay light), cell selection (drag/Shift, auto-scrolls past edges), middle-button pan,
+// column resize, header-click sort, cell editing, copy
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from 'react'
 import { ArrowDown, ArrowUp, KeyRound, Link2 } from 'lucide-react'
 import { isBin, type Cell, type SortKey } from '../../../shared/types'
@@ -11,11 +11,9 @@ export interface GridColumn {
   name: string
   type: string
   pk?: boolean
-  /** 외래 키면 참조하는 곳 (머리글에 고리 표시) */
   fk?: string
 }
 
-/** 고른 칸 범위 (r0 ≤ r1, c0 ≤ c1) */
 export interface Sel {
   r0: number
   c0: number
@@ -27,7 +25,6 @@ export interface GridHandle {
   selection(): Sel | null
   copy(withHeader: boolean): void
   focus(): void
-  /** 칸 고치기 시작 */
   edit(r: number, c: number): void
   select(r: number, c: number): void
 }
@@ -39,22 +36,19 @@ export interface GridProps {
   cellClass?(r: number, c: number): string
   rowClass?(r: number): string
   rowLabel?(r: number): string
-  /** 값 대신 보여 줄 글 (새 행의 DEFAULT 등) */
   textOf?(r: number, c: number): string | undefined
   sort?: SortKey[]
   onSort?(column: string, add: boolean): void
   canEdit?(r: number, c: number): boolean
   onEdit?(r: number, c: number, v: Cell): void
-  /** 값을 목록에서 고를 수 있는 열 (외래 키): Alt+↓·편집 칸의 ▾ → onLookup */
+  /** Column whose value can be picked from a list (foreign key): Alt+Down or the dropdown in the edit cell calls onLookup */
   lookup?(c: number): boolean
   onLookup?(r: number, c: number): void
   onMenu?(e: MouseEvent, sel: Sel): void
-  /** 고른 범위가 바뀔 때 (고른 칸 계산·세로 보기) */
   onSelect?(sel: Sel | null): void
-  /** 표가 먼저 받는 키 (Delete, Ctrl+Z 등). 처리했으면 true */
+  /** Keys the grid handles first (Delete, Ctrl+Z, ...). Return true if handled */
   onKey?(e: KeyboardEvent, sel: Sel | null): boolean
   handle?: Ref<GridHandle>
-  /** 열 너비 기억용 이름 (같은 이름이면 너비를 다시 계산하지 않음) */
   widthKey?: string
   empty?: string
 }
@@ -63,9 +57,9 @@ const ROW_H = 24
 const HEAD_H = 32
 const MIN_W = 56
 const MAX_W = 420
-/** 끌어서 고를 때 이만큼 가장자리에 가까우면(또는 밖이면) 저절로 넘어간다 */
+/** Within this distance of the edge (or outside it) while drag-selecting, the view auto-scrolls */
 const EDGE = 24
-/** 가장자리에서 멀어질수록 빨라지되 한 화면 틀(프레임)에 이만큼까지 */
+/** Speed grows with distance from the edge, capped at this many px per frame */
 const MAX_STEP = 48
 const edgeStep = (dist: number) => Math.min(MAX_STEP, Math.ceil(dist / 3) + 2)
 
@@ -88,11 +82,9 @@ export function Grid(p: GridProps) {
   const [anchor, setAnchor] = useState<[number, number] | null>(null)
   const [focusCell, setFocusCell] = useState<[number, number] | null>(null)
   const [editing, setEditing] = useState<{ r: number; c: number; value: string; dirty: boolean } | null>(null)
-  /** 끌어서 고르는 중: 칸 범위 / 행 번호로 여러 행 */
   const drag = useRef<{ mode: 'cells' | 'rows'; x: number; y: number; x0: number; y0: number; moved: boolean; raf: number } | null>(null)
   const lastPoint = useRef<string>('')
 
-  // 열이 바뀌면(다른 결과) 너비 다시
   useEffect(() => {
     const sig = p.widthKey ?? columns.map((c) => c.name).join('\u0000')
     if (sig !== widthSig.current || widths.length !== columns.length) {
@@ -239,7 +231,6 @@ export function Grid(p: GridProps) {
     if (handled) e.preventDefault()
   }
 
-  /** 화면 좌표 → 칸 (보이는 데이터 영역 안으로 당겨서) */
   const cellAtPoint = (x: number, y: number): [number, number] | null => {
     const el = box.current
     if (!el || rowCount === 0 || columns.length === 0) return null
@@ -259,7 +250,7 @@ export function Grid(p: GridProps) {
     return [r, c]
   }
 
-  // 끌기: 마우스가 가장자리 근처나 표 밖이면 그쪽으로 넘기고, 마우스 아래 칸까지 고른다
+  // Drag: scroll when the mouse is near an edge or outside the grid, and select up to the cell under the mouse
   const dragTick = () => {
     const d = drag.current
     const el = box.current
@@ -312,7 +303,7 @@ export function Grid(p: GridProps) {
       }
       d.x = e.clientX
       d.y = e.clientY
-      // 누른 자리에서 조금 움직여야 끌기로 본다 (왼쪽 끝 칸을 눌렀다고 바로 넘어가지 않게)
+      // Require a small move before treating it as a drag (so pressing the leftmost cell does not scroll at once)
       if (!d.moved && Math.abs(d.x - d.x0) + Math.abs(d.y - d.y0) > 4) d.moved = true
     }
     const up = () => {
@@ -328,7 +319,6 @@ export function Grid(p: GridProps) {
     }
   }, [])
 
-  // 가운데 단추(휠)를 누른 채 끌면 표를 잡아 옮긴다
   const panStart = (e: MouseEvent) => {
     const el = box.current
     if (!el) return
@@ -381,7 +371,6 @@ export function Grid(p: GridProps) {
     box.current?.focus()
   }
 
-  // 열 너비 끌기
   const resizeStart = (e: MouseEvent, c: number) => {
     e.preventDefault()
     e.stopPropagation()
@@ -510,7 +499,7 @@ export function Grid(p: GridProps) {
             aria-label={t('참조 표에서 값 고르기')}
             style={{ left: lefts[editing.c] + Math.max(widths[editing.c], 160) - ROW_H, top: HEAD_H + editing.r * ROW_H, width: ROW_H, height: ROW_H }}
             onMouseDown={(e) => {
-              // 편집 칸의 onBlur(저장)보다 먼저: 고치던 글은 버리고 목록으로
+              // Runs before the edit cell's onBlur (save): discard the typed text and go to the list
               e.preventDefault()
               const { r, c } = editing
               setEditing(null)

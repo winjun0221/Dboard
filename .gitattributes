@@ -1,4 +1,4 @@
-# 줄바꿈은 저장소 안에서 LF로 통일 (윈도우에서도 같은 내용으로 보이게)
+# LF everywhere in the repo, Windows included
 * text=auto eol=lf
 *.png binary
 *.ico binary

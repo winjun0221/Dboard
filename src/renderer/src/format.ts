@@ -1,11 +1,9 @@
-// 칸 값 보여 주기·접속 종류 이름과 색
 import { isBin, isFileDriver, type Cell, type DriverKind, type ConnectionConfig } from '../../shared/types'
 
 export const DRIVER_LABEL: Record<DriverKind, string> = { sqlite: 'SQLite', mysql: 'MySQL', mariadb: 'MariaDB', postgres: 'PostgreSQL', mssql: 'SQL Server', oracle: 'Oracle', clickhouse: 'ClickHouse', duckdb: 'DuckDB', files: 'CSV · Excel', redis: 'Redis', mongodb: 'MongoDB', firebird: 'Firebird' }
 export const DRIVER_SHORT: Record<DriverKind, string> = { sqlite: 'SL', mysql: 'My', mariadb: 'Ma', postgres: 'Pg', mssql: 'MS', oracle: 'Or', clickhouse: 'CH', duckdb: 'Dk', files: 'Fi', redis: 'Rd', mongodb: 'Mg', firebird: 'Fb' }
 export const DRIVER_COLOR: Record<DriverKind, string> = { sqlite: '#0e9fd8', mysql: '#e48e00', mariadb: '#b0703c', postgres: '#3d6fd8', mssql: '#d9443f', oracle: '#b8472f', clickhouse: '#a88b00', duckdb: '#4f8a3c', files: '#5b6b7f', redis: '#d82c20', mongodb: '#47a248', firebird: '#e0532b' }
 
-/** 접속 설명 한 줄: 호스트:포트/DB 또는 파일 이름 */
 export function connSummary(c: ConnectionConfig): string {
   if (isFileDriver(c.driver)) return c.file.split(/[\\/]/).pop() || ''
   return `${c.host}${c.port ? ':' + c.port : ''}${c.database ? '/' + c.database : ''}`
@@ -17,14 +15,14 @@ export function cellText(v: Cell): string {
   return String(v)
 }
 
-/** 칸에 그릴 글 (줄바꿈은 ↵, 너무 길면 자름) */
+/** Cell text for rendering (newlines shown as ↵, truncated at 400 chars) */
 export function cellDisplay(v: Cell): string {
   const s = cellText(v)
   const short = s.length > 400 ? s.slice(0, 400) + '…' : s
   return short.replace(/\r?\n/g, '↵').replace(/\t/g, ' ')
 }
 
-/** 복사용 (탭·줄바꿈이 있으면 엑셀처럼 큰따옴표로) */
+/** Copy text; quoted like Excel when it contains tabs or newlines */
 export function cellCopy(v: Cell): string {
   if (v === null) return ''
   const s = isBin(v) ? '0x' + v.bin.toUpperCase() : String(v)
@@ -35,7 +33,7 @@ const NUM_TYPE = /^(tiny|small|medium|big)?int|integer|serial|numeric|decimal|fl
 
 export const isNumericType = (type: string) => NUM_TYPE.test(type)
 
-/** 정렬: NULL 먼저, 숫자는 숫자로(큰 정수·소수 글자도), 나머지는 글자 코드 순서 */
+/** NULL first, numeric compare for numbers (including big integers and decimal strings), otherwise code-unit order */
 export function compareCells(a: Cell, b: Cell, numeric: boolean): number {
   if (a === b) return 0
   if (a === null) return -1

@@ -1,5 +1,5 @@
-// 시험용 DB 서버(Docker)를 올리고 실제 서버 테스트까지 돌린다
-// 사용: npm run test:db [-- --down]   (--down: 끝나면 서버를 내림)
+// Starts the Docker test DB servers and runs the real-server tests
+// Usage: npm run test:db [-- --down] (--down stops the servers afterwards)
 import { execFileSync, spawnSync } from 'node:child_process'
 
 const compose = ['compose', '-f', 'test/docker-compose.yml']

@@ -1,4 +1,3 @@
-// 3-3단계 실제 서버(Docker): Oracle 전체 시나리오·설계·PL/SQL·덤프·사용자·세션, ClickHouse 탐색기·실행·취소·가져오기·설계·사용자, PostgreSQL → 새 DB 옮기기
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -79,7 +78,6 @@ describe.skipIf(!ON)('stage 3-3 servers', () => {
       const src = await live.mod.source(s, 'FREEPDB1', a, 'package', 'PK')
       expect(src).toMatch(new RegExp(`CREATE OR REPLACE PACKAGE "${a}"\\."PK"[\\s\\S]*/\\n\\nCREATE OR REPLACE PACKAGE BODY "${a}"\\."PK"`))
 
-      // 설계: 열 이름 바꾸기·타입 넓히기·새 열·새 인덱스·외래 키 지우기
       const ref = { db: 'FREEPDB1', schema: a, table: 'CHILD' }
       const before = await live.mod.design(s, ref)
       expect(before).toMatchObject({ comment: '자식', primaryKey: ['ID'] })
@@ -97,18 +95,15 @@ describe.skipIf(!ON)('stage 3-3 servers', () => {
       expect(again.columns.find((c) => c.name === 'QTY')).toMatchObject({ nullable: false, comment: '수량', default: '0' })
       expect(again.foreignKeys).toEqual([])
       expect(again.indexes.map((i) => i.name)).toContain('IX_CHILD_QTY')
-      // 날짜는 이 PC 시간대 그대로 글자로
+      // Dates come back as text in this PC's time zone
       expect((await ed.run('SELECT born FROM child', 1))[0].rows[0][0]).toBe('2024-05-06 07:08:09')
 
-      // 실행 계획
       expect((await explain(ed, 'SELECT * FROM child WHERE id = 1')).text).toMatch(/Plan hash value|TABLE ACCESS|INDEX/)
-      // 검색
       const hits = await searchNames(live.mod, async () => s, ['FREEPDB1'], 'memo', o)
       expect(hits.find((h) => h.kind === 'column' && h.schema === a)).toMatchObject({ table: 'CHILD', name: 'MEMO' })
       const data = await searchData(live.mod, s, 'FREEPDB1', a, 'N1', o, () => false)
       expect(data).toEqual([expect.objectContaining({ table: 'CHILD', count: 1 })])
 
-      // 덤프 → 다른 스키마에 다시 넣기 (IDENTITY 값 유지, 날짜 TO_DATE)
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dboard-ora-'))
       const file = path.join(dir, 'dump.sql')
       const res = await writeDump(s, live.mod, 'FREEPDB1', a, [{ name: 'PARENT', kind: 'table' }, { name: 'CHILD', kind: 'table' }], file, { structure: true, data: true, drop: true, batch: 100 }, { conn: 'x', version: live.version })
@@ -119,18 +114,15 @@ describe.skipIf(!ON)('stage 3-3 servers', () => {
       fs.writeFileSync(file, text)
       const ed2 = await m.editorSession('ora', 'tab2', 'FREEPDB1', b)
       await runSqlFile(ed2, 'oracle', file)
-      await runSqlFile(ed2, 'oracle', file) // 다시 넣어도 (DROP이 있어서) 된다
+      await runSqlFile(ed2, 'oracle', file)
       expect((await ed2.run(`SELECT COUNT(*), MAX(id) FROM "${b}".child`, 1))[0].rows[0]).toEqual([1, 1])
-      // IDENTITY가 넣은 값 다음부터 이어진다
       await ed2.run(`INSERT INTO "${b}".child (pid) VALUES (1)`, 1)
       expect((await ed2.run(`SELECT MAX(id) FROM "${b}".child`, 1))[0].rows[0][0]).toBe(2)
       fs.rmSync(dir, { recursive: true, force: true })
 
-      // 비교: 같은 구조
       const cmp = await compareSchemas({ mod: live.mod, s, db: 'FREEPDB1', schema: a, o }, { mod: live.mod, s, db: 'FREEPDB1', schema: b, o })
       expect(cmp.items.find((x) => x.name === 'PARENT')?.status).toBe('same')
 
-      // 사용자: 만들기 → 권한(스키마 전체) → 새 비밀번호로 접속 → 빼기 → 지우기
       const run = async (list: string[]) => { for (const st of list) await s.exec(st) }
       await run(userSql('oracle', { kind: 'create', name: user, host: '', password: 'Pw_1', login: true }, false))
       await run(userSql('oracle', { kind: 'grant', name: user, host: '', privileges: ['SELECT'], db: '', schema: a, table: '' }, false))
@@ -145,7 +137,6 @@ describe.skipIf(!ON)('stage 3-3 servers', () => {
       await run(userSql('oracle', { kind: 'drop', name: user, host: '' }, false))
       expect((await live.mod.users!.list(s)).some((x) => x.name === user)).toBe(false)
 
-      // 세션·상태
       const sessions = await live.mod.sessions!.list(s)
       expect(sessions.some((x) => x.own)).toBe(true)
       const st = await live.mod.stats!(s)
@@ -172,7 +163,6 @@ describe.skipIf(!ON)('stage 3-3 servers', () => {
         "INSERT INTO items (id, name, price, big) VALUES (1, '사과', 1.5, 9007199254740993), (2, 'it''s \\\\ ok', 2, 1), (3, '감', NULL, NULL)",
       ]) await ed.run(sql, 10)
 
-      // 탐색기
       expect((await live.mod.databases(s, o)).databases).toContain(db)
       const objs = await live.mod.objects(s, db, '', o)
       expect(objs.map((x) => `${x.kind}:${x.name}`)).toEqual(['table:items', 'view:v_items'])
@@ -186,14 +176,12 @@ describe.skipIf(!ON)('stage 3-3 servers', () => {
       expect(await live.mod.ddl(s, ref, 'table')).toMatch(/ENGINE = MergeTree/)
       expect((await live.mod.completion(s, db, '')).items).toEqual(expect.arrayContaining(['id', 'name']))
 
-      // 편집기: 잘림·큰 정수·소수 글자, 다른 DB로 바꾸기
       const r = await ed.run('SELECT id, name, price, big FROM items ORDER BY id', 2)
       expect(r[0]).toMatchObject({ truncated: true })
       expect(r[0].rows[0]).toEqual([1, '사과', '1.5', '9007199254740993'])
       expect(r[0].rows[1][1]).toBe("it's \\ ok")
       await ed.run('SET max_threads = 2', 1)
       expect((await ed.run("SELECT getSetting('max_threads')", 1))[0].rows[0][0]).toBe(2)
-      // 취소
       const t0 = Date.now()
       const p = ed.run('SELECT sleepEachRow(1) FROM numbers(30) SETTINGS function_sleep_max_microseconds_per_block = 60000000', 10).catch((e: Error) => e.message)
       await new Promise((ok) => setTimeout(ok, 800))
@@ -202,28 +190,23 @@ describe.skipIf(!ON)('stage 3-3 servers', () => {
       expect(Date.now() - t0).toBeLessThan(10_000)
       expect((await ed.run('SELECT 1', 1))[0].rows[0][0]).toBe(1)
 
-      // 표 데이터: 기본 키(정렬 키)로 쪽 나누기·세기
       const page = await ops.tableData(live, ref, { filter: '', order: [{ column: 'id', desc: true }], offset: 0, limit: 2 })
       expect(page).toMatchObject({ hasMore: true, key: { kind: 'pk', columns: ['id'] } })
       expect(await ops.countRows(live, ref, "name = '감'")).toBe(1)
-      // 가져오기 (트랜잭션 없이 차례로)
+      // Imports run row by row without a transaction
       const csv = path.join(dir, 'in.csv')
       fs.writeFileSync(csv, 'id,name,price\r\n10,수박,3\r\n11,"참외, 노랑",\r\n')
       expect(await ops.importCsv(live, ref, csv, { delimiter: ',', header: true, encoding: 'auto', mapping: ['id', 'name', 'price'], emptyAsNull: true })).toBe(2)
       expect(await ops.countRows(live, ref, '')).toBe(5)
-      // 내보내기
       const out = path.join(dir, 'out.csv')
       expect(await ops.exportTable(live, ref, '', [{ column: 'id', desc: false }], out, { format: 'csv', table: '', dialect: 'sqlite', delimiter: ',', header: true, bom: false, nullText: '' })).toBe(5)
       expect(fs.readFileSync(out, 'utf8')).toContain('"참외, 노랑"')
 
-      // 검색
       const hits = await searchNames(live.mod, async () => s, [db], 'pric', o)
       expect(hits).toEqual([expect.objectContaining({ kind: 'column', table: 'items', name: 'price' })])
       expect(await searchData(live.mod, s, db, '', '참외', o, () => false)).toEqual([expect.objectContaining({ table: 'items', count: 1 })])
-      // 실행 계획
       expect((await explain(ed, 'SELECT * FROM items WHERE id = 1')).text).toMatch(/ReadFromMergeTree|Expression/)
 
-      // 설계: 열 추가·바꾸기·설명
       const before = await live.mod.design(s, ref)
       expect(before).toMatchObject({ primaryKey: ['id'], options: 'MergeTree', comment: '물건' })
       expect(before.columns.find((c) => c.name === 'price')).toMatchObject({ type: 'Decimal(10, 2)', nullable: true })
@@ -240,7 +223,6 @@ describe.skipIf(!ON)('stage 3-3 servers', () => {
       expect(again.columns.find((c) => c.name === 'tag')).toMatchObject({ comment: '꼬리표' })
       expect(again.comment).toBe('물건들')
 
-      // 덤프 → 다른 DB에 다시 넣기
       const db2 = db + '_b'
       await s.exec(`CREATE DATABASE ${quoteIdent('clickhouse', db2)}`)
       const dump = path.join(dir, 'dump.sql')
@@ -249,7 +231,6 @@ describe.skipIf(!ON)('stage 3-3 servers', () => {
       await runSqlFile(ed2, 'clickhouse', dump)
       expect((await ed2.run('SELECT count(), sum(id) FROM items', 1))[0].rows[0]).toEqual(['5', '27'])
 
-      // 사용자: 만들기 → 권한 → 새 비밀번호로 접속 → 빼기 → 지우기
       const user = 'u_' + rand()
       const exec = async (list: string[]) => { for (const st of list) await s.exec(st) }
       await exec(userSql('clickhouse', { kind: 'create', name: user, host: '', password: 'pw1', login: true }, false))
@@ -262,7 +243,6 @@ describe.skipIf(!ON)('stage 3-3 servers', () => {
       await exec(userSql('clickhouse', { kind: 'drop', name: user, host: '' }, false))
       expect((await live.mod.users!.list(s)).some((x) => x.name === user)).toBe(false)
 
-      // 세션(실행 중인 쿼리)·상태
       expect((await live.mod.sessions!.list(s)).some((x) => x.own)).toBe(true)
       expect((await live.mod.stats!(s)).gauges.connections).toBeGreaterThan(0)
       await s.exec(`DROP DATABASE ${quoteIdent('clickhouse', db2)}`)
@@ -308,7 +288,6 @@ describe.skipIf(!ON)('stage 3-3 servers', () => {
         expect(rows.map((x) => x[0]), dst.mod.dialect).toEqual(['가나', '다라'])
         expect(String(rows[0][1]), dst.mod.dialect).toMatch(/^12\.5/)
       }
-      // Oracle: IDENTITY가 옮긴 값 다음부터
       await os2.exec(`INSERT INTO "${ora}"."people" ("name") VALUES ('마')`)
       expect((await os2.query(`SELECT MAX("id") FROM "${ora}"."people"`)).rows[0][0]).toBe(3)
     } finally {

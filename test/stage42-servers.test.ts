@@ -1,5 +1,3 @@
-// 4-2단계 실제 서버 시험 (npm run test:db): SSH 에이전트·키 파일 로그인 · MySQL 메타데이터 잠금 · 새 개체 종류(타입·도메인·확장·시노님·DB 링크)
-// · 구체화 뷰 · 파티션 · 테이블스페이스 · 시험 데이터(PostgreSQL) · 쿼리 빌더 SQL(PostgreSQL)
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -26,9 +24,9 @@ describe.skipIf(!ON)('ssh agent and key file login', () => {
     const parsed = utils.parseKey(keys.private)
     if (parsed instanceof Error) throw parsed
     const key = Array.isArray(parsed) ? parsed[0] : parsed
-    // 시험 SSH 서버(sshd)의 dboard 사용자에게 공개 키 등록
+    // Register the public key for the dboard user on the test sshd
     execFileSync('docker', ['compose', '-f', 'test/docker-compose.yml', 'exec', '-T', 'sshd', 'sh', '-c', 'mkdir -p /home/dboard/.ssh && cat > /home/dboard/.ssh/authorized_keys && chown -R dboard /home/dboard/.ssh && chmod 700 /home/dboard/.ssh && chmod 600 /home/dboard/.ssh/authorized_keys'], { input: keys.public + '\n' })
-    // 가짜 SSH 에이전트: 그 키 하나를 들고 서명해 준다
+    // Fake SSH agent holding that single key and signing with it
     const where = process.platform === 'win32' ? `\\\\.\\pipe\\dboard-agent-${rand()}` : path.join(os.tmpdir(), `dboard-agent-${rand()}.sock`)
     const agent = net.createServer((sock) => {
       const proto = new AgentProtocol(false)
@@ -50,7 +48,6 @@ describe.skipIf(!ON)('ssh agent and key file login', () => {
       const viaKey = config('postgres', { host: 'postgres', port: 5432, database: 'dboard_test', ssh: { enabled: true, host: '127.0.0.1', port: 22221, user: 'dboard', auth: 'key', keyFile } })
       await m.connect('k', resolved(viaKey))
       expect((await (await m.editorSession('k', 'x', 'dboard_test', 'public')).query('SELECT 2')).rows[0][0]).toBe(2)
-      // 에이전트에 키가 없으면 알아듣게
       await m.disconnectAll()
       const empty = net.createServer((sock) => {
         const proto = new AgentProtocol(false)
@@ -102,7 +99,6 @@ describe.skipIf(!ON)('mysql metadata lock wait', () => {
   }, 60_000)
 })
 
-/** 개체 원본 → 지우기 → 원본으로 다시 만들기 → 다시 보이는지 */
 async function roundTrip(m: Manager, id: string, s: Session, db: string, schema: string, kind: string, name: string) {
   const mod = m.get(id).mod
   const list = await mod.extras(s, db, schema)
@@ -134,7 +130,6 @@ describe.skipIf(!ON)('explorer object kinds', () => {
       expect(await roundTrip(m, 'pg', s, 'dboard_test', sc, 'type', 'span')).toContain('SUBTYPE = numeric')
       expect(await roundTrip(m, 'pg', s, 'dboard_test', sc, 'domain', 'pos')).toMatch(/DEFAULT 1 NOT NULL CONSTRAINT \S+ CHECK/)
       expect(await roundTrip(m, 'pg', s, 'dboard_test', sc, 'extension', 'citext')).toMatch(/CREATE EXTENSION IF NOT EXISTS "citext" WITH SCHEMA/)
-      // 구체화 뷰
       await s.exec(`CREATE TABLE ${sc}.ev (id int, d date, v int) PARTITION BY RANGE (d)`)
       await s.exec(`CREATE TABLE ${sc}.ev_2024 PARTITION OF ${sc}.ev FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')`)
       await s.exec(`CREATE TABLE ${sc}.ev_2025 PARTITION OF ${sc}.ev FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')`)
@@ -181,7 +176,7 @@ describe.skipIf(!ON)('explorer object kinds', () => {
       expect(objs.find((o) => o.name === `MV_${id}`)).toMatchObject({ kind: 'view', materialized: true })
       expect(objs.some((o) => o.name === `MV_${id}` && o.kind === 'table')).toBe(false)
       await s.exec(`BEGIN DBMS_MVIEW.REFRESH('${S}.MV_${id}'); END;`)
-      // 파티션 (이 판에서 안 되면 건너뜀)
+      // Partitions: skipped if this edition does not support them
       const partOk = await s.exec(`CREATE TABLE PA_${id} (id NUMBER, d DATE) PARTITION BY RANGE (d) (PARTITION p2024 VALUES LESS THAN (DATE '2025-01-01'), PARTITION pmax VALUES LESS THAN (MAXVALUE))`).then(() => true, () => false)
       if (partOk) {
         const p = await m.get('ora').mod.partitions!(s, { db: 'FREEPDB1', schema: S, table: `PA_${id}` })

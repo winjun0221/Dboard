@@ -1,4 +1,3 @@
-// MongoDB 실제 서버 시험 (npm run test:db): 연결 → DB·컬렉션 → 문서 표(찾기 조건·정렬·쪽) → mongosh 문장 실행 → 원본 → 읽기 전용 판단
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Manager } from '../src/main/conn'
 import * as ops from '../src/main/ops'
@@ -74,7 +73,6 @@ describe.skipIf(!ON)('MongoDB (server)', () => {
     expect(p2.hasMore).toBe(true)
     expect(await ops.countRows(live, ref('users'), '{ name: /^이/ }')).toBe(1)
     await expect(page({ filter: '{ age: ' })).rejects.toThrow()
-    // 뷰도 문서 표
     expect((await ops.tableData(live, ref('adults'), { filter: '', order: [], offset: 0, limit: 10 })).rows).toHaveLength(2)
   })
 
@@ -114,7 +112,6 @@ describe.skipIf(!ON)('MongoDB (server)', () => {
     expect(ddl).toMatch(/^db\.getCollection\("users"\)\.createIndex\(\{"name":1\}, \{"name":"name_1","unique":true\}\)$/m)
     const view = await live.mod.ddl(s, ref('adults'), 'view')
     expect(view).toMatch(/^db\.createView\("adults", "users", \[/)
-    // 원본으로 다른 DB에 다시 만들어 보기
     const other = await m.editorSession('m', 'ed2', 'dboard_copy', '')
     await other.run('db.dropDatabase()', 10)
     for (const st of splitSql(ddl, 'mongodb')) await other.run(st.text, 10)

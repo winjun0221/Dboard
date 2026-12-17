@@ -1,4 +1,4 @@
-// Firebird 실제 서버(Docker, npm run test:db): 시험마다 새 DB 파일을 만들고 끝나면 지운다
+// Firebird against a real server (Docker, npm run test:db); each test creates a fresh DB file and removes it afterwards
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -98,18 +98,16 @@ describe.skipIf(!ON)('Firebird (server)', () => {
       expect(stmts).toHaveLength(15)
       let last
       for (const st of stmts) last = await ed.run(st.text, 10)
-      // EXECUTE BLOCK … RETURNS는 결과 표
       expect(last![0].rows).toEqual([[7]])
       expect((await ed.run('SELECT pk.f(), twice(5) FROM RDB$DATABASE', 1))[0].rows[0]).toEqual([42, 10])
       expect((await ed.run('EXECUTE PROCEDURE bump(1)', 1))[0].rows).toEqual([[1]])
-      // RETURNING은 한 행 결과 + 바뀐 행 수
       const ret = await ed.run("INSERT INTO child (pid) VALUES (1) RETURNING id, note", 1)
       expect(ret[0].rows).toEqual([[2, '-']])
       expect(ret[0].affected).toBe(1)
 
       const extras = await live.mod.extras(s, a, '')
       expect(extras.map((x) => `${x.kind}:${x.name}`)).toEqual(expect.arrayContaining(['procedure:BUMP', 'function:TWICE', 'package:PK', 'trigger:CHILD_BI', 'sequence:SEQ_X', 'domain:D_CODE']))
-      // CHECK 제약이 만든 트리거는 안 보인다
+      // Triggers created by CHECK constraints are hidden
       expect(extras.filter((x) => x.kind === 'trigger')).toHaveLength(1)
       const trg = await live.mod.source(s, a, '', 'trigger', 'CHILD_BI')
       expect(trg).toMatch(/CREATE OR ALTER TRIGGER "CHILD_BI" FOR "CHILD"\nACTIVE BEFORE INSERT OR UPDATE POSITION 0/)
@@ -117,7 +115,7 @@ describe.skipIf(!ON)('Firebird (server)', () => {
       expect(proc).toMatch(/"P" INTEGER[\s\S]*RETURNS \(\n {2}"N" INTEGER\n\)/)
       expect(await live.mod.source(s, a, '', 'domain', 'D_CODE')).toBe('CREATE DOMAIN "D_CODE" AS VARCHAR(20) NOT NULL;')
       expect(await live.mod.source(s, a, '', 'sequence', 'SEQ_X')).toMatch(/CREATE SEQUENCE "SEQ_X" START WITH 10/)
-      // 원본을 그대로 다시 실행할 수 있다 (SET TERM으로 나뉨)
+      // Source can be re-run as is (split by SET TERM)
       for (const kind of ['procedure', 'function', 'trigger', 'package'] as const) {
         const id = { procedure: 'BUMP', function: 'TWICE', trigger: 'CHILD_BI', package: 'PK' }[kind]
         const text = await live.mod.source(s, a, '', kind, id)
@@ -125,7 +123,6 @@ describe.skipIf(!ON)('Firebird (server)', () => {
       }
       expect((await ed.run('SELECT pk.f() FROM RDB$DATABASE', 1))[0].rows[0][0]).toBe(42)
 
-      // 표 DDL: 계산 열은 COMPUTED BY, CHECK 제약, 식 인덱스·내림차순 인덱스는 원래 문장
       const ref = { db: a, schema: '', table: 'CHILD' }
       const ddl = await live.mod.ddl(s, ref, 'table')
       expect(ddl).toMatch(/"TWICE_ID" COMPUTED BY \(id \* 2\)/)
@@ -133,7 +130,7 @@ describe.skipIf(!ON)('Firebird (server)', () => {
       expect(ddl).toMatch(/CREATE DESCENDING INDEX "IX_CHILD_BORN"/)
       expect(ddl).toMatch(/COMPUTED BY \(EXTRACT\(YEAR FROM born\)\)/)
 
-      // 설계: 열 이름 바꾸기 + 타입 넓히기·새 열(기본값 + NOT NULL)·새 인덱스·외래 키 지우기 (트리거가 쓰는 열은 서버가 이름을 못 바꾸게 함)
+      // Server refuses to rename a column used by a trigger
       const before = await live.mod.design(s, ref)
       expect(before).toMatchObject({ comment: '자식', primaryKey: ['ID'] })
       expect(before.columns[0]).toMatchObject({ name: 'ID', type: 'BIGINT', autoIncrement: true })
@@ -148,7 +145,7 @@ describe.skipIf(!ON)('Firebird (server)', () => {
       after.indexes.push({ name: 'IX_CHILD_QTY', columns: ['QTY'], unique: false, orig: null })
       after.foreignKeys = []
       const ds = designSql('firebird', { db: a, schema: '' }, before, after).statements
-      // 프로시저를 실행한 편집기 연결이 외래 키 인덱스를 잡고 있으면 서버가 지우기를 막는다 (15초 뒤 "in use") → 닫고 나서
+      // An editor connection that ran the procedure keeps the FK index busy and the server blocks the drop ("in use" after 15s), so close it first
       await m.closeEditor('tab')
       expect(ds[0]).toBe('SET TRANSACTION WAIT LOCK TIMEOUT 15')
       expect(ds.at(-1)).toBe('COMMIT')
@@ -160,23 +157,20 @@ describe.skipIf(!ON)('Firebird (server)', () => {
       expect(again.columns.find((c) => c.name === 'QTY')).toMatchObject({ nullable: false, comment: '수량', default: '0' })
       expect(again.foreignKeys).toEqual([])
       expect(again.indexes.map((i) => i.name)).toContain('IX_CHILD_QTY')
-      // 설계가 실패하면 DDL까지 되돌린다 (PID가 겹치는 행이 있어 고유 인덱스가 확정 때 실패)
+      // Failed design rolls back DDL too (duplicate PID rows make the unique index fail at commit)
       const bad: TableDesign = JSON.parse(JSON.stringify(again))
       bad.columns.push({ name: 'Z', type: 'INTEGER', nullable: true, default: '', autoIncrement: false, comment: '', generated: false, orig: null })
       bad.indexes.push({ name: 'IX_BAD', columns: ['PID'], unique: true, orig: null })
       await expect(runStatements(s, 'firebird', designSql('firebird', { db: a, schema: '' }, again, bad).statements)).rejects.toThrow()
       expect((await live.mod.design(s, ref)).columns.map((c) => c.name)).not.toContain('Z')
-      // 날짜는 글자 그대로
       expect((await ed.run('SELECT born FROM child WHERE id = 1', 1))[0].rows[0][0]).toBe('2024-05-06 07:08:09')
 
-      // 실행 계획 · 검사 (실행하지 않음)
       expect((await explain(ed, 'SELECT * FROM child WHERE id = 1')).text).toMatch(/PLAN .*CHILD/)
       const chk = await checkStatements(ed, 'DELETE FROM child;\nSELECT nope FROM child;\nSELECT * FROM no_table')
       expect(chk.checked).toBe(3)
       expect(chk.issues).toHaveLength(2)
       expect(Number((await ed.run('SELECT COUNT(*) FROM child', 1))[0].rows[0][0])).toBe(2)
 
-      // 수동 커밋: COMMIT 전에는 다른 연결에서 안 보이고, 롤백하면 사라진다
       const other = async () => Number((await s.query('SELECT COUNT(*) FROM parent')).rows[0][0])
       await ed.setManualCommit(true)
       await ed.runManaged("INSERT INTO parent VALUES (2, 'y')", 1)
@@ -186,20 +180,17 @@ describe.skipIf(!ON)('Firebird (server)', () => {
       await ed.runManaged('DELETE FROM parent WHERE id = 2', 1)
       await ed.endTransaction(false)
       expect(await other()).toBe(2)
-      // 편집기에 쓴 COMMIT도 같은 트랜잭션을 확정
       await ed.runManaged('DELETE FROM parent WHERE id = 2', 1)
       await ed.runManaged('COMMIT', 1)
       expect(await other()).toBe(1)
       await ed.setManualCommit(false)
 
-      // 검색
       const hits = await searchNames(live.mod, async () => s, [a], 'memo', o)
       expect(hits.find((h) => h.kind === 'column')).toMatchObject({ table: 'CHILD', name: 'MEMO' })
       expect((await searchNames(live.mod, async () => s, [a], 'bum', o)).map((h) => `${h.kind}:${h.name}`)).toContain('procedure:BUMP')
       const data = await searchData(live.mod, s, a, '', 'N1', o, () => false)
       expect(data).toEqual([expect.objectContaining({ table: 'CHILD', count: 1 })])
 
-      // 덤프 → 다른 DB 파일에 다시 넣기 (IDENTITY 이어짐, 두 번 넣어도 됨)
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dboard-fb-'))
       const file = path.join(dir, 'dump.sql')
       const res = await writeDump(s, live.mod, a, '', [{ name: 'PARENT', kind: 'table' }, { name: 'CHILD', kind: 'table' }], file, { structure: true, data: true, drop: true, batch: 100 }, { conn: 'x', version: live.version })
@@ -217,16 +208,13 @@ describe.skipIf(!ON)('Firebird (server)', () => {
       expect((await ed2.run('SELECT MAX(id) FROM child', 1))[0].rows[0][0]).toBe(3)
       fs.rmSync(dir, { recursive: true, force: true })
 
-      // 비교: 같은 구조
       const live2 = m.get('fb2')
       const cmp = await compareSchemas({ mod: live.mod, s, db: a, schema: '', o }, { mod: live2.mod, s: await live2.metaSession(), db: b, schema: '', o })
       expect(cmp.items.find((x) => x.name === 'PARENT')?.status).toBe('same')
 
-      // 유지 보수
       expect(maintenanceOps('firebird').map((x) => x.id)).toEqual(['stats', 'rebuild'])
       for (const op of ['stats', 'rebuild']) for (const sql of maintenanceSql('firebird', ref, op)) await ed.run(sql, 1)
 
-      // 사용자: 만들기 → 표 권한 → 새 비밀번호로 접속 → 빼기 → 지우기
       const run = async (list: string[]) => { for (const st of list) await s.exec(st) }
       await run(userSql('firebird', { kind: 'create', name: user, host: '', password: 'Pw_1', login: true }, false))
       await run(userSql('firebird', { kind: 'grant', name: user, host: '', privileges: ['SELECT'], db: a, schema: '', table: 'PARENT' }, false))
@@ -239,19 +227,16 @@ describe.skipIf(!ON)('Firebird (server)', () => {
       await m.disconnect('fb-u')
       await run(userSql('firebird', { kind: 'revoke', name: user, host: '', privileges: ['SELECT'], db: a, schema: '', table: 'PARENT' }, false))
       expect((await live.mod.users!.grants(s, user, '', '')).join('\n')).not.toMatch(/SELECT ON/)
-      // DB 전체 권한 (표마다)
       await run(userSql('firebird', { kind: 'grant', name: user, host: '', privileges: ['SELECT'], db: a, schema: '', table: '' }, false))
       expect((await live.mod.users!.grants(s, user, '', '')).join('\n')).toMatch(/SELECT ON CHILD/)
       await run(userSql('firebird', { kind: 'drop', name: user, host: '' }, false))
       expect((await live.mod.users!.list(s)).some((x) => x.name === user)).toBe(false)
 
-      // 세션·상태
       const sessions = await live.mod.sessions!.list(s)
       expect(sessions.some((x) => x.own)).toBe(true)
       const st = await live.mod.stats!(s)
       expect(st.gauges.connections).toBeGreaterThan(0)
       expect(Number(st.counters.transactions)).toBeGreaterThan(0)
-      // 다른 연결 끊기
       const victim = sessions.find((x) => !x.own)
       if (victim) await live.mod.sessions!.kill(s, victim.id, true)
     } finally {
@@ -272,19 +257,17 @@ describe.skipIf(!ON)('Firebird (server)', () => {
       await ed.run('CREATE TABLE pair (a INTEGER, b VARCHAR(5))', 1)
       await ed.run("INSERT INTO pair VALUES (1, 'x')", 1)
       await ed.run("INSERT INTO pair VALUES (1, 'x')", 1)
-      // 키 없는 표: 같은 행이 둘이어도 하나만 지운다 (ROWS 1)
+      // No key: delete only one of identical rows (ROWS 1)
       const ref = { db: file, schema: '', table: 'PAIR' }
       await ops.applyChanges(live, ref, [{ op: 'delete', key: [1, 'x'] }])
       expect(await ops.countRows(live, ref, '')).toBe(1)
 
-      // 읽기 전용: 서버가 쓰기를 막는다
       await m.connect('ro', resolved(config('firebird', { id: 'c-ro', database: file, readOnly: true })))
       const ro = await m.editorSession('ro', 'ro', file, '')
       expect(Number((await ro.query('SELECT COUNT(*) FROM pair')).rows[0][0])).toBe(1)
       await expect(ro.run('DELETE FROM pair', 1)).rejects.toThrow()
       await m.disconnect('ro')
 
-      // PostgreSQL → Firebird (표 만들기 + IDENTITY 이어짐)
       const pg = await m.connect('pg', resolved(config('postgres', { database: 'dboard_test' })))
       const ps = await pg.metaSession('dboard_test')
       await ps.exec(`CREATE SCHEMA ${schema}`)

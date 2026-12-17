@@ -1,11 +1,10 @@
-// 결과·데이터 표에 붙는 것: 고른 칸 계산(개수·합계·평균·최소·최대), 행 하나를 세로로 보기
+// Extras for result/data grids: calculations on selected cells (count, sum, avg, min, max) and single-row vertical view
 import { ChevronLeft, ChevronRight, KeyRound, Link2 } from 'lucide-react'
 import type { Cell } from '../../../shared/types'
 import { cellText } from '../format'
 import { t } from '../i18n'
 import type { GridColumn, Sel } from './Grid'
 
-/** 너무 많이 고르면(예: Ctrl+A로 수백만 칸) 계산하지 않는다 */
 const MAX_CELLS = 500_000
 const NUM = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i
 
@@ -55,7 +54,6 @@ export function StatsText({ stats }: { stats: Stats | null }) {
   )
 }
 
-/** 행 하나를 세로로 (열 이름 · 값). 값을 누르면 onOpen(값 보기·고치기) */
 export function RecordView({ columns, row, rowCount, cell, label, onRow, onOpen, cellClass }: {
   columns: GridColumn[]
   row: number

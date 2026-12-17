@@ -1,5 +1,5 @@
-// mongosh 문장 읽기 (eval 없이): db.컬렉션.메서드(인자).sort(…).limit(…), db.getCollection('이름'), db.runCommand({…}), show dbs, use 이름
-// 값은 JS 객체 글(따옴표 없는 키·작은따옴표·끝 쉼표·정규식)과 ObjectId()·ISODate()·NumberLong() 같은 셸 함수
+// Parses mongosh statements without eval: db.coll.method(args).sort(...).limit(...), db.getCollection('name'), db.runCommand({...}), show dbs, use name
+// Values are JS object text (unquoted keys, single quotes, trailing commas, regex) plus shell functions like ObjectId(), ISODate(), NumberLong()
 import { Binary, BSONRegExp, Decimal128, Double, Int32, Long, MaxKey, MinKey, ObjectId, Timestamp, UUID } from 'mongodb'
 import { t } from '../../shared/i18n'
 
@@ -156,7 +156,6 @@ class Parser {
       }
       throw new Error(t('MongoDB 문장: 알 수 없는 글자 {c}', { c: x.v }))
     }
-    // 이름: true·false·null·undefined·Infinity·NaN, new 셸함수(…), 셸함수(…)
     if (x.v === 'true') return true
     if (x.v === 'false') return false
     if (x.v === 'null' || x.v === 'undefined') return null
@@ -169,7 +168,6 @@ class Parser {
   }
 }
 
-/** 셸 함수 → BSON 값 */
 function construct(name: string, a: unknown[]): unknown {
   const s = (i: number) => String(a[i] ?? '')
   switch (name) {
@@ -212,7 +210,7 @@ function construct(name: string, a: unknown[]): unknown {
   }
 }
 
-/** 값 하나 (데이터 화면의 찾기 조건 등). 빈 글 = {} */
+/** Single value (e.g. the data view's filter); empty text = {} */
 export function parseValue(src: string): unknown {
   const toks = lex(src)
   if (!toks.length) return {}
@@ -222,7 +220,6 @@ export function parseValue(src: string): unknown {
   return v
 }
 
-/** 문장 하나 */
 export function parseStatement(src: string): Statement {
   const toks = lex(src)
   while (toks.length && toks[toks.length - 1].v === ';') toks.pop()

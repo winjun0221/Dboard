@@ -1,8 +1,8 @@
-// 방언별 SQL 조각: 이름 따옴표, 표 전체 이름, 값 글자(미리 보기용), 자리 표시(?, $1, @p1, :1), 페이지 나누기
+// Per-dialect SQL fragments: identifier quoting, qualified names, literals, placeholders, paging
 import { features } from './features'
 import { isBin, type Cell, type Dialect, type SortKey, type TableRef } from './types'
 
-/** 이름(표·열·DB) 따옴표. 안에 든 따옴표는 두 번 써서(ClickHouse는 \로 가려서) SQL이 깨지지 않게 */
+/** Doubles embedded quotes (ClickHouse escapes with a backslash) so the SQL cannot break */
 export function quoteIdent(d: Dialect, name: string): string {
   if (d === 'mysql') return '`' + name.replace(/`/g, '``') + '`'
   if (d === 'clickhouse') return '`' + name.replace(/\\/g, '\\\\').replace(/`/g, '\\`') + '`'
@@ -11,20 +11,20 @@ export function quoteIdent(d: Dialect, name: string): string {
 }
 
 /**
- * 표 전체 이름: SQLite "main"."t" · MySQL·ClickHouse `db`.`t` · PostgreSQL·Oracle "schema"."t"(연결이 이미 그 DB)
- * · SQL Server [db].[schema].[t] · DuckDB "db"."schema"."t"
+ * Qualified table name: SQLite "main"."t"; MySQL/ClickHouse `db`.`t`; PostgreSQL/Oracle "schema"."t" (connection is already in that DB)
+ * SQL Server [db].[schema].[t]; DuckDB "db"."schema"."t"
  */
 export function qualify(d: Dialect, ref: TableRef): string {
   const q = (n: string) => quoteIdent(d, n)
   if (d === 'sqlite' || d === 'mysql' || d === 'clickhouse') return ref.db ? `${q(ref.db)}.${q(ref.table)}` : q(ref.table)
-  // Firebird: 연결 = DB 하나, 이름 앞에 DB를 붙이지 않는다
+  // Firebird: one DB per connection, no DB prefix
   if (d === 'firebird') return q(ref.table)
   if (d === 'postgres' || d === 'oracle') return ref.schema ? `${q(ref.schema)}.${q(ref.table)}` : q(ref.table)
   if (d === 'duckdb') return [ref.db, ref.db || ref.schema ? ref.schema || 'main' : '', ref.table].filter(Boolean).map(q).join('.')
   return [ref.db, ref.schema || 'dbo', ref.table].filter((x, i) => x || i > 0).map(q).join('.')
 }
 
-/** 실행할 때 쓰는 자리 표시 (n은 1부터). ClickHouse는 드라이버가 ?에 값을 글자로 넣는다 */
+/** Execution placeholder (n starts at 1); for ClickHouse the driver inlines values into ? */
 export function placeholder(d: Dialect, n: number): string {
   if (d === 'postgres' || d === 'duckdb') return '$' + n
   if (d === 'mssql') return '@p' + n
@@ -32,7 +32,7 @@ export function placeholder(d: Dialect, n: number): string {
   return '?'
 }
 
-/** 미리 보기용 값 글자. 실제 실행은 자리 표시 + 값으로 보낸다 (ClickHouse는 드라이버가 이 함수로 넣는다) */
+/** Literal for preview; real execution sends placeholders + values (the ClickHouse driver inlines through this function) */
 export function literal(d: Dialect, v: Cell): string {
   if (v === null) return 'NULL'
   if (typeof v === 'number') return Number.isFinite(v) ? String(v) : `'${String(v)}'`
@@ -54,20 +54,20 @@ export function orderBy(d: Dialect, order: SortKey[]): string {
   return order.map((o) => quoteIdent(d, o.column) + (o.desc ? ' DESC' : '')).join(', ')
 }
 
-/** WHERE 조건 (사용자가 쓴 조건 끝의 -- 주석이 뒤를 먹지 않게 줄을 바꿔 감싼다) */
+/** WHERE clause, wrapped on its own lines so a trailing -- comment in the user's filter cannot swallow the rest */
 export function whereClause(filter: string): string {
   const f = filter.trim().replace(/;+\s*$/, '')
   return f ? ` WHERE (\n${f}\n)` : ''
 }
 
-/** 키 없는 표의 행 번호 열 이름 (결과에서 떼어 낸다) */
+/** Row-number column name for keyless tables (stripped from results) */
 export const ROWID_ALIAS = '__dboard_rowid'
 
-/** 표 데이터 한 쪽. limit보다 하나 더 가져와서 다음이 있는지 안다 */
+/** One page of table data; fetches limit+1 rows to know whether a next page exists */
 export function selectPage(d: Dialect, ref: TableRef, q: { filter: string; order: SortKey[]; offset: number; limit: number }, withRowid: boolean): string {
   const rowid = features(d).rowid
   const alias = quoteIdent(d, ROWID_ALIAS)
-  // Oracle은 * 앞에 다른 열을 쓰려면 표 별칭이 있어야 한다
+  // Oracle needs a table alias to put other columns before *
   const cols = !withRowid || !rowid ? '*' : d === 'oracle' ? `ROWIDTOCHAR(t.ROWID) AS ${alias}, t.*` : `${rowid} AS ${alias}, *`
   const base = `SELECT ${cols} FROM ${qualify(d, ref)}${withRowid && d === 'oracle' ? ' t' : ''}${whereClause(q.filter)}`
   const ob = orderBy(d, q.order)
@@ -83,7 +83,6 @@ export function selectAll(d: Dialect, ref: TableRef, filter: string, order: Sort
   return `SELECT * FROM ${qualify(d, ref)}${whereClause(filter)}${ob ? ' ORDER BY ' + ob : ''}`
 }
 
-/** 탐색기 "SELECT 앞 100행" 같은 문장 */
 export function selectTop(d: Dialect, name: string, n: number): string {
   if (d === 'mssql') return `SELECT TOP ${n} * FROM ${name}`
   if (d === 'oracle' || d === 'firebird') return `SELECT * FROM ${name} FETCH FIRST ${n} ROWS ONLY`
@@ -94,16 +93,16 @@ export function countSql(d: Dialect, ref: TableRef, filter: string): string {
   return `SELECT COUNT(*) FROM ${qualify(d, ref)}${whereClause(filter)}`
 }
 
-/** 트랜잭션 시작 문장. Oracle은 첫 문장에서 저절로 시작, ClickHouse는 트랜잭션이 없다 ('') */
+/** Begin-transaction statement; Oracle starts implicitly at the first statement, ClickHouse has no transactions ('') */
 export function beginSql(d: Dialect): string {
   if (d === 'mssql') return 'BEGIN TRANSACTION'
   if (d === 'mysql') return 'START TRANSACTION'
-  // Firebird: 트랜잭션은 드라이버가 연다 (BEGIN 문이 없다)
+  // Firebird: the driver opens the transaction (no BEGIN statement)
   if (d === 'oracle' || d === 'clickhouse' || d === 'firebird') return ''
   return 'BEGIN'
 }
 
-/** 한 번에 보낼 수 있는 자리 표시 수 (SQL Server는 2100개까지) */
+/** Max placeholders per statement (SQL Server allows 2100) */
 export function maxParams(d: Dialect): number {
   if (d === 'mssql') return 2000
   if (d === 'sqlite' || d === 'oracle') return 30000
@@ -112,7 +111,7 @@ export function maxParams(d: Dialect): number {
   return 60000
 }
 
-/** 글 열에서 값 찾기 조건 (전체 검색 — p는 '%글%' 자리, %·_·\는 \로 가림). 대소문자는 가리지 않게 */
+/** Case-insensitive match on a text column for global search (p is the '%text%' placeholder; %, _ and \ are escaped with \) */
 export function likeCond(d: Dialect, col: string, p: string): string {
   if (d === 'postgres') return `${col}::text ILIKE ${p}`
   if (d === 'duckdb') return `CAST(${col} AS VARCHAR) ILIKE ${p} ESCAPE '\\'`
@@ -122,12 +121,11 @@ export function likeCond(d: Dialect, col: string, p: string): string {
   return `${col} LIKE ${p} ESCAPE '\\'`
 }
 
-/** 이름 앞뒤 따옴표 없이 보여 줄 표 이름 (탭 제목 등) */
 export function displayName(ref: TableRef): string {
   return ref.schema ? `${ref.schema}.${ref.table}` : ref.table
 }
 
-/** Firebird: IDENTITY 열을 지금 가장 큰 값 다음부터 (데이터를 옮기거나 덤프를 넣은 뒤) — 표·열 이름은 따옴표까지 */
+/** Firebird: restart IDENTITY after the current max (after data transfer or dump import); table/column names must already be quoted */
 export function firebirdRestartIdentity(table: string, column: string): string {
   const stmt = `ALTER TABLE ${table} ALTER COLUMN ${column} RESTART WITH `
   return `EXECUTE BLOCK AS DECLARE m BIGINT; BEGIN SELECT COALESCE(MAX(${column}), 0) FROM ${table} INTO :m; EXECUTE STATEMENT '${stmt.replace(/'/g, "''")}' || (m + 1); END`

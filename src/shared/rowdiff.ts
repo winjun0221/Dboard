@@ -1,5 +1,5 @@
-// 결과 비교: 쿼리 결과 두 개를 고른 키 열(없으면 행 순서)로 맞대어 같음·다름·왼쪽에만·오른쪽에만을 찾는다.
-// 값은 모양을 맞춰 비교한다(normAny: 1.50 = 1.5, 날짜 표기). 같은 키가 여러 번이면 나온 순서로 짝짓는다
+// Result compare: match two query results by chosen key columns (or row order)
+// Values compared via normAny (1.50 = 1.5, date formats); duplicate keys pair up in order of appearance
 import { normAny } from './normalize'
 import type { Cell, ResultColumn } from './types'
 
@@ -7,18 +7,18 @@ export interface RowDiff {
   kind: 'same' | 'changed' | 'left' | 'right'
   a: Cell[] | null
   b: Cell[] | null
-  /** 다른 열 번호 (columns 기준) */
+  /** Indexes of differing columns (into columns) */
   changed: number[]
 }
 
 export interface ResultDiff {
-  /** 비교한 열 (왼쪽 이름, 대소문자 무시로 양쪽에 있는 것) */
+  /** Compared columns (left names; present on both sides, case-insensitive) */
   columns: string[]
-  /** 앞의 몇 개가 키 (0 = 행 순서로) */
+  /** Number of leading key columns (0 = match by row order) */
   keyCount: number
   rows: RowDiff[]
   counts: { same: number; changed: number; left: number; right: number }
-  /** 한쪽에만 있어 비교하지 않은 열 */
+  /** Columns present on one side only, not compared */
   onlyLeft: string[]
   onlyRight: string[]
 }
@@ -45,7 +45,6 @@ export function diffResults(a: Side, b: Side, key: string[]): ResultDiff {
   const ra = a.rows.map((r) => pick(r, 'a'))
   const rb = b.rows.map((r) => pick(r, 'b'))
   if (!keys.length) {
-    // 행 순서로
     for (let i = 0; i < Math.max(ra.length, rb.length); i++) {
       const d: RowDiff = i >= ra.length ? { kind: 'right', a: null, b: rb[i], changed: [] } : i >= rb.length ? { kind: 'left', a: ra[i], b: null, changed: [] } : compare(ra[i], rb[i])
       if (d.kind === 'changed') d.changed = cols.map((_, k) => k).filter((k) => normAny(ra[i][k]) !== normAny(rb[i][k]))
@@ -75,7 +74,7 @@ export function diffResults(a: Side, b: Side, key: string[]): ResultDiff {
   }
 }
 
-/** 키로 쓰기 좋은 열: 왼쪽 결과에서 값이 겹치지 않는 첫 열 (id 같은) */
+/** Good key column: first column in the left result whose values are unique (like id) */
 export function guessKey(a: Side, b: Side): string[] {
   const names = new Set(b.columns.map((c) => c.name.toLowerCase()))
   for (const [i, c] of a.columns.entries()) {

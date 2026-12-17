@@ -1,13 +1,12 @@
-// 전체 검색: 이름(드라이버 searchNames를 DB마다)과 데이터(표마다 글 열에 LIKE로 행 수)
+// Global search: names (driver searchNames per DB) and data (LIKE on text columns of each table, counting rows)
 import { likeCond, placeholder, qualify, quoteIdent } from '../shared/dialect'
 import type { DataHit, SearchHit } from '../shared/types'
 import type { DriverModule, MetaOptions, Session } from './drivers/base'
 import { errorMessage } from './errors'
 
-/** 글이 들어 있을 만한 열 타입 */
 const TEXTY = /char|text|clob|json|uuid|xml|string|enum|\bset\b|\bname\b|citext|uniqueidentifier/i
 
-/** LIKE 패턴: %·_·\는 글자 그대로 (ESCAPE '\') */
+/** LIKE pattern: %, _ and \ are literal (ESCAPE '\') */
 export const likeOf = (text: string) => '%' + text.replace(/[\\%_]/g, (c) => '\\' + c) + '%'
 
 export async function searchNames(mod: DriverModule, sessionFor: (db: string) => Promise<Session>, dbs: string[], text: string, o: MetaOptions, limit = 3000): Promise<SearchHit[]> {
@@ -17,7 +16,7 @@ export async function searchNames(mod: DriverModule, sessionFor: (db: string) =>
     try {
       out.push(...(await mod.searchNames(await sessionFor(db), db, like, o)))
     } catch {
-      // 권한이 없는 DB 등은 건너뛴다
+      // Skip DBs we have no permission for
     }
     if (out.length >= limit) break
   }

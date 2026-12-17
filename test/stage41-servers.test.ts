@@ -1,4 +1,3 @@
-// 4-1단계 실제 서버 시험 (npm run test:db): 여러 단계 SSH · 프록시 · 끊긴 연결 다시 잇기 · 잠금 대기 · 유지 보수 · 데이터 비교 · SSL 클라이언트 인증서
 import { dialectOf } from '../src/shared/types'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -37,7 +36,7 @@ describe.skipIf(!ON)('ssh chain & proxy', () => {
     const keys = memoryKeys()
     const m = new Manager(keys)
     try {
-      // 마지막 SSH 서버 = sshd2 (밖으로 안 열림), 경유 서버 1 = sshd(127.0.0.1:22221)
+      // Last SSH server is sshd2 (not exposed outside); jump server 1 is sshd (127.0.0.1:22221)
       const ssh = { ...bastion, host: 'sshd2', port: 22, jumps: [{ ...inner, host: '127.0.0.1', port: 22221 }] }
       const c = pgBehindSsh({ ssh })
       const r = resolved(c, { sshPassword: 'dboard_test', jumpSecrets: [{ password: 'dboard_test', passphrase: '' }] })
@@ -47,12 +46,11 @@ describe.skipIf(!ON)('ssh chain & proxy', () => {
       const s = await m.editorSession('two', 'tab', 'dboard_test', 'public')
       expect((await s.query('SELECT 1 + 1')).rows[0][0]).toBe(2)
       await m.disconnect('two')
-      // 두 번째 서버 비밀번호가 틀리면 그 서버 이름으로
+      // A wrong password on the second server reports that server's name
       await expect(m.connect('two', resolved(c, { sshPassword: 'wrong', jumpSecrets: [{ password: 'dboard_test', passphrase: '' }] }))).rejects.toThrow(/SSH 연결 실패 \(sshd2:22\)/)
-      // 첫 서버에서 다음 서버로 못 가면
       const bad = pgBehindSsh({ ssh: { ...ssh, host: 'no-such-host' } })
       await expect(m.connect('bad', resolved(bad, { sshPassword: 'dboard_test', jumpSecrets: [{ password: 'dboard_test', passphrase: '' }] }))).rejects.toThrow(/127\.0\.0\.1:22221에서 no-such-host:22로 가지 못했어요/)
-      // DB 주소가 틀리면 드라이버의 "끊김" 대신 SSH 서버가 준 이유
+      // A wrong DB address reports the reason from the SSH server rather than the driver's generic disconnect
       const noDb = pgBehindSsh({ host: 'no-such-db', ssh: bastion })
       await expect(m.connect('nodb', resolved(noDb, { sshPassword: 'dboard_test' }))).rejects.toThrow(/DB\(no-such-db:5432\)로 가지 못했어요/)
     } finally {
@@ -74,7 +72,6 @@ describe.skipIf(!ON)('ssh chain & proxy', () => {
       await m.connect('ch', resolved(ch, { proxyPassword: 'hp' }))
       expect(String((await (await m.editorSession('ch', 'x', 'dboard_test', '')).query('SELECT 9')).rows[0][0])).toBe('9')
       expect(http.connections).toBeGreaterThan(before)
-      // 프록시 비밀번호가 틀리면 그 이유가 그대로
       await expect(m.connect('bad', resolved(pg, { proxyPassword: 'nope' }))).rejects.toThrow(/프록시 로그인 실패/)
     } finally {
       await m.disconnectAll()
@@ -85,7 +82,7 @@ describe.skipIf(!ON)('ssh chain & proxy', () => {
     const p = await startProxy('socks5')
     const m = new Manager(memoryKeys())
     try {
-      // 1) 프록시만: 연결이 끊기면 다음에 쓸 때 새로 연다
+      // 1) Proxy only: after a drop, reopen on next use
       const pg = config('postgres', { database: 'dboard_test', keepAlive: 30, proxy: { type: 'socks5', host: '127.0.0.1', port: p.port, user: '' } })
       await m.connect('p', resolved(pg))
       const s1 = await m.editorSession('p', 'e', 'dboard_test', 'public')
@@ -95,10 +92,9 @@ describe.skipIf(!ON)('ssh chain & proxy', () => {
       const s2 = await m.editorSession('p', 'e', 'dboard_test', 'public')
       expect(s2).not.toBe(s1)
       expect(Number((await s2.query('SELECT pg_backend_pid()')).rows[0][0])).not.toBe(pid1)
-      // 시스템 표 연결도
       expect((await (await m.get('p').metaSession()).query('SELECT 1')).rows[0][0]).toBe(1)
 
-      // 2) 수동 커밋 중에 끊기면: 한 번 알리고, 다음에는 새로 연결
+      // 2) Drop during manual commit: report once, then reconnect on next use
       await s2.setManualCommit(true)
       await s2.runManaged('SELECT 1', 10)
       p.dropAll()
@@ -106,7 +102,7 @@ describe.skipIf(!ON)('ssh chain & proxy', () => {
       await expect(m.editorSession('p', 'e', 'dboard_test', 'public')).rejects.toThrow(/커밋하지 않은 작업이 사라졌어요/)
       expect((await (await m.editorSession('p', 'e', 'dboard_test', 'public')).query('SELECT 2')).rows[0][0]).toBe(2)
 
-      // 3) SSH 터널: 프록시가 끊으면 SSH도 끊긴다 → 터널부터 새로
+      // 3) SSH tunnel: a proxy drop also kills SSH, so rebuild from the tunnel
       const viaSsh = pgBehindSsh({ ssh: bastion, proxy: { type: 'socks5', host: '127.0.0.1', port: p.port, user: '' } })
       await m.connect('t', resolved(viaSsh, { sshPassword: 'dboard_test' }))
       const t1 = await m.editorSession('t', 'e', 'dboard_test', 'public')
@@ -123,8 +119,6 @@ describe.skipIf(!ON)('ssh chain & proxy', () => {
   })
 })
 
-// ───────── 잠금 대기 · 유지 보수 ─────────
-
 const SERVERS: DriverKind[] = ['postgres', 'mysql', 'mariadb', 'mssql', 'oracle']
 const OWN_ID: Record<string, string> = {
   postgres: 'SELECT pg_backend_pid()',
@@ -133,7 +127,6 @@ const OWN_ID: Record<string, string> = {
   oracle: "SELECT SYS_CONTEXT('USERENV', 'SID') FROM dual",
 }
 
-/** 시험 DB·스키마 (Oracle은 system 스키마, 나머지는 dboard_test) */
 const place = (k: DriverKind) => {
   if (k === 'oracle') return { db: 'FREEPDB1', schema: 'SYSTEM' }
   if (k === 'mssql') return { db: 'master', schema: 'dbo' }
@@ -177,7 +170,6 @@ describe.skipIf(!ON)('lock waits & maintenance', () => {
         await b.endTransaction(false)
         await m.closeEditor('lock-a')
         await m.closeEditor('lock-b')
-        // 유지 보수: 모든 작업이 실행된다 (검사는 결과 표를 준다)
         const ref = { db, schema: d === 'mysql' ? '' : schema, table: name }
         for (const op of maintenanceOps(d)) {
           for (const sql of maintenanceSql(d, ref, op.id)) await admin.run(sql, 100)
@@ -206,13 +198,11 @@ describe.skipIf(!ON)('lock waits & maintenance', () => {
   })
 })
 
-// ───────── 데이터 비교 (PostgreSQL → 다른 DB) ─────────
-
 const CREATE: Record<string, (n: string) => string> = {
   postgres: (n) => `CREATE TABLE ${n} (id INT PRIMARY KEY, name VARCHAR(50), price NUMERIC(10,2), made TIMESTAMP, flag BOOLEAN)`,
   mysql: (n) => `CREATE TABLE ${n} (id INT PRIMARY KEY, name VARCHAR(50), price DECIMAL(10,2), made DATETIME(3), flag TINYINT(1))`,
   mssql: (n) => `CREATE TABLE ${n} (id INT PRIMARY KEY, name NVARCHAR(50), price DECIMAL(10,2), made DATETIME2, flag BIT)`,
-  // Oracle은 참거짓 열 없이 (PostgreSQL의 flag는 비교하지 않는 열로)
+  // Oracle has no boolean column (PostgreSQL's flag is not compared)
   oracle: (n) => `CREATE TABLE ${n} (ID NUMBER(10) PRIMARY KEY, NAME VARCHAR2(50), PRICE NUMBER(10,2), MADE TIMESTAMP)`,
 }
 
@@ -233,7 +223,7 @@ describe.skipIf(!ON)('data compare across servers', () => {
         await ps.exec(CREATE.postgres(n))
         await ds.exec(CREATE[kind](tn))
         await ps.exec(`INSERT INTO ${n} VALUES (1, '사과', 1.5, '2024-01-01 10:00:00', true), (2, '배', 2.25, '2024-02-03 04:05:06.5', false), (3, '감', NULL, NULL, NULL)`)
-        // 1: 같음 (표기만 다름) · 2: 값 다름 · 4: 대상에만 · 3: 원본에만
+        // 1: same (notation differs only), 2: differing value, 4: target only, 3: source only
         const VALUES: Record<typeof kind, string[]> = {
           mysql: ["1, '사과', 1.50, '2024-01-01 10:00:00', 1", "2, '배?', 2.25, '2024-02-03 04:05:06.5', 0", "4, '귤', 9, NULL, NULL"],
           mssql: ["1, N'사과', 1.50, '2024-01-01T10:00:00', 1", "2, N'배?', 2.25, '2024-02-03 04:05:06.5', 0", "4, N'귤', 9, NULL, NULL"],
@@ -259,8 +249,6 @@ describe.skipIf(!ON)('data compare across servers', () => {
   }
 })
 
-// ───────── SSL 클라이언트 인증서 (MySQL이 스스로 만든 CA·클라이언트 인증서) ─────────
-
 describe.skipIf(!ON)('ssl certificate files', () => {
   it('mysql: REQUIRE X509 user logs in only with the client certificate', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dboard-ssl-'))
@@ -278,13 +266,11 @@ describe.skipIf(!ON)('ssl certificate files', () => {
       const c = config('mysql', { id: 'x', user, database: 'dboard_test', ssl: 'verify', sslFiles: files })
       const live = await m.connect('x', resolved(c, { password: 'pw_' + user }))
       expect(String((await (await live.metaSession()).query('SELECT CURRENT_USER()')).rows[0][0])).toContain(user)
-      // 인증서 없이는 거부
       const noCert = config('mysql', { id: 'y', user, database: 'dboard_test', ssl: 'require', sslFiles: { ...files, cert: '', key: '' } })
       await expect(m.connect('y', resolved(noCert, { password: 'pw_' + user }))).rejects.toThrow(/Access denied/i)
-      // 다른 CA로 확인하면 거부 (자기 서명한 키를 CA로)
+      // Wrong CA is rejected (a self-signed key used as the CA)
       const wrongCa = config('mysql', { id: 'z', user, database: 'dboard_test', ssl: 'verify', sslFiles: { ...files, ca: path.join(dir, 'client-cert.pem') } })
       await expect(m.connect('z', resolved(wrongCa, { password: 'pw_' + user }))).rejects.toThrow()
-      // 파일이 없으면
       await expect(m.connect('w', resolved(config('mysql', { id: 'w', ssl: 'verify', sslFiles: { ...files, ca: path.join(dir, 'none.pem') } })))).rejects.toThrow(/SSL 인증서 파일을 읽지 못했어요/)
       await root.exec(`DROP USER '${user}'@'%'`)
     } finally {

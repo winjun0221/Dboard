@@ -1,4 +1,4 @@
-// 가져오기 (CSV·엑셀·JSON): 파일 고르기 → 읽는 방법(CSV는 구분자·인코딩, 엑셀은 시트, 머리글) → 파일 열마다 넣을 표의 열 → 한 트랜잭션으로 넣기
+// Import (CSV, Excel, JSON): pick file -> how to read it (CSV delimiter/encoding, Excel sheet, header) -> map file columns to table columns -> insert in one transaction
 import { useEffect, useState } from 'react'
 import { FileUp, FolderOpen, LoaderCircle } from 'lucide-react'
 import type { CsvDelimiter, CsvEncoding, CsvPreview, CsvReadOptions, TableRef } from '../../../shared/types'
@@ -26,7 +26,7 @@ export function ImportDialog({ connId, target, onClose, onDone }: { connId: stri
 
   useEffect(() => {
     void pick()
-    // 열자마자 파일 고르기
+    // Pick a file as soon as the dialog opens
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -37,7 +37,7 @@ export function ImportDialog({ connId, target, onClose, onDone }: { connId: stri
     api.previewCsv(file, o).then((p) => {
       if (stop) return
       setPv(p)
-      // 이름이 같은 열끼리 자동으로 (대소문자·공백 무시)
+      // Auto-map columns with the same name (ignoring case, spaces)
       const norm = (s: string) => s.trim().toLowerCase().replace(/[\s_-]+/g, '')
       const names = cols.data?.map((c) => c.name) ?? []
       setMapping(p.headers.map((h) => names.find((n) => norm(n) === norm(h)) ?? null))

@@ -1,7 +1,7 @@
-// SSH 터널: SSH 서버에 붙은 뒤 이 PC의 127.0.0.1:임시 포트 → (SSH 서버에서 본) DB 주소:포트로 이어 준다.
-// 경유 서버가 있으면 ssh -J처럼 차례로 잇는다: 첫 서버에 붙고, 그 연결 안에서 다음 서버의 SSH 포트로 통로를 열어 그 위에서 다시 로그인…
-// 프록시가 있으면 첫 서버까지 프록시를 거친다. SSH 없이 프록시만 쓰면 DB까지 프록시로 잇는 로컬 포트를 연다.
-// 호스트 키는 서버마다 처음 붙을 때 기억하고(TOFU), 다음부터 다르면 연결하지 않는다(중간자 공격 방지).
+// SSH tunnel: connect to the SSH server, then forward 127.0.0.1:ephemeral port -> DB host:port as seen from the SSH server
+// With jump hosts it chains like ssh -J: connect to the first, open a channel through it to the next SSH port, log in again over that, and so on
+// With a proxy, the first hop goes through the proxy. Proxy without SSH opens a local port that reaches the DB via the proxy
+// Host keys are remembered on first connect (TOFU) and a later mismatch refuses the connection (MITM protection)
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -20,13 +20,12 @@ export interface HostKeys {
 
 export interface Tunnel {
   port: number
-  /** 처음 본 호스트 키였으면 그 지문 (화면에 알려 줌, 서버가 여럿이면 서버별로) */
+  /** Fingerprint if the host key was seen for the first time (shown to the user; per server when chained) */
   newHostKey: string | null
-  /** SSH 연결이 끊겼으면 true (다음에 새로 연다) */
+  /** True once the SSH connection dropped (a new one is opened next time) */
   readonly closed: boolean
-  /** 끊길 때 한 번 */
   onClose(fn: () => void): void
-  /** 마지막으로 DB까지 잇지 못한 이유 (DB 드라이버는 "연결이 끊김"만 보므로 이것을 대신 보여 준다). 읽으면 지운다 */
+  /** Last reason the DB could not be reached (DB drivers only see "connection closed", so show this instead). Cleared when read */
   takeError(): string
   close(): void
 }
@@ -46,7 +45,7 @@ export interface ProxySpec {
   password: string
 }
 
-/** SSH 에이전트 주소: SSH_AUTH_SOCK(있으면) → Windows OpenSSH 에이전트(서비스가 돌 때) → Pageant */
+/** SSH agent address: SSH_AUTH_SOCK (if set), then Windows OpenSSH agent (if the service runs), then Pageant */
 export function sshAgentPath(): string {
   const env = process.env.DBOARD_SSH_AGENT || process.env.SSH_AUTH_SOCK
   if (env) return env
@@ -55,7 +54,6 @@ export function sshAgentPath(): string {
   return process.platform === 'win32' ? 'pageant' : ''
 }
 
-/** 개인 키에 암호가 걸려 있는지 (연결 전에 암호를 물어볼지) */
 export function keyNeedsPassphrase(keyFile: string): boolean {
   try {
     const r = utils.parseKey(fs.readFileSync(keyFile))
@@ -67,7 +65,7 @@ export function keyNeedsPassphrase(keyFile: string): boolean {
 
 const label = (h: SshHop) => `${h.host}:${h.port}`
 
-/** SSH 서버 하나에 로그인. sock이 있으면 그 위에서 (프록시·앞 서버의 통로) */
+/** Log in to one SSH server; if sock is given, over it (proxy or previous hop's channel) */
 function sshConnect(spec: HopSpec, sock: Duplex | undefined, keys: HostKeys): Promise<{ client: Client; newHostKey: string | null }> {
   const { hop: cfg, secrets } = spec
   const hostPort = label(cfg)
@@ -123,12 +121,11 @@ function sshConnect(spec: HopSpec, sock: Duplex | undefined, keys: HostKeys): Pr
   })
 }
 
-/** SSH 연결 안에서 host:port로 가는 통로 */
 function forward(client: Client, host: string, port: number): Promise<ClientChannel> {
   return new Promise((resolve, reject) => client.forwardOut('127.0.0.1', 0, host, port, (err, stream) => (err ? reject(err) : resolve(stream))))
 }
 
-/** 127.0.0.1:임시 포트에서 받아, 들어온 연결마다 dial()로 이어 준다 */
+/** Listen on 127.0.0.1:ephemeral port and connect each incoming connection via dial() */
 function listen(dial: () => Promise<Duplex>, onError: (e: Error) => void): Promise<net.Server> {
   return new Promise((resolve, reject) => {
     const server = net.createServer((sock) => {
@@ -199,7 +196,7 @@ function makeTunnel(server: net.Server, newHostKey: string | null, shutdown: () 
   }
 }
 
-/** SSH 서버들을 차례로 거쳐 target까지 (hops[0]이 이 PC에서 가장 가까운 서버) */
+/** Go through the SSH servers in order to reach target (hops[0] is nearest to this PC) */
 export async function openChain(hops: HopSpec[], target: Endpoint, keys: HostKeys, proxy?: ProxySpec): Promise<Tunnel> {
   if (!hops.length) throw new Error(t('SSH 서버가 없어요'))
   const clients: Client[] = []
@@ -241,20 +238,19 @@ export async function openChain(hops: HopSpec[], target: Endpoint, keys: HostKey
     throw e
   }
   tunnel = makeTunnel(server, fresh.length ? fresh.join(', ') : null, endAll)
-  // 어느 서버든 끊기면 그 뒤 연결도 끊긴다 → 터널 전체를 닫고 다음에 새로 연다
+  // If any hop drops, later connections drop too: close the whole tunnel and reopen next time
   const made = tunnel
   for (const c of clients) c.on('close', () => made.markClosed())
   for (const c of clients) c.on('error', () => made.markClosed())
   return made
 }
 
-/** SSH 서버 하나 (예전 모양) */
 export function openTunnel(cfg: SshHop, secrets: SshSecrets, target: Endpoint, keys: HostKeys, proxy?: ProxySpec): Promise<Tunnel> {
   return openChain([{ hop: cfg, secrets }], target, keys, proxy)
 }
 
-/** SSH 없이 프록시만: 127.0.0.1:임시 포트 → 프록시 → target */
-// (DB까지 미리 붙어 보지 않는다: MySQL은 인사 전에 끊긴 연결을 세어 그 호스트를 막는다 — 오류는 takeError로 알림)
+/** Proxy only, no SSH: 127.0.0.1:ephemeral port -> proxy -> target */
+// Do not pre-connect to the DB: MySQL counts connections dropped before the handshake and blocks the host. Errors are reported via takeError
 export async function openProxyForward(proxy: ProxySpec, target: Endpoint): Promise<Tunnel> {
   let tunnel: Made | null = null
   const server = await listen(() => proxyConnect(proxy.config, proxy.password, target.host, target.port), (e) => tunnel?.setError(e))

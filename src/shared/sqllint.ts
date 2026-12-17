@@ -1,5 +1,5 @@
-// 실행 전 SQL 검사 (입력하는 동안, 서버 없이): 탐색기 정보(표 → 열)로 없는 표·없는 열에 밑줄.
-// 문자열·주석은 가리고(mask) 낱말을 훑는다. 모르는 경우(다른 스키마로 쓴 이름·함수·시스템 표·임시 표)는 건드리지 않는다
+// Pre-run SQL check (while typing, no server): underlines unknown tables/columns using explorer info
+// Strings and comments are masked; unknown cases (other-schema names, functions, system/temp tables) are left alone
 import { isNosql } from './nosql'
 import { t } from './i18n'
 import { mask, splitSql } from './sql'
@@ -16,7 +16,7 @@ interface Tok {
   text: string
   from: number
   to: number
-  /** 이름(따옴표 벗긴 것) — 낱말이 아니면 '' */
+  /** Name with quotes stripped; '' if not a word */
   name: string
   quoted: boolean
 }
@@ -34,14 +34,14 @@ function tokens(masked: string, base: number): Tok[] {
   return out
 }
 
-/** 표 이름 뒤에 올 수 있는 낱말 (별칭이 아님) */
+/** Words that can follow a table name (not aliases) */
 const STOP = new Set(['WHERE', 'ON', 'USING', 'JOIN', 'INNER', 'LEFT', 'RIGHT', 'FULL', 'CROSS', 'OUTER', 'NATURAL', 'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'OFFSET', 'FETCH', 'UNION', 'EXCEPT', 'INTERSECT', 'MINUS', 'SET', 'VALUES', 'SELECT', 'WINDOW', 'FOR', 'WITH', 'AS', 'TABLESAMPLE', 'PIVOT', 'UNPIVOT', 'LATERAL', 'APPLY', 'RETURNING', 'QUALIFY', 'DEFAULT', 'OUTPUT', 'PARTITION', 'SAMPLE', 'FINAL', 'PREWHERE', 'FORMAT', 'SETTINGS', 'CONNECT', 'START', 'MODEL', 'NOLOCK', 'GO'])
-/** 시스템 표·가짜 표 (검사하지 않음) */
+/** System and pseudo tables (not checked) */
 const SYSTEM = /^(dual|sysdate|information_schema|pg_|sqlite_|sys|mysql|performance_schema|duckdb_|system|all_|user_|dba_|v\$|gv\$|rdb\$|mon\$|sec\$)/i
 
 const tableKey = (name: string) => name.toLowerCase()
 
-/** 스크립트 안에서 만드는 표·뷰·CTE 이름 (검사할 때 있는 것으로) */
+/** Tables, views and CTEs created in the script (treated as existing) */
 function madeHere(masked: string): Set<string> {
   const out = new Set<string>()
   const add = (n: string) => out.add(tableKey(n.replace(/^["`[]|["`\]]$/g, '').split('.').pop()!))
@@ -51,7 +51,7 @@ function madeHere(masked: string): Set<string> {
   return out
 }
 
-/** schema: 표 이름 → 열 이름들 (자동 완성이 쓰는 것). 비어 있으면 검사하지 않는다 */
+/** schema: table name -> column names (as autocomplete uses). Empty = no check */
 export function lintSql(text: string, d: Dialect, schema: Record<string, string[]> | undefined): LintIssue[] {
   if (isNosql(d)) return []
   if (!schema || !Object.keys(schema).length) return []
@@ -63,7 +63,7 @@ export function lintSql(text: string, d: Dialect, schema: Record<string, string[
   for (const st of splitSql(text, d)) {
     const seg = masked.slice(st.from, st.to)
     const toks = tokens(seg, st.from)
-    /** 별칭·표 이름 → 열들 (모르는 표면 null) */
+    /** Alias/table name -> columns (null if the table is unknown) */
     const scope = new Map<string, string[] | null>()
     const upper = (i: number) => toks[i]?.text.toUpperCase() ?? ''
     const readName = (i: number): { parts: Tok[]; next: number } => {
@@ -79,14 +79,13 @@ export function lintSql(text: string, d: Dialect, schema: Record<string, string[
       const w = upper(i)
       const isFrom = w === 'FROM' || w === 'JOIN'
       if (!isFrom && w !== 'UPDATE' && !(w === 'INTO' && upper(i - 1) !== 'SELECT') && !(w === 'TABLE' && /^(TRUNCATE|ALTER|DROP|LOCK)$/.test(upper(i - 1)))) continue
-      // FROM a, b, c 처럼 이어지는 것까지
       let j = i + 1
       for (;;) {
         const tk = toks[j]
         if (!tk || !tk.name || tk.text === '(') break
         const { parts, next } = readName(j)
         j = next
-        // 함수·표 함수 (FROM generate_series(…), read_csv(…))
+        // Functions / table functions: FROM generate_series(...), read_csv(...)
         if (isFrom && toks[j]?.text === '(') break
         const last = parts[parts.length - 1]
         const known = tables.get(tableKey(last.name))
@@ -109,7 +108,6 @@ export function lintSql(text: string, d: Dialect, schema: Record<string, string[
         j++
       }
     }
-    // 별칭.열 → 그 표에 없는 열
     for (let i = 0; i + 2 < toks.length; i++) {
       const a = toks[i]
       if (!a.name || toks[i + 1].text !== '.' || !toks[i + 2].name || toks[i + 3]?.text === '.' || toks[i + 3]?.text === '(') continue

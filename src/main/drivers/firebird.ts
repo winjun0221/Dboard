@@ -1,7 +1,7 @@
-// Firebird 3.0~5.0 (node-firebird — 순수 JS 와이어 프로토콜, 클라이언트 라이브러리 필요 없음).
-// 탐색기 단계: 접속한 DB 파일(서버의 경로 또는 별칭) 하나 → 표·뷰. 스키마는 없다(6.0부터 생김).
-// 트랜잭션은 드라이버가 연다: 자동 커밋이면 문장마다 열고 확정, 수동 커밋·transaction()·SET TRANSACTION 뒤에는
-// COMMIT·ROLLBACK까지 하나를 이어 쓴다. DDL도 되돌릴 수 있지만, 같은 트랜잭션에서 만든 표에는 확정 전까지 행을 넣을 수 없다.
+// Firebird 3.0 to 5.0 (node-firebird: pure JS wire protocol, no client library)
+// Explorer: one DB file (server path or alias), then tables/views; no schemas until 6.0
+// The driver opens transactions: autocommit opens and commits per statement; manual commit, transaction() and SET TRANSACTION keep one open until COMMIT/ROLLBACK
+// DDL is rollbackable, but rows cannot be inserted into a table created in the same transaction until it is committed
 import { attachAsync, ISOLATION_READ_COMMITTED, ISOLATION_REPEATABLE_READ, ISOLATION_SERIALIZABLE, WIRE_CRYPT_REQUIRED, type Database, type Statement, type Transaction, type TransactionOptions } from 'node-firebird'
 import { designSql, FB_DDL_TX } from '../../shared/alter'
 import { quoteIdent } from '../../shared/dialect'
@@ -14,7 +14,7 @@ import { bool, elapsed, fkAction, groupColumns, groupForeignKeys, Session, str, 
 const q = (n: string) => quoteIdent('firebird', n)
 const pad = (n: number, w = 2) => String(n).padStart(w, '0')
 
-/** 결과 열 정보 (드라이버 안쪽 XSQLVAR — 타입 코드의 맨 아래 비트는 NULL 허용 표시) */
+/** Result column info (driver's internal XSQLVAR; lowest type bit marks nullable) */
 interface FbVar {
   type: number
   subType?: number
@@ -27,7 +27,7 @@ type FbStatement = Statement & { type: number; output: FbVar[]; plan?: string }
 type BlobFetch = (tx: Transaction, cb: (err: Error | null, name: string, ev: NodeJS.EventEmitter) => void) => void
 type TextBlobFetch = (tx: Transaction) => Promise<unknown>
 
-// isc_info_sql_stmt_*: 1 SELECT · 2 INSERT · 3 UPDATE · 4 DELETE · 5 DDL · 8 EXECUTE PROCEDURE · 12 SELECT … FOR UPDATE
+// isc_info_sql_stmt_*: 1 SELECT, 2 INSERT, 3 UPDATE, 4 DELETE, 5 DDL, 8 EXECUTE PROCEDURE, 12 SELECT ... FOR UPDATE
 const STMT_SELECT = new Set([1, 12])
 const STMT_DML = new Set([2, 3, 4])
 const DML_HEAD = /^\s*(INSERT|UPDATE|DELETE|MERGE)\b/i
@@ -43,19 +43,18 @@ const INT_TYPES: Record<number, number> = { 500: 4, 496: 9, 580: 18, 32752: 38 }
 
 const base = (v: FbVar) => v.type & ~1
 
-/** 결과 열 타입 글자 (보여 주기·내보내기용) */
 function varType(v: FbVar): string {
   const b = base(v)
   const scale = -(v.scale ?? 0)
   if (INT_TYPES[b] && scale > 0) return `NUMERIC(${INT_TYPES[b]},${scale})`
   const name = SQL_TYPE[b] ?? String(b)
-  // 글자 타입의 subType = 문자 집합 (1 OCTETS = 바이트, 4 UTF8 = 글자당 4바이트)
+  // Text types: subType is the character set (1 OCTETS = bytes, 4 UTF8 = 4 bytes per char)
   if (b === 452 || b === 448) return v.subType === 1 ? `${name}(${v.length ?? 0}) CHARACTER SET OCTETS` : `${name}(${v.subType === 4 ? Math.floor((v.length ?? 0) / 4) : v.length ?? 0})`
   if (b === 520) return v.subType === 1 ? 'BLOB SUB_TYPE TEXT' : 'BLOB SUB_TYPE BINARY'
   return name
 }
 
-/** 2026-12-17 06:21:46.8030 → 끝의 0은 빼고 */
+/** Drops trailing zeros, e.g. 06:21:46.8030 becomes 06:21:46.803 */
 const trimFraction = (s: string) => s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
 
 function formatLocal(d: Date, withDate: boolean): string {
@@ -78,12 +77,11 @@ function readBlob(fetch: BlobFetch, tx: Transaction): Promise<Buffer> {
   })
 }
 
-/** 드라이버 값 → 칸. BLOB은 읽는 함수로 오므로 같은 트랜잭션에서 읽는다 (글 BLOB은 글자로) */
 async function fbCell(v: unknown, x: FbVar | undefined, tx: Transaction, binLimit: number): Promise<Cell> {
   if (v === null || v === undefined) return null
   const b = x ? base(x) : 0
   if (typeof v === 'function') {
-    // 글 BLOB(blobAsText)은 Promise로 글을 주는 함수, 나머지는 콜백으로 바이트 흐름을 주는 함수
+    // Text BLOBs (blobAsText) come as a function returning a Promise of text; others as a callback-style byte stream
     if (x?.subType === 1) {
       const r = (await (v as TextBlobFetch)(tx)) as { value?: unknown }
       return r.value === null || r.value === undefined ? null : typeof r.value === 'string' ? r.value : toCell(r.value, binLimit)
@@ -111,7 +109,6 @@ async function fbRows(rows: unknown[][], vars: FbVar[], tx: Transaction, binLimi
 
 const columnsOf = (vars: FbVar[]): ResultColumn[] => vars.map((v) => ({ name: v.alias || v.field || '', type: varType(v) }))
 
-/** withMeta 결과의 fields(FieldMetadata) → XSQLVAR 모양 */
 const varsOfFields = (fields: { type: number; subType?: number; scale?: number; length?: number; alias?: string; field?: string }[]): FbVar[] => fields.map((f) => ({ ...f }))
 
 type FbError = Error & { gdscode?: number }
@@ -119,7 +116,7 @@ type FbError = Error & { gdscode?: number }
 function fbError(e: unknown): Error {
   if (!(e instanceof Error)) return new Error(String(e))
   let msg = errorMessage(e)
-  // 다른 연결이 표·인덱스·프로시저를 쓰고(컴파일해 두고) 있으면 구조를 못 바꾼다
+  // Structure cannot change while another connection uses (has compiled) the table, index or procedure
   if (/\bis in use\b/i.test(msg)) msg += '\n' + t('다른 연결(편집기 탭 등)이 이 개체를 쓰고 있어요. 그 연결을 끊거나 탭을 닫은 뒤 다시 해 보세요.')
   const err = new Error(msg) as FbError
   const code = (e as FbError).gdscode
@@ -128,7 +125,7 @@ function fbError(e: unknown): Error {
   return err
 }
 
-/** 편집기 글 → 보낼 문장: 끝의 ;는 뺀다 (PSQL도 END까지만 보낸다) */
+/** Strips the trailing ; (PSQL is sent only up to END) */
 export function firebirdStatement(sql: string): string {
   return sql.trim().replace(/;+\s*$/, '').trim()
 }
@@ -136,7 +133,6 @@ export function firebirdStatement(sql: string): string {
 const TX_END = /^\s*(COMMIT|ROLLBACK)(\s+WORK)?\s*;?\s*$/i
 const TX_START = /^\s*SET\s+TRANSACTION\b([\s\S]*)$/i
 
-/** SET TRANSACTION 뒤의 옵션 → 드라이버 트랜잭션 옵션 (격리 수준·NO WAIT·LOCK TIMEOUT·READ ONLY) */
 export function firebirdTxOptions(spec: string, readOnly = false): TransactionOptions {
   const u = spec.toUpperCase().replace(/\s+/g, ' ')
   const isolation = /SNAPSHOT TABLE STABILITY|SERIALIZABLE/.test(u) ? ISOLATION_SERIALIZABLE : /SNAPSHOT|REPEATABLE READ/.test(u) ? ISOLATION_REPEATABLE_READ : ISOLATION_READ_COMMITTED
@@ -147,7 +143,7 @@ export function firebirdTxOptions(spec: string, readOnly = false): TransactionOp
 export class FirebirdSession extends Session {
   readonly dialect = 'firebird' as const
   private tx: Transaction | null = null
-  /** SET TRANSACTION으로 연 트랜잭션 (COMMIT·ROLLBACK까지 자동 커밋하지 않음) */
+  /** Transaction opened by SET TRANSACTION (no autocommit until COMMIT/ROLLBACK) */
   private explicit = false
   private readOnly = false
 
@@ -171,7 +167,6 @@ export class FirebirdSession extends Session {
     if (tx) await (commit ? tx.commitAsync() : tx.rollbackAsync())
   }
 
-  /** 트랜잭션 안에서 실행하고, 자동 커밋이면 확정(실패면 되돌림) */
   private async within<T>(fn: (tx: Transaction) => Promise<T>): Promise<T> {
     const tx = await this.txn()
     try {
@@ -184,7 +179,7 @@ export class FirebirdSession extends Session {
     }
   }
 
-  /** COMMIT·ROLLBACK·SET TRANSACTION은 서버에 보내지 않고 드라이버 트랜잭션으로 처리. 처리했으면 true */
+  /** COMMIT/ROLLBACK/SET TRANSACTION are handled via the driver transaction, not sent to the server; returns true if handled */
   private async control(text: string): Promise<boolean> {
     const m = TX_END.exec(text)
     if (m) {
@@ -197,7 +192,7 @@ export class FirebirdSession extends Session {
     }
     const st = TX_START.exec(text)
     if (st) {
-      // isql처럼: 열린 트랜잭션이 있으면 먼저 끝내야 한다
+      // Like isql: an open transaction must be ended first
       if (this.tx) throw new Error(t('트랜잭션이 이미 열려 있어요. COMMIT이나 ROLLBACK 뒤에 SET TRANSACTION을 써 주세요'))
       try {
         this.tx = await this.db.transactionAsync(firebirdTxOptions(st[1], this.readOnly))
@@ -210,7 +205,7 @@ export class FirebirdSession extends Session {
     return false
   }
 
-  /** XSQLVAR가 있는 준비된 문장 (EXECUTE BLOCK … RETURNS도 SELECT처럼 커서를 준다) */
+  /** Prepared statement with XSQLVAR (EXECUTE BLOCK ... RETURNS also gives a cursor like SELECT) */
   private async prepare(tx: Transaction, sql: string): Promise<FbStatement> {
     return (await tx.newStatementAsync(sql)) as FbStatement
   }
@@ -238,11 +233,11 @@ export class FirebirdSession extends Session {
         }
       }
       await st.dropAsync().catch(() => undefined)
-      // 바뀐 행 수를 받으려고 다시 준비해 실행 (EXECUTE PROCEDURE·RETURNING은 한 행을 돌려준다)
+      // Re-prepare and run to get the affected row count (EXECUTE PROCEDURE and RETURNING return one row)
       const r = await tx.executeAsync(text, [], { withMeta: true })
       const vars = varsOfFields(r.fields ?? [])
       const one = r.rows === undefined ? null : Array.isArray(r.rows) && Array.isArray(r.rows[0]) ? (r.rows as unknown[][]) : [r.rows as unknown[]]
-      // INSERT … RETURNING은 서버가 EXECUTE PROCEDURE 종류(8)로 알려 줘서 글로도 본다
+      // The server reports INSERT ... RETURNING as EXECUTE PROCEDURE (8), so the text is checked too
       const affected = STMT_DML.has(type) || DML_HEAD.test(text) ? (r.affectedRows ?? null) : null
       if (one && vars.length) return [{ sql, columns: columnsOf(vars), rows: await fbRows(one, vars, tx, 64), truncated: false, affected, ms: elapsed(t0) }]
       return [{ sql, columns: null, rows: [], truncated: false, affected, ms: elapsed(t0) }]
@@ -294,7 +289,7 @@ export class FirebirdSession extends Session {
     })
   }
 
-  /** 여러 행 넣기: 여러 행 VALUES가 없어서 한 번 준비한 INSERT를 행마다 실행 */
+  /** No multi-row VALUES, so prepare one INSERT and run it per row */
   protected async insertManyRaw(ref: TableRef, columns: string[], rows: Cell[][]): Promise<number> {
     if (!columns.length || !rows.length) return 0
     const sql = `INSERT INTO ${q(ref.table)} (${columns.map(q).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`
@@ -309,7 +304,7 @@ export class FirebirdSession extends Session {
     })
   }
 
-  /** 실행 계획 (문장은 실행하지 않음): 준비할 때 서버가 주는 PLAN 글 */
+  /** Execution plan without running the statement: the PLAN text the server returns on prepare */
   async plan(sql: string): Promise<string> {
     return this.lock(() =>
       this.within(async (tx) => {
@@ -342,13 +337,9 @@ export class FirebirdSession extends Session {
   }
 
   async setSchema(): Promise<void> {
-    // 스키마 없음 (5.0까지)
   }
 }
 
-// ───────── 시스템 표 읽기 ─────────
-
-/** RDB$FIELDS의 타입 코드 → 타입 글자 */
 function fieldType(x: Cell[], at: number): string {
   const type = Number(x[at])
   const sub = Number(x[at + 1] ?? 0)
@@ -399,7 +390,7 @@ function fieldType(x: Cell[], at: number): string {
   return `UNKNOWN(${type})`
 }
 
-/** RDB$FIELDS 열 7개 (fieldType이 읽는 순서) */
+/** 7 RDB$FIELDS columns (in the order fieldType reads them) */
 const FIELD_COLS = (f: string) => `${f}.RDB$FIELD_TYPE, ${f}.RDB$FIELD_SUB_TYPE, ${f}.RDB$FIELD_LENGTH, ${f}.RDB$CHARACTER_LENGTH, ${f}.RDB$FIELD_PRECISION, ${f}.RDB$FIELD_SCALE, ${f}.RDB$CHARACTER_SET_ID`
 
 const COLS_SQL = `SELECT TRIM(rf.RDB$FIELD_NAME), ${FIELD_COLS('f')},
@@ -407,10 +398,9 @@ const COLS_SQL = `SELECT TRIM(rf.RDB$FIELD_NAME), ${FIELD_COLS('f')},
   FROM RDB$RELATION_FIELDS rf JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE
   WHERE rf.RDB$RELATION_NAME = ? ORDER BY rf.RDB$FIELD_POSITION`
 
-/** 'DEFAULT 0' → '0' */
 const defaultExpr = (v: Cell) => (v === null ? '' : str(v).trim().replace(/^DEFAULT\s+/i, '').trim())
 
-/** 서버가 지은 이름 (INTEG_12·RDB$PRIMARY3·RDB$FOREIGN5 등) — 다른 DB에 다시 만들 때는 빼고 서버에 맡긴다 */
+/** Server-generated names (INTEG_12, RDB$PRIMARY3, RDB$FOREIGN5, ...); omitted when recreating in another DB so the server names them */
 const autoName = (n: string) => /^(INTEG_\d+|RDB\$(PRIMARY|FOREIGN)?\d+)$/.test(n)
 
 async function pkOf(s: Session, table: string): Promise<{ name: string; columns: string[] }> {
@@ -423,7 +413,7 @@ async function pkOf(s: Session, table: string): Promise<{ name: string; columns:
   return { name: str(r.rows[0]?.[0]), columns: r.rows.map((x) => str(x[1])) }
 }
 
-/** 인덱스 행: 이름, 고유, 제약 종류, 열, 식, 내림차순, 제약 이름 */
+/** Index rows: name, unique, constraint type, column, expression, descending, constraint name */
 async function indexRows(s: Session, table: string) {
   return (await s.query(
     `SELECT TRIM(i.RDB$INDEX_NAME), COALESCE(i.RDB$UNIQUE_FLAG, 0), TRIM(rc.RDB$CONSTRAINT_TYPE), TRIM(sg.RDB$FIELD_NAME), i.RDB$EXPRESSION_SOURCE, COALESCE(i.RDB$INDEX_TYPE, 0), TRIM(rc.RDB$CONSTRAINT_NAME)
@@ -435,7 +425,7 @@ async function indexRows(s: Session, table: string) {
   )).rows
 }
 
-/** 외래 키 행: 이름, 열, (스키마 자리 ''), 참조 표, 참조 열, ON UPDATE, ON DELETE */
+/** FK rows: name, column, '' (schema slot), ref table, ref column, ON UPDATE, ON DELETE */
 async function fkRows(s: Session, table: string) {
   return (await s.query(
     `SELECT TRIM(rc.RDB$CONSTRAINT_NAME), TRIM(sg.RDB$FIELD_NAME), '', TRIM(pk.RDB$RELATION_NAME), TRIM(ps.RDB$FIELD_NAME), TRIM(rf.RDB$UPDATE_RULE), TRIM(rf.RDB$DELETE_RULE)
@@ -449,7 +439,7 @@ async function fkRows(s: Session, table: string) {
   )).rows
 }
 
-/** Firebird의 RESTRICT(기본값)는 NO ACTION과 같다 */
+/** Firebird's RESTRICT (the default) is the same as NO ACTION */
 const fbAction = (v: Cell) => (str(v).trim().toUpperCase() === 'RESTRICT' ? 'NO ACTION' : fkAction(str(v)))
 
 async function fbColumns(s: Session, ref: TableRef): Promise<ColumnInfo[]> {
@@ -467,9 +457,6 @@ async function fbColumns(s: Session, ref: TableRef): Promise<ColumnInfo[]> {
   }))
 }
 
-// ───────── 트리거·프로시저 원본 ─────────
-
-/** RDB$TRIGGER_TYPE → BEFORE INSERT OR UPDATE · ON CONNECT … */
 export function triggerEvent(type: number): string {
   if (type >= 8192 && type < 16384) return ['ON CONNECT', 'ON DISCONNECT', 'ON TRANSACTION START', 'ON TRANSACTION COMMIT', 'ON TRANSACTION ROLLBACK'][type - 8192] ?? ''
   if (type >= 16384) return `${type & 1 ? 'AFTER' : 'BEFORE'} ANY DDL STATEMENT`
@@ -482,18 +469,16 @@ export function triggerEvent(type: number): string {
   return `${phase} ${acts.join(' OR ')}`
 }
 
-/** PSQL 본문: AS로 시작하지 않으면 붙인다 */
 const body = (src: Cell) => {
   const b = str(src).trim()
   return /^AS\b/i.test(b) ? b : 'AS\n' + b
 }
 
-/** SET TERM으로 감싼 PSQL 문 (isql에서도, 편집기에서도 그대로 실행) */
+/** PSQL wrapped in SET TERM so it runs as is in isql and the editor */
 const psql = (stmts: string[]) => `SET TERM ^ ;\n\n${stmts.map((x) => x.trim() + '^').join('\n\n')}\n\nSET TERM ; ^\n`
 
-/** 프로시저·함수 매개변수 글자: 이름 타입 [NOT NULL] [= 기본값] */
 function paramText(x: Cell[]): string {
-  // x: 이름, 타입 7개, 도메인, 기본값, 표, 열, NOT NULL, 방식(1 = TYPE OF)
+  // x: name, 7 type columns, domain, default, table, column, NOT NULL, mode (1 = TYPE OF)
   const name = str(x[0])
   const domain = str(x[8])
   let type = fieldType(x, 1)
@@ -526,7 +511,7 @@ export const firebirdDriver: DriverModule = {
         numericMode: 'safe',
         dateStrings: true,
         connectTimeout: 15_000,
-        // Firebird의 통신 암호화(Wire crypt)는 인증서 없이 서버와 키를 나눈다: "SSL 쓰기"면 반드시 암호화
+        // Firebird wire encryption negotiates keys without certificates; with 'use SSL' it is mandatory
         ...(o.config.ssl !== 'off' ? { wireCrypt: WIRE_CRYPT_REQUIRED } : {}),
       })) as Database
     } catch (e) {
@@ -537,7 +522,7 @@ export const firebirdDriver: DriverModule = {
       const r = await db.queryAsync<{ V: string }>("SELECT rdb$get_context('SYSTEM', 'ENGINE_VERSION') AS V FROM RDB$DATABASE")
       engine = str(r[0]?.V ?? '')
     } catch {
-      // 2.5 이전
+      // Before 2.5
     }
     return new FirebirdSession(db, database, engine)
   },
@@ -555,7 +540,7 @@ export const firebirdDriver: DriverModule = {
   },
 
   async objects(s, _db, _schema, o) {
-    // RDB$RELATION_TYPE: 0 표 · 1 뷰 · 2 외부 표 · 3 가상(MON$) · 4·5 전역 임시 표
+    // RDB$RELATION_TYPE: 0 table, 1 view, 2 external table, 3 virtual (MON$), 4/5 global temporary
     const r = await s.query(
       `SELECT TRIM(r.RDB$RELATION_NAME), CASE WHEN r.RDB$VIEW_BLR IS NULL THEN 'table' ELSE 'view' END, r.RDB$DESCRIPTION
        FROM RDB$RELATIONS r WHERE ${o.showSystem ? '1 = 1' : sysFlag('r.')} ORDER BY 1`,
@@ -590,7 +575,7 @@ export const firebirdDriver: DriverModule = {
     const x = await firebirdDriver.design(s, ref)
     const comp = await s.query('SELECT TRIM(rf.RDB$FIELD_NAME), f.RDB$COMPUTED_SOURCE FROM RDB$RELATION_FIELDS rf JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE WHERE rf.RDB$RELATION_NAME = ? AND f.RDB$COMPUTED_SOURCE IS NOT NULL', [ref.table])
     const computed = new Map(comp.rows.map((c) => [str(c[0]), str(c[1]).trim()]))
-    // 다른 DB에 다시 만들 수 있게: 서버가 지은 제약 이름은 빼고, 계산 열은 COMPUTED BY로
+    // For recreating in another DB: omit server-generated constraint names, use COMPUTED BY for computed columns
     const forScript: TableDesign = {
       ...x,
       pkName: autoName(x.pkName) ? '' : x.pkName,
@@ -599,7 +584,7 @@ export const firebirdDriver: DriverModule = {
       indexes: x.indexes.map((i) => (i.constraint && autoName(i.name) ? { ...i, name: `uq_${x.name}_${i.columns.join('_')}`.slice(0, 63) } : i)),
     }
     const out = designSql('firebird', { db: ref.db, schema: '' }, null, forScript).statements.filter((st) => st !== FB_DDL_TX && st !== 'COMMIT')
-    // 이름 없는 외래 키는 fk_표_열로 이름이 붙으니 서버가 지은 이름(INTEG_n)과 겹칠 일이 없다
+    // Unnamed FKs get fk_table_column names, so they cannot clash with server-generated names (INTEG_n)
     const checks = await s.query(
       `SELECT TRIM(rc.RDB$CONSTRAINT_NAME), tr.RDB$TRIGGER_SOURCE FROM RDB$RELATION_CONSTRAINTS rc
          JOIN RDB$CHECK_CONSTRAINTS cc ON cc.RDB$CONSTRAINT_NAME = rc.RDB$CONSTRAINT_NAME
@@ -703,7 +688,7 @@ export const firebirdDriver: DriverModule = {
            LEFT JOIN MON$STATEMENTS st ON st.MON$ATTACHMENT_ID = a.MON$ATTACHMENT_ID AND st.MON$STATE = 1
          WHERE a.MON$SYSTEM_FLAG = 0 ORDER BY 1`,
       )
-      // 문장이 여럿 실행 중이면 줄이 여럿 → 세션마다 첫 줄
+      // Several running statements give several rows; take the first per session
       const seen = new Set<string>()
       const out = []
       for (const x of r.rows) {
@@ -726,7 +711,7 @@ export const firebirdDriver: DriverModule = {
     },
     async kill(s, id, queryOnly) {
       if (!/^\d+$/.test(id)) throw new Error(t('잘못된 요청'))
-      // MON$ 표에서 지우면 서버가 끊는다(쿼리만이면 실행 중인 문장만 멈춘다)
+      // Deleting from the MON$ table makes the server disconnect (with queryOnly, only the running statement stops)
       await s.exec(queryOnly ? 'DELETE FROM MON$STATEMENTS WHERE MON$ATTACHMENT_ID = ? AND MON$STATE = 1' : 'DELETE FROM MON$ATTACHMENTS WHERE MON$ATTACHMENT_ID = ?', [Number(id)])
     },
   },
@@ -817,7 +802,7 @@ export const firebirdDriver: DriverModule = {
     const r = await s.query(COLS_SQL, [ref.table])
     if (!r.rows.length) throw new Error(t('표를 찾지 못했어요: {name}', { name: ref.table }))
     const pk = await pkOf(s, ref.table)
-    // 기본 키·외래 키가 만든 인덱스는 빼고, UNIQUE 제약은 제약으로, 식·내림차순 인덱스는 원래 문장 그대로
+    // Skip indexes created by PK/FK; UNIQUE ones become constraints; expression and descending indexes keep their original statement
     const map = new Map<string, DesignIndex & { expr: string; desc: boolean }>()
     for (const x of await indexRows(s, ref.table)) {
       const kind = str(x[2])

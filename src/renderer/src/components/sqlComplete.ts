@@ -1,4 +1,4 @@
-// 자동 완성 보탬: 지금 문장의 FROM·JOIN 등에 나온 표의 열 이름 (표.열·별칭.열·표 이름·키워드는 lang-sql이 한다)
+// Extra autocomplete: columns of tables named in the current statement's FROM/JOIN etc. (table.column, alias.column, table names and keywords are lang-sql's job)
 import { snippetCompletion, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
 import { syntaxTree } from '@codemirror/language'
 import type { Dialect } from '../../../shared/types'
@@ -8,7 +8,6 @@ import { quoteIdent, selectTop } from '../../../shared/dialect'
 const WORD = /[\p{L}\p{N}_$]+/u
 const VALID = /^[\p{L}\p{N}_$]*$/u
 const PLAIN = /^[A-Za-z_][A-Za-z0-9_$]*$/
-/** 문서가 아주 크면 커서 둘레만 본다 */
 const WINDOW = 40_000
 
 export function columnCompletion(schema: Record<string, string[]> | undefined, d: Dialect) {
@@ -20,7 +19,7 @@ export function columnCompletion(schema: Record<string, string[]> | undefined, d
     const word = ctx.matchBefore(WORD)
     if (!word && !ctx.explicit) return null
     const from = word?.from ?? ctx.pos
-    // 점 뒤(표.열)는 lang-sql 몫
+    // After a dot (table.column) lang-sql handles it
     if (ctx.state.sliceDoc(Math.max(0, from - 1), from) === '.') return null
     const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1)
     if (/String|Comment|QuotedIdentifier/i.test(node.type.name)) return null
@@ -45,7 +44,7 @@ export function columnCompletion(schema: Record<string, string[]> | undefined, d
   }
 }
 
-/** 코드 템플릿: sel + Tab → SELECT * FROM … (넣은 뒤 Tab으로 다음 칸). ${1:x}처럼 같은 번호는 같이 바뀐다 */
+/** Code templates: sel + Tab -> SELECT * FROM ... (Tab moves to the next slot). Same number like ${1:x} edits together */
 const TEMPLATES: [string, string][] = [
   ['sel', 'SELECT * FROM ${table}'],
   ['selw', 'SELECT * FROM ${table} WHERE ${condition}'],
@@ -63,7 +62,7 @@ export function templateCompletion(d: Dialect) {
   return (ctx: CompletionContext): CompletionResult | null => {
     const w = ctx.matchBefore(/[A-Za-z]+/)
     if (!w || (w.from === w.to && !ctx.explicit)) return null
-    // 문자열·주석·이름(점 뒤) 안에서는 띄우지 않는다
+    // Not inside strings, comments, or names after a dot
     const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1)
     if (/String|Comment|QuotedIdentifier/.test(node.name)) return null
     if (w.from > 0 && ctx.state.sliceDoc(w.from - 1, w.from) === '.') return null

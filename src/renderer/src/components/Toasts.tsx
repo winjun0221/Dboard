@@ -9,7 +9,6 @@ export interface Toast {
 
 const ICON = { info: Info, success: CircleCheck, warn: TriangleAlert, error: CircleAlert }
 
-/** 오른쪽 아래 알림 (git 작업 결과·오류) */
 export default function Toasts({ toasts, onClose }: { toasts: Toast[]; onClose: (id: number) => void }) {
   return (
     <div className="toasts" role="status" aria-live="polite">

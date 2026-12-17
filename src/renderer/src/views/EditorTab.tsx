@@ -1,6 +1,4 @@
-// SQL 편집기 탭: 위 = 편집기, 아래 = 결과(표마다 탭) + 실행 로그
-// Ctrl+Enter: 고른 부분(없으면 커서 아래 문장), Alt+X: 전체 스크립트. 문장을 차례로 실행하다 오류가 나면 멈춘다.
-// 수동 커밋(커밋·롤백 단추), SQL 정렬(Ctrl+Shift+F), 실행 계획(Ctrl+Shift+E), 운영 DB 확인·읽기 전용 막기
+// SQL editor tab: editor on top, result tabs and run log below
 import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { format as formatSql } from 'sql-formatter'
@@ -26,7 +24,6 @@ import { ParamsDialog } from '../dialogs/ParamsDialog'
 
 const PARAMS_KEY = 'dboard.params'
 
-/** 지난번에 넣은 쿼리 변수 값 (이름마다) */
 function loadParams(): Record<string, string> {
   try {
     const v = JSON.parse(localStorage.getItem(PARAMS_KEY) ?? '{}') as unknown
@@ -47,7 +44,6 @@ const DDL_WORDS = new Set(['CREATE', 'DROP', 'ALTER', 'RENAME', 'TRUNCATE', 'COM
 const END_WORDS = new Set(['COMMIT', 'ROLLBACK', 'END', 'ABORT'])
 const FORMAT_LANG: Partial<Record<DriverKind, 'sqlite' | 'mysql' | 'mariadb' | 'postgresql' | 'transactsql' | 'plsql' | 'clickhouse' | 'duckdb'>> = { files: 'duckdb', sqlite: 'sqlite', mysql: 'mysql', mariadb: 'mariadb', postgres: 'postgresql', mssql: 'transactsql', oracle: 'plsql', clickhouse: 'clickhouse', duckdb: 'duckdb' }
 
-/** 수동 커밋을 끄거나 닫을 때: 남은 변경을 커밋할지 롤백할지 */
 function TxEndDialog({ n, onClose, onPick }: { n: number; onClose: () => void; onPick: (commit: boolean) => void }) {
   return (
     <Dialog title={t('커밋하지 않은 변경')} icon={GitCommitHorizontal} width={460} submitLabel={t('커밋')} onClose={onClose} onSubmit={() => onPick(true)}
@@ -67,14 +63,14 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   const [runs, setRuns] = useState<RunItem[]>([])
   const [checking, setChecking] = useState(false)
   const [view, setView] = useState<number | 'log' | 'plan' | `pin:${number}`>('log')
-  // 고정한 결과: 다음에 실행해도 남는다 (편집기 탭을 닫으면 사라짐)
+  // Pinned results survive re-runs (dropped when the editor tab closes)
   const [pinned, setPinned] = useState<{ id: number; label: string; sql: string; result: StatementResult }[]>([])
   const pinSeq = useRef(0)
   const [plan, setPlan] = useState<{ sql: string; result?: ExplainResult; error?: string } | null>(null)
   const [planAsText, setPlanAsText] = useState(false)
-  /** 수동 커밋에서 아직 커밋하지 않은 (데이터를 바꾸는) 문장 수 */
+  /** Data-changing statements not yet committed in manual-commit mode */
   const [pending, setPending] = useState(0)
-  // ClickHouse는 트랜잭션이 없어서 늘 자동 커밋
+  // ClickHouse has no transactions, so it is always autocommit
   const canTx = features(dialectOf(conn?.driver ?? 'sqlite')).transactions
   const manual = canTx && (tab.manual ?? conn?.production === true)
   const [running, setRunning] = useState(false)
@@ -85,7 +81,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   const isOn = ws.connected.has(tab.connId)
   const driver = conn?.driver ?? 'sqlite'
   const d = dialectOf(driver)
-  // Redis·MongoDB: 정렬·실행 계획·검사·다시 실행해서 내보내기 없음
+  // Redis/MongoDB: no formatting, explain, check, or re-run export
   const sqlDb = features(d).sql
   const dbs = useDatabases(tab.connId, isOn)
   const pickSchema = features(d).schemaPicker
@@ -98,7 +94,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     return () => registerEditor(tab.id, null)
   }, [tab.id])
 
-  // 제목 줄 SQL 메뉴에서 실행·취소 (그때그때 최신 함수로)
+  // Run/cancel from the title bar SQL menu (always calls the latest closures)
   const actions = useRef<EditorActions | null>(null)
   useEffect(() => {
     registerActions(tab.id, {
@@ -123,13 +119,13 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     return () => registerActions(tab.id, null)
   }, [tab.id])
 
-  // 커밋하지 않은 변경이 있으면 탭을 닫을 때 묻는다 (닫으면 연결과 함께 되돌려짐)
+  // Ask before closing with uncommitted changes (closing rolls them back with the connection)
   useEffect(() => {
     setDirty(tab.id, pending > 0 || !!tab.modified)
     return () => setDirty(tab.id, false)
   }, [tab.id, pending, tab.modified])
 
-  /** 편집기 안의 이름 → 지금 DB·스키마의 표 (자동 완성 목록에 있는 것만) */
+  /** Editor name → table in the current DB/schema (only those in the autocomplete list) */
   const resolveName = (raw: string): TableRef | null => {
     const parts = raw.split('.').map((p) => p.replace(/^[`"[]|[`"\]]$/g, '')).filter(Boolean)
     const table = parts[parts.length - 1]
@@ -157,14 +153,13 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     return cols ? { title: ref.table, columns: cols.map((c) => ({ name: c.name, type: c.type, pk: c.pk })) } : null
   }
 
-  /** SQL 파일로 저장. 연결된 파일이 없거나 as면 저장 창 */
   const saveFile = async (as: boolean) => {
     const text = ed.current?.text() ?? ''
     try {
       const r = await api.saveSqlFile(as ? null : tab.file ?? null, text, tab.title)
       if (!r) return
       ws.updateTab(tab.id, { file: r.path, title: r.name, modified: false })
-      // 바로 닫아도 묻지 않게 (효과가 돌기 전에 Ctrl+W가 올 수 있다)
+      // Clear dirty now so an immediate Ctrl+W doesn't prompt (the effect may not have run yet)
       setDirty(tab.id, pending > 0)
       void qc.invalidateQueries({ queryKey: ['scripts'] })
       ui.notify(t('저장했어요: {name}', { name: r.name }), 'success')
@@ -173,7 +168,6 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     }
   }
 
-  // 실행 중 걸린 시간 표시
   useEffect(() => {
     if (!running) return
     const id = window.setInterval(() => tick((x) => x + 1), 200)
@@ -182,7 +176,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
 
   if (!conn) return null
 
-  /** 실행할 문장들: 고른 부분(SQL Server는 통째로 배치 하나) / 커서 문장 / 전체 */
+  /** Statements to run: selection (SQL Server: whole batch) / cursor statement / all */
   const piecesFor = (mode: 'current' | 'script'): string[] => {
     const h = ed.current
     if (!h) return []
@@ -206,7 +200,6 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       ui.notify(t('실행할 SQL이 없어요'), 'warn')
       return
     }
-    // 쿼리 변수: 값을 물어서 그 자리에 넣는다
     if (ws.settings.queryParams !== false) {
       const names = [...new Set(pieces.flatMap((p) => findParams(p, d).map((x) => x.name)))]
       if (names.length) {
@@ -217,7 +210,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
         try {
           localStorage.setItem(PARAMS_KEY, JSON.stringify({ ...loadParams(), ...values }))
         } catch {
-          // 기억 못 해도 실행은 한다
+          // Still run even if the values cannot be remembered
         }
         pieces = pieces.map((p) => bindParams(p, d, values))
       }
@@ -227,7 +220,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       ui.notify(t('읽기 전용 접속이라 데이터나 구조를 바꾸는 문장은 실행할 수 없어요'), 'error')
       return
     }
-    // 운영 DB: 자동 커밋이면 바로 반영되니 한 번 더 묻는다 (수동 커밋이면 커밋할 때 묻는다)
+    // Production DB on autocommit applies immediately, so confirm; with manual commit it asks at commit time
     if (conn.production === true && !manual && writes.length) {
       const ok = await ui.confirm({
         title: t('운영 DB'),
@@ -238,7 +231,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       if (!ok) return
     }
     if (ws.settings.confirmDangerous && pieces.some((p) => isDangerous(p, d))) {
-      // Redis·MongoDB: FLUSHDB·dropDatabase·조건 없는 deleteMany 등
+      // Redis/MongoDB: FLUSHDB, dropDatabase, unfiltered deleteMany, etc.
       const nosql = !features(d).sql
       const ok = await ui.confirm({
         title: nosql ? t('한꺼번에 지우거나 바꾸는 명령') : t('WHERE 없는 UPDATE·DELETE'),
@@ -322,7 +315,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     }
   }
 
-  /** 실행 계획: 고른 부분(첫 문장) 또는 커서 문장. 실행하지 않는다 */
+  /** Explain the selection (first statement) or cursor statement without executing it */
   const showPlan = async () => {
     if (!sqlDb) return
     if (running) return
@@ -345,7 +338,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     }
   }
 
-  /** SQL 정렬: 고른 부분 또는 전체 (SQL Server는 GO마다 따로) */
+  /** Selection or whole text; SQL Server is split per GO */
   const formatText = () => {
     if (!sqlDb) return
     const h = ed.current
@@ -363,7 +356,6 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     }
   }
 
-  /** 수동 커밋의 커밋·롤백 */
   const endTx = async (commit: boolean) => {
     if (commit && conn.production === true && pending > 0) {
       const ok = await ui.confirm({ title: t('운영 DB'), message: t('운영 DB "{name}"에 바뀐 내용({n}개 문장)을 커밋할까요?', { name: conn.name, n: pending }), confirm: t('커밋'), danger: true })
@@ -380,7 +372,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     }
   }
 
-  /** 남은 변경이 있으면 커밋·롤백을 물어본 뒤 true (그만두면 false) */
+  /** Ask commit/rollback if changes remain; resolves false if cancelled */
   const settlePending = () => new Promise<boolean>((resolve) => {
     if (pending === 0) return resolve(true)
     ui.open((close) => <TxEndDialog n={pending} onClose={() => { resolve(false); close() }} onPick={async (commit) => { close(); resolve(await endTx(commit)) }} />)
@@ -408,7 +400,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   }
 
   const dbList = dbs.data?.databases ?? []
-  /** SQL 검사: 실행 계획만 물어 오류를 밑줄로 (고른 부분이 있으면 그 부분만) */
+  /** Check via explain only, underlining errors (selection only, if any) */
   const checkText = async () => {
     if (!sqlDb) return
     const e = ed.current
@@ -432,7 +424,6 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   }
   const resultTabs = runs.map((r, i) => ({ r, i })).filter((x) => x.r.result?.columns)
   const resultLabel = (i: number) => t('결과 {n}', { n: resultTabs.findIndex((x) => x.i === i) + 1 })
-  /** 비교할 수 있는 결과: 이번 결과들 + 고정한 결과 */
   const namedResults = () => [
     ...resultTabs.map(({ r, i }) => ({ label: resultLabel(i), result: r.result! })),
     ...pinned.map((p) => ({ label: p.label, result: p.result })),

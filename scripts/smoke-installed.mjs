@@ -1,6 +1,5 @@
-// 설치된 DBoard.exe(또는 인자로 준 exe, 예: release/win-unpacked/DBoard.exe)를 띄워 실제로 도는지 확인:
-// 시험용 SQLite 접속을 미리 넣어 두고 → 연결 → SQL 실행(설치본 안의 SQLite 작업 스레드) → 제목 줄 메뉴 → SQL 덤프 → 덤프 다시 넣기 → 창 캡처
-// 사용: node scripts/smoke-installed.mjs [exe 경로] [결과 폴더]   (Windows 전용)
+// Smoke test of the installed DBoard.exe (or the exe given, e.g. release/win-unpacked/DBoard.exe): connect, run SQL, dump and restore, capture the window
+// Usage: node scripts/smoke-installed.mjs [exe path] [output dir] (Windows only)
 import { _electron as electron } from 'playwright-core'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -39,7 +38,6 @@ try {
   await win.keyboard.press('Control+Enter')
   await win.waitForSelector('.result-view .g-row', { timeout: 20000 })
   const n = await win.locator('.result-view .g-row').first().locator('.g-cell').first().innerText()
-  // SQL 덤프(orders) → 같은 DB에 다시 넣기 (설치본 안에서 파일 쓰기·읽기). 파일 창은 정해 둔 경로를 돌려주게
   const dumpFile = path.join(out, 'orders.sql')
   await app.evaluate(({ dialog }, file) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath: file })

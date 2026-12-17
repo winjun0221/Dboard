@@ -1,4 +1,4 @@
-// 세션 관리자: 서버에 붙은 연결 목록(사용자·DB·상태·걸린 시간·쿼리), 쿼리 취소·연결 끊기 + 잠금 대기(누가 누구를 막는지). 대화 상자라 useWs 금지: 접속은 props로
+// Session manager: server connections (user, DB, state, elapsed time, query), cancel query / kill connection, plus lock waits (who blocks whom). Dialog, so no useWs: connections via props
 import { features } from '../../../shared/features'
 import { dialectOf } from '../../../shared/types'
 import { useState } from 'react'
@@ -29,7 +29,7 @@ export function SessionsDialog({ conn, onClose, start = 'sessions' }: { conn: Co
   const [activeOnly, setActiveOnly] = useState(false)
   const [filter, setFilter] = useState('')
   const q = useQuery({ queryKey: ['sessions', conn.id], queryFn: () => api.serverSessions(conn.id), refetchInterval: auto ? 3000 : false, staleTime: 0, enabled: tab === 'sessions' })
-  // 잠금 대기는 탭을 보지 않아도 개수를 보여 주려고 늘 읽는다
+  // Always fetched so the lock count shows even when the tab is not visible
   const locks = useQuery({ queryKey: ['locks', conn.id], queryFn: () => api.lockWaits(conn.id), refetchInterval: auto ? 3000 : false, staleTime: 0, enabled: canLocks })
   const canCancelQuery = features(dialectOf(conn.driver)).cancelQuery
 
@@ -55,7 +55,6 @@ export function SessionsDialog({ conn, onClose, start = 'sessions' }: { conn: Co
 
   const killBlocker = (x: LockWait) => kill({ id: x.blocking, user: x.blockingUser, db: '', host: '', app: '', state: '', seconds: null, query: x.blockingQuery, own: false }, false)
   const lockList = (locks.data ?? []).filter((x) => !needleOf(filter) || [x.waiting, x.waitingUser, x.waitingQuery, x.blocking, x.blockingUser, x.blockingQuery, x.lock, x.object].some((v) => v.toLowerCase().includes(needleOf(filter))))
-  // 사슬의 맨 앞(남에게 막히지 않고 막기만 하는) 세션
   const roots = new Set((locks.data ?? []).map((x) => x.blocking).filter((b) => !(locks.data ?? []).some((x) => x.waiting === b)))
 
   const needle = needleOf(filter)

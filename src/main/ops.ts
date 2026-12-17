@@ -1,4 +1,4 @@
-// 표 데이터 보기·고치기, CSV 내보내기·가져오기 (Electron 없이 — 테스트에서 그대로 쓴다)
+// Table data view/edit, CSV export/import (no Electron, so tests use it directly)
 import fs from 'node:fs'
 import path from 'node:path'
 import { readJson, readXlsx } from './tabular'
@@ -14,11 +14,11 @@ import type { Live } from './conn'
 import { errorMessage } from './errors'
 
 const keyCache = new Map<string, TableKey>()
-/** 가져오기: 한 번에 넣는 행 수 (실패하면 몇 번째 행인지 알린다) */
+/** Import: rows inserted per batch (a failure reports which rows) */
 const IMPORT_CHUNK = 5000
 const keyId = (live: Live, ref: TableRef) => `${live.config.id}\u0000${ref.db}\u0000${ref.schema}\u0000${ref.table}`
 
-/** 행을 찾는 열: 기본 키 → SQLite rowid → 모든 열 */
+/** Row-identifying columns: primary key → SQLite rowid → all columns */
 export async function tableKey(live: Live, ref: TableRef, refresh = false): Promise<TableKey> {
   const id = keyId(live, ref)
   const cached = keyCache.get(id)
@@ -30,7 +30,7 @@ export async function tableKey(live: Live, ref: TableRef, refresh = false): Prom
   let key: TableKey
   if (pk.length) key = { kind: 'pk', columns: pk }
   else if (features(live.mod.dialect).rowid) {
-    // 뷰는 rowid가 없다 (SQLite _rowid_, DuckDB rowid, Oracle ROWID)
+    // Views have no rowid (SQLite _rowid_, DuckDB rowid, Oracle ROWID)
     const objs = await live.mod.objects(s, ref.db, ref.schema, { showSystem: true })
     const isView = objs.find((o) => o.name === ref.table)?.kind === 'view'
     key = isView ? { kind: 'all', columns: cols.map((c) => c.name) } : { kind: 'rowid', columns: [] }
@@ -72,7 +72,7 @@ export async function countRows(live: Live, ref: TableRef, filter: string): Prom
   return Number(r.rows[0]?.[0] ?? 0)
 }
 
-/** 바뀜을 한 트랜잭션으로 저장. UPDATE·DELETE가 한 행이 아닌 행을 바꾸면 전부 되돌린다 */
+/** Saves changes in one transaction; if an UPDATE/DELETE touches other than one row, everything is rolled back */
 export async function applyChanges(live: Live, ref: TableRef, changes: RowChange[]): Promise<number> {
   if (changes.length === 0) return 0
   const key = await tableKey(live, ref)
@@ -94,7 +94,7 @@ export async function applyChanges(live: Live, ref: TableRef, changes: RowChange
   })
 }
 
-/** 칸 값 전체 (바이너리도 limit 바이트까지) */
+/** Full cell value (binary up to limit bytes) */
 export async function cellValue(live: Live, ref: TableRef, keyValues: Cell[], column: string, limit: number): Promise<Cell> {
   const key = await tableKey(live, ref)
   const s = await live.metaSession(ref.db)
@@ -103,8 +103,6 @@ export async function cellValue(live: Live, ref: TableRef, keyValues: Cell[], co
   if (r.rows.length === 0) throw new Error(t('행을 찾지 못했어요. 새로고침한 뒤 다시 해 주세요.'))
   return r.rows[0][0]
 }
-
-// ───────── 내보내기 (형식은 export.ts) ─────────
 
 export function saveRowsCsv(file: string, columns: string[], rows: Cell[][], o: CsvWriteOptions): Promise<number> {
   return writeExport(file, o, async (onColumns, onRows) => {
@@ -123,11 +121,9 @@ export async function exportTable(live: Live, ref: TableRef, filter: string, ord
   return exportSql(s, selectAll(live.mod.dialect, ref, filter, order), file, o)
 }
 
-// ───────── CSV 가져오기 ─────────
-
 const MAX_CSV = 512 * 1024 * 1024
 
-/** 가져올 파일 읽기: 확장자로 엑셀(xlsx)·JSON·CSV */
+/** Reads the import file by extension: Excel (xlsx), JSON or CSV */
 function readCsv(file: string, o: CsvReadOptions) {
   const size = fs.statSync(file).size
   if (size > MAX_CSV) throw new Error(t('CSV 파일이 너무 커요 (512MB까지)'))
@@ -163,7 +159,7 @@ export async function importCsv(live: Live, ref: TableRef, file: string, o: Impo
     seen.add(p.col)
   }
   const rows: Cell[][] = r.rows
-    .filter((row) => row.some((v) => v !== '')) // 빈 줄(엑셀의 빈 행 포함)은 건너뛴다
+    .filter((row) => row.some((v) => v !== ''))
     .map((row) => picks.map((p) => {
       const v = row[p.i] ?? ''
       return o.emptyAsNull && v === '' ? null : v
@@ -179,7 +175,7 @@ export async function importCsv(live: Live, ref: TableRef, file: string, o: Impo
         await tx.insertMany(ref, cols, chunk)
       } catch (e) {
         const msg = errorMessage(e)
-        // ClickHouse는 트랜잭션이 없어 앞에서 넣은 행은 남는다
+        // ClickHouse has no transactions, so earlier rows remain
         if (noTx) throw new Error(t('{from}~{to}번째 행을 넣다가 실패했어요. 그 앞의 {done}행은 이미 들어갔어요 (트랜잭션이 없는 DB).\n{error}', { from: done + 1, to: done + chunk.length, done, error: msg }))
         throw new Error(t('{from}~{to}번째 행을 넣다가 실패해서 하나도 넣지 않았어요.\n{error}', { from: done + 1, to: done + chunk.length, error: msg }))
       }

@@ -1,4 +1,4 @@
-// 스키마 비교: 원본(여기) ↔ 대상(고름). 표마다 바뀐 점과 대상을 원본처럼 만드는 SQL, 골라서 대상에 실행. 대화 상자라 useWs 금지
+// Schema compare: source (here) vs chosen target. Per-table differences and SQL to make the target match; selected parts run on the target. Dialog, so no useWs
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, CircleAlert, CircleCheck, CircleMinus, CirclePlus, Eye, GitCompareArrows, LoaderCircle, Play, SquareTerminal, Table2, TriangleAlert } from 'lucide-react'

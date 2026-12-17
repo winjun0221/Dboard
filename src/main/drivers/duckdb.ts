@@ -1,5 +1,5 @@
-// DuckDB: 파일 하나가 DB(카탈로그). 탐색기 단계는 DB(파일·붙인 DB) → 스키마 → 표·뷰.
-// 엔진(네이티브)은 처음 쓸 때 받는다(engines.ts). 같은 파일은 한 프로세스에서 인스턴스 하나만 열 수 있어서 연결들이 나눠 쓴다.
+// DuckDB: one file is one DB (catalog). Explorer levels: DB (file or attached) > schema > tables/views
+// The native engine is downloaded on first use (engines.ts). A file can only have one instance open per process, so connections share it
 import path from 'node:path'
 import type { DuckDBConnection, DuckDBInstance, DuckDBResult } from '@duckdb/node-api'
 import { quoteIdent } from '../../shared/dialect'
@@ -20,15 +20,13 @@ export async function loadApi(): Promise<Api> {
   return apiPromise
 }
 
-// ───────── 인스턴스 나눠 쓰기 ─────────
-
 const instances = new Map<string, { inst: Promise<DuckDBInstance>; refs: number }>()
-/** 지금 열린 인스턴스 열쇠들 (파일 폴더 접속이 메모리 DB가 닫혔는지 볼 때) */
+/** Keys of currently open instances (lets file-folder connections detect a closed in-memory DB) */
 export const duckInstanceKeys = () => new Set(instances.keys())
-/** 파일 → 기본 카탈로그 이름 (DuckDB가 파일 이름에서 정한다: 'shop.duckdb' → shop) */
+/** File to default catalog name (DuckDB derives it from the file name: 'shop.duckdb' is shop) */
 const catalogs = new Map<string, string>()
 
-/** 같은 인스턴스를 나눠 쓴다. memoryKey가 있으면 그 이름의 메모리 DB (파일 폴더 접속) */
+/** Shares one instance; with memoryKey, uses the in-memory DB of that name (file-folder connections) */
 export async function acquire(api: Api, file: string, readOnly: boolean, memoryKey?: string): Promise<{ inst: DuckDBInstance; release: () => void }> {
   const key = memoryKey ? `memory|${memoryKey}` : `${path.resolve(file).toLowerCase()}|${readOnly ? 'ro' : 'rw'}`
   let e = instances.get(key)
@@ -59,7 +57,6 @@ export async function acquire(api: Api, file: string, readOnly: boolean, memoryK
         try {
           inst.closeSync()
         } catch {
-          // 이미 닫힘
         }
       }
     },
@@ -68,8 +65,6 @@ export async function acquire(api: Api, file: string, readOnly: boolean, memoryK
 
 const defaultCatalog = (file: string) => catalogs.get(path.resolve(file).toLowerCase()) ?? duckCatalog(file)
 
-// ───────── 값 ─────────
-
 function toDuckCell(api: Api, v: unknown, binLimit: number): Cell {
   if (v === null || v === undefined) return null
   if (typeof v === 'number' || typeof v === 'bigint' || typeof v === 'boolean' || typeof v === 'string') return toCell(v)
@@ -77,7 +72,7 @@ function toDuckCell(api: Api, v: unknown, binLimit: number): Cell {
   return String(v)
 }
 
-/** 오류 글: DuckDB는 줄을 나눠 LINE·^ 표시까지 준다 */
+/** DuckDB error text spans lines, including LINE and ^ markers */
 export const duckError = (e: unknown) => new Error(errorMessage(e))
 
 export class DuckSession extends Session {
@@ -107,7 +102,7 @@ export class DuckSession extends Session {
     const t0 = performance.now()
     const r = await this.conn.stream(sql).catch((e) => Promise.reject(duckError(e)))
     try {
-      // 그냥 INSERT·UPDATE·DELETE는 CHANGED_ROWS, RETURNING이 붙으면 QUERY_RESULT(행을 보여 준다)
+      // Plain INSERT/UPDATE/DELETE yield CHANGED_ROWS; with RETURNING the result is QUERY_RESULT (rows are shown)
       if (r.returnType !== this.api.ResultReturnType.QUERY_RESULT) {
         return [{ sql, columns: null, rows: [], truncated: false, affected: this.affectedOf(r), ms: elapsed(t0) }]
       }
@@ -181,7 +176,6 @@ export class DuckSession extends Session {
     try {
       this.conn.closeSync()
     } catch {
-      // 이미 닫힘
     }
     this.releaseInst()
   }
@@ -198,16 +192,14 @@ export class DuckSession extends Session {
     await this.exec(`USE ${quoteIdent('duckdb', this.db)}.${quoteIdent('duckdb', schema || 'main')}`)
   }
 
-  /** 읽기 전용은 인스턴스를 READ_ONLY로 열어서 따로 할 일이 없다 */
+  /** Read-only opens the instance as READ_ONLY, nothing more to do */
   async applyReadOnly() {}
 }
-
-// ───────── 시스템 표 ─────────
 
 const SYS_DB = `database_name NOT IN ('system', 'temp')`
 const userSchemas = (alias = '') => `${alias}schema_name NOT IN ('information_schema', 'pg_catalog')`
 
-/** duckdb_indexes().expressions: "['\"name\"', price]" → 열 이름들 (식은 '(식)') */
+/** duckdb_indexes().expressions: "['\"name\"', price]" to column names (expressions become '(식)') */
 export function parseDuckExpressions(s: string, expr: string): string[] {
   const body = s.trim().replace(/^\[/, '').replace(/\]$/, '')
   const parts: string[] = []
@@ -235,7 +227,7 @@ export function parseDuckExpressions(s: string, expr: string): string[] {
 }
 
 const list = (v: Cell | undefined): string[] => {
-  // 목록 값은 DuckDB 글자 모양 [a, b]로 온다
+  // List values arrive as DuckDB text like [a, b]
   const s = str(v)
   if (!s || s === '[]') return []
   return parseDuckExpressions(s, '')

@@ -1,4 +1,3 @@
-// SQL 덤프: 뽑은 파일을 빈 DB에 다시 넣으면 같은 내용이 되는지 (SQLite. 서버 DB는 servers.test.ts)
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -34,7 +33,7 @@ const SOURCE = [
   'CREATE TABLE log (msg TEXT)',
   "CREATE TRIGGER trg_child AFTER INSERT ON child BEGIN INSERT INTO log VALUES ('inserted; really'); END",
   'CREATE VIEW v1 AS SELECT id, note FROM child',
-  // v0이 이름으로는 먼저지만 v1을 쓰므로 v1 뒤에 만들어야 한다
+  // v0 sorts before v1 by name but depends on it, so it must be created after v1
   'CREATE VIEW v0 AS SELECT id FROM v1',
   "INSERT INTO parent VALUES (1, 'a''b; -- not a comment'), (2, '한글 😀'), (3, 'x')",
   "INSERT INTO child (parent_id, note, data, price) VALUES (1, NULL, X'00FF10', 1.5), (2, 'line1\nline2', NULL, 3), (3, '', X'', -0.25)",
@@ -59,7 +58,6 @@ describe('sqlite dump', () => {
       const r = await writeDump(s, live.mod, 'main', '', objects, out, ALL, { conn: 'src', version: 'test' })
       expect(r).toEqual({ tables: 3, views: 2, rows: 3 + 3 + 3 })
       const text = fs.readFileSync(out, 'utf8')
-      // 부모 표 → 자식 표, 트리거는 데이터 뒤, v1 → v0, 계산 열은 INSERT에 없음
       expect(text.indexOf('CREATE TABLE parent')).toBeLessThan(text.indexOf('CREATE TABLE child'))
       expect(text.indexOf('INSERT INTO "log"')).toBeLessThan(text.indexOf('CREATE TRIGGER'))
       expect(text.indexOf('CREATE VIEW v1')).toBeLessThan(text.indexOf('CREATE VIEW v0'))
@@ -69,7 +67,6 @@ describe('sqlite dump', () => {
       const d = await m.editorSession('dst', 'b', 'main', '')
       const run1 = await runSqlFile(d, 'sqlite', out)
       expect(run1.statements).toBeGreaterThan(10)
-      // DROP이 있으니 두 번 넣어도 같다
       await runSqlFile(d, 'sqlite', out)
 
       for (const q of ['SELECT * FROM parent ORDER BY id', 'SELECT * FROM child ORDER BY id', 'SELECT * FROM log', 'SELECT * FROM v0 ORDER BY id']) {
@@ -77,7 +74,7 @@ describe('sqlite dump', () => {
         const b = await d.query(q)
         expect(b.rows, q).toEqual(a.rows)
       }
-      // 트리거는 다시 넣는 동안 돌지 않았고(로그 3줄 그대로), 지금은 살아 있다. 자동 번호도 이어진다
+      // Trigger must not fire during restore (log stays at 3 rows) but must be live afterwards
       await d.run("INSERT INTO child (parent_id, note) VALUES (1, 'new')", 10)
       expect((await d.query('SELECT MAX(id) FROM child')).rows[0][0]).toBe(4)
       expect((await d.query('SELECT COUNT(*) FROM log')).rows[0][0]).toBe(4)

@@ -1,4 +1,3 @@
-// 접속 정보 만들기·고치기: 종류 고르기 → 일반(호스트·사용자·비밀번호·SSL) / SSH 터널 → 연결 시험 → 저장
 import { useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, FileInput, FileSpreadsheet, CircleCheck, CircleAlert, FilePlus2, FolderOpen, HardDriveDownload, LoaderCircle, Plug, Plus, ShieldCheck, Trash2 } from 'lucide-react'
@@ -46,7 +45,6 @@ const INIT_EXAMPLE: Record<DriverKind, string> = {
   firebird: "SET TIME ZONE 'Asia/Seoul';",
 }
 
-/** 경로 칸 + 찾아보기 */
 function PathInput({ value, onChange, onPick }: { value: string; onChange: (v: string) => void; onPick: () => void }) {
   return (
     <div className="row-input">
@@ -56,7 +54,6 @@ function PathInput({ value, onChange, onPick }: { value: string; onChange: (v: s
   )
 }
 
-/** SSH 서버 하나의 칸들 (경유 서버·마지막 SSH 서버 같은 모양) */
 function HopFields({ hop, onChange, password, passphrase, savedPassword, savedPassphrase, onSecret }: {
   hop: SshHop
   onChange: (patch: Partial<SshHop>) => void
@@ -146,7 +143,6 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
     const f = await api.pickCertFile(kind)
     if (f) setSslFiles({ [field]: f })
   }
-  // ~/.ssh/config의 Host 별칭 → SSH 서버 + ProxyJump 경유 서버
   const importSshConfig = async (e: ReactMouseEvent) => {
     const hosts = await api.sshConfigHosts().catch(() => [])
     if (!hosts.length) {
@@ -166,15 +162,14 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
   const hopName = (h: { host: string; port: number }) => (h.host ? `${h.host}${h.port && h.port !== 22 ? ':' + h.port : ''}` : '?')
   const chain = [t('이 PC'), ...(proxy.type !== 'none' ? [t('프록시 {host}', { host: proxy.host || '?' })] : []), ...jumps.map(hopName), hopName(c.ssh), `DB ${c.host || 'localhost'}:${c.port || ''}`].join('  →  ')
   const isFile = isFileDriver(c.driver)
-  // DuckDB 엔진은 처음 쓸 때 받는다 → 접속 창에 있는지 보여 준다
+  // The DuckDB engine is downloaded on first use; show whether it is present
   const engine = useQuery({ queryKey: ['engine-status'], queryFn: () => api.engineStatus(), enabled: usesDuckdb(c.driver) })
 
   const pickDriver = (d: DriverKind) => {
     if (d === c.driver) return
-    // 다른 종류의 연결 시험 결과는 지운다
     setTest({ state: 'idle', text: '' })
     const fresh = newConnection(d)
-    // 바꾸기 전 기본 포트·사용자였으면 새 종류의 기본값으로
+    // If the old values were the previous type's default port/user, switch to the new type's defaults
     setC((x) => ({
       ...x,
       driver: d,
@@ -235,7 +230,6 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
 
   const pwPlaceholder = (has: boolean) => (has ? t('저장된 비밀번호 그대로') : '')
 
-  // SQL Server 로그인 방식에 따라 보이는 칸
   const auth: MssqlAuth = c.driver === 'mssql' ? (c.mssqlAuth ?? 'sql') : 'sql'
   const entra = c.driver === 'mssql' && isEntraAuth(auth)
   const usesPassword = needsPassword(c)
@@ -244,7 +238,7 @@ export function ConnectionDialog({ initial, driver, onClose, onSaved }: { initia
   const userPlaceholder = auth === 'windows' ? 'CORP\\kim' : entra ? 'kim@contoso.com' : undefined
   const pickAuth = (a: MssqlAuth) => {
     setTest({ state: 'idle', text: '' })
-    // 기본 사용자(sa)는 다른 방식에 맞지 않아 비운다
+    // The default user (sa) does not fit other auth methods, so clear it
     setC((x) => ({ ...x, mssqlAuth: a, user: a !== 'sql' && x.user === newConnection('mssql').user ? '' : a === 'sql' && !x.user ? newConnection('mssql').user : x.user }))
   }
 

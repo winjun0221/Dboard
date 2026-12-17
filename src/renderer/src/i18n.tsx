@@ -1,5 +1,4 @@
-// 화면 전용: 문장 안에 굵은 글씨·코드 같은 요소를 끼워 넣는 번역
-//   tx('{name} 브랜치를 지울까요?', { name: <b>{branch}</b> })
+// Translation that embeds elements (bold, code) inside a sentence
 import { Fragment, type ReactNode } from 'react'
 import { template } from '../../shared/i18n'
 

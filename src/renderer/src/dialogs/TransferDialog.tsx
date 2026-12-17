@@ -1,4 +1,4 @@
-// 데이터 옮기기: 원본 표들 → 대상 DB(다른 종류도). 없으면 표를 만들고, 같은 이름의 열만. 대화 상자라 useWs 금지
+// Data transfer: source tables -> target DB (other types too). Creates missing tables; only same-named columns are copied. Dialog, so no useWs
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, ArrowRightLeft, CircleCheck, CircleX, LoaderCircle, Square, TriangleAlert, ListChecks } from 'lucide-react'
@@ -15,7 +15,6 @@ export function TransferDialog({ conn, db, schema, only, connections, ensureConn
   conn: ConnectionInfo
   db: string
   schema: string
-  /** 처음에 고를 표 (없으면 전부) */
   only?: string
   connections: ConnectionInfo[]
   ensureConnected: (id: string) => Promise<boolean>

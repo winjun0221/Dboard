@@ -1,4 +1,4 @@
-// 데이터 옮기기: 원본 표의 행을 대상 DB 표로 (다른 종류 DB도). 대상에 표가 없으면 타입을 맞춰 만들고, 같은 이름의 열만 옮긴다
+// Data transfer: copy rows of a source table to a destination DB table (cross-DB too). Creates the table with mapped types if missing; only same-named columns are copied
 import { designSql, tableName } from '../shared/alter'
 import { convertDesign, orderByParents } from '../shared/compare'
 import { firebirdRestartIdentity, quoteIdent } from '../shared/dialect'
@@ -31,7 +31,7 @@ export async function transferData(src: TransferSide, dst: TransferSide, tables:
   const existing = new Map((await dst.mod.objects(dst.s, dst.db, dst.schema, dst.o)).filter((x) => x.kind === 'table').map((x) => [x.name.toLowerCase(), x.name]))
   const result: TransferResult = { tables: [], ms: 0 }
 
-  // 외래 키 검사를 잠깐 끈다 (MySQL·SQLite: 이 연결에서만)
+  // Temporarily disable foreign key checks (MySQL, SQLite: this connection only)
   if (dd === 'mysql') await dst.s.exec('SET FOREIGN_KEY_CHECKS = 0')
   if (dd === 'sqlite') await dst.s.exec('PRAGMA foreign_keys = OFF')
   try {
@@ -49,7 +49,7 @@ export async function transferData(src: TransferSide, dst: TransferSide, tables:
           existing.set(name.toLowerCase(), name)
           row.created = true
         } else if (o.truncate) {
-          // ClickHouse의 DELETE는 표시만 하고 나중에 지워서 TRUNCATE로
+          // ClickHouse DELETE only marks rows and removes them later, so use TRUNCATE
           await dst.s.exec(`${dd === 'clickhouse' ? 'TRUNCATE TABLE' : 'DELETE FROM'} ${tableName(dd, w, target)}`)
         }
         const ddesign = await dst.mod.design(dst.s, dstRef(target))
@@ -82,7 +82,7 @@ export async function transferData(src: TransferSide, dst: TransferSide, tables:
           if (dd === 'mssql' && identity) await tx.exec(`SET IDENTITY_INSERT ${tn} OFF`)
           return n
         })
-        // Oracle: IDENTITY를 옮긴 값 다음부터 (START WITH LIMIT VALUE = 지금 가장 큰 값 다음)
+        // Oracle: restart IDENTITY after the transferred values (START WITH LIMIT VALUE = current max + 1)
         if (dd === 'oracle' && identity) {
           const r = await dst.s.query(
             `SELECT i.column_name, i.generation_type, c.default_on_null FROM all_tab_identity_cols i
@@ -95,11 +95,11 @@ export async function transferData(src: TransferSide, dst: TransferSide, tables:
             await dst.s.exec(`ALTER TABLE ${tn} MODIFY (${quoteIdent(dd, String(x[0]))} GENERATED ${gen} AS IDENTITY (START WITH LIMIT VALUE))`).catch(() => undefined)
           }
         }
-        // Firebird: IDENTITY를 옮긴 값 다음부터
+        // Firebird: restart IDENTITY after the transferred values
         if (dd === 'firebird' && identity) {
           for (const c of ddesign.columns.filter((x) => x.autoIncrement)) await dst.s.exec(firebirdRestartIdentity(tn, quoteIdent(dd, c.name))).catch(() => undefined)
         }
-        // PostgreSQL: 자동 번호를 옮긴 값 다음부터
+        // PostgreSQL: advance the sequence past the transferred values
         if (dd === 'postgres') {
           for (const c of ddesign.columns.filter((x) => x.autoIncrement || /^nextval\(/i.test(x.default))) {
             const col = quoteIdent(dd, c.name)

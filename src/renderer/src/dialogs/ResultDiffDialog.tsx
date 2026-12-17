@@ -1,4 +1,4 @@
-// 결과 비교: 이 결과와 다른 결과(같은 편집기의 다른 결과·고정한 결과)를 키 열로 맞대어 차이를 보여 준다
+// Result compare: match this result against another (other result of the same editor, or a pinned one) by key columns and show differences
 import { useMemo, useState } from 'react'
 import { GitCompareArrows } from 'lucide-react'
 import { diffResults, guessKey, type RowDiff } from '../../../shared/rowdiff'

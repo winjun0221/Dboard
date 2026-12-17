@@ -1,10 +1,9 @@
-// 실행 계획 그림: 들여쓴 계획 글(PostgreSQL·MySQL TREE·SQLite·SQL Server SHOWPLAN_TEXT)을 나무로 읽어 상자로 그린다. 비용이 큰 단계일수록 막대가 길다
+// Execution plan graph: parses indented plan text (PostgreSQL, MySQL TREE, SQLite, SQL Server SHOWPLAN_TEXT) into a tree and draws boxes. Costlier steps get longer bars
 import type { Dialect } from '../../../shared/types'
 import { t } from '../i18n'
 
 export interface PlanNode {
   label: string
-  /** 조건·출력 같은 덧붙은 줄 */
   details: string[]
   cost: number | null
   rows: number | null
@@ -31,14 +30,13 @@ function node(text: string, d: Dialect): PlanNode {
   return { label: label.trim(), details: [], cost, rows, children: [] }
 }
 
-/** 1.5K·2M 같은 Oracle 숫자 */
 const oraNum = (s: string): number | null => {
   const m = /^([\d.]+)\s*([KMG])?$/i.exec(s.trim())
   if (!m) return null
   return Number(m[1]) * ({ K: 1e3, M: 1e6, G: 1e9 }[(m[2] ?? '').toUpperCase() as 'K'] ?? 1)
 }
 
-/** Oracle DBMS_XPLAN 표: | Id | Operation(들여쓰기 = 깊이) | Name | Rows | … | Cost (%CPU) | + 조건(Predicate Information) */
+/** Oracle DBMS_XPLAN table: | Id | Operation (indent = depth) | Name | Rows | ... | Cost (%CPU) | plus Predicate Information */
 function parseOracle(lines: string[]): PlanNode[] {
   const head = lines.find((l) => /^\|\s*Id\s*\|\s*Operation/i.test(l))
   if (!head) return []
@@ -63,7 +61,7 @@ function parseOracle(lines: string[]): PlanNode[] {
     else roots.push(n)
     stack.push({ depth, n })
   }
-  // "   1 - access("ID"=1)" 줄은 그 단계의 조건으로
+  // Lines like "   1 - access("ID"=1)" are conditions of that step
   for (const l of lines) {
     const p = /^\s*(\d+)\s+-\s+(.+)$/.exec(l)
     if (p) byId.get(Number(p[1]))?.details.push(p[2].trim())
@@ -71,11 +69,10 @@ function parseOracle(lines: string[]): PlanNode[] {
   return roots
 }
 
-/** 계획 글 → 나무 (뿌리 여러 개일 수 있음). 알아볼 수 없으면 빈 배열 */
 export function parsePlan(text: string, d: Dialect): PlanNode[] {
   const lines = text.split(/\r?\n/).filter((l) => l.trim())
   if (d === 'oracle') return parseOracle(lines)
-  // DuckDB는 상자 그림 글이라 그대로 보여 준다
+  // DuckDB output is box-drawing text, shown as is
   if (d === 'duckdb') return []
   const roots: PlanNode[] = []
   const stack: { depth: number; n: PlanNode }[] = []
@@ -88,9 +85,9 @@ export function parsePlan(text: string, d: Dialect): PlanNode[] {
       depth = m[1].length + 1
       body = line.slice(m[0].length)
     } else if (d === 'mssql' && hasMarks) {
-      return // SQL Server: 맨 위 줄은 문장 글
+      return // SQL Server: the top line is the statement text
     } else if (d === 'postgres' && i > 0 && stack.length) {
-      stack[stack.length - 1].n.details.push(line.trim()) // 조건 줄
+      stack[stack.length - 1].n.details.push(line.trim())
       return
     } else {
       depth = line.length - line.trimStart().length

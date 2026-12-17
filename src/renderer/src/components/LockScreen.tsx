@@ -1,5 +1,5 @@
-// 마스터 비밀번호 잠금 화면: 앱을 열 때(켜져 있으면)와 손대지 않은 지 오래됐을 때(자동 잠금) 화면 전체를 덮는다.
-// 잠긴 동안 메인은 연결·비밀 값 저장을 막는다. 이미 연 연결과 편집 중인 글은 그대로 남는다
+// Master password lock screen: covers the whole window at startup (if enabled) and after inactivity (auto-lock)
+// While locked, main blocks connecting and saving secrets. Already open connections and unsaved editor text stay intact
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, LoaderCircle, LockKeyhole } from 'lucide-react'
@@ -22,7 +22,6 @@ export function LockGate({ autoLockMinutes, children }: { autoLockMinutes: numbe
     await qc.invalidateQueries({ queryKey: ['lock-state'] })
   }, [qc])
 
-  // 자동 잠금: 마우스·키를 쓰지 않은 지 autoLockMinutes분
   useEffect(() => {
     if (!state.data?.enabled || !autoLockMinutes) return
     const touch = () => {
@@ -90,7 +89,6 @@ export function LockGate({ autoLockMinutes, children }: { autoLockMinutes: numbe
   )
 }
 
-/** 설정 창의 마스터 비밀번호 칸들 */
 export function MasterPasswordSection({ autoLockMinutes, onAutoLock }: { autoLockMinutes: number; onAutoLock: (m: number) => void }) {
   const ui = useUi()
   const qc = useQueryClient()

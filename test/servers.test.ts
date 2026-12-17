@@ -1,4 +1,3 @@
-// 실제 DB 서버(Docker) 시험: npm run test:db 로 돌린다 (DBOARD_TEST_DBS=1이 없으면 건너뜀)
 import { describe, expect, it } from 'vitest'
 import { Manager } from '../src/main/conn'
 import { quoteIdent } from '../src/shared/dialect'
@@ -60,7 +59,7 @@ describe.skipIf(!ON)('real servers', () => {
   it('ssh tunnel to postgres (host key remembered, then mismatch refused)', async () => {
     const keys = memoryKeys()
     const ssh = { enabled: true, host: '127.0.0.1', port: 22221, user: 'dboard', auth: 'password' as const, keyFile: '' }
-    // 터널 너머에서 본 주소: 같은 Docker 망의 postgres:5432
+    // Address as seen through the tunnel: postgres:5432 on the same Docker network
     const c = config('postgres', { host: 'postgres', port: 5432, database: 'dboard_test', ssh })
     const m = new Manager(keys)
     try {
@@ -70,12 +69,10 @@ describe.skipIf(!ON)('real servers', () => {
       const s = await m.editorSession('t', 'tab-ssh', 'dboard_test', 'public')
       expect((await s.run('SELECT 42', 10))[0].rows[0][0]).toBe(42)
       await m.disconnect('t')
-      // 다시: 기억한 키와 같으면 새 키 알림 없음
       expect((await m.connect('t', resolved(c, { sshPassword: 'dboard_test' }))).newHostKey).toBeNull()
       await m.disconnect('t')
-      // 틀린 비밀번호
       await expect(m.connect('t', resolved(c, { sshPassword: 'wrong' }))).rejects.toThrow(/SSH/)
-      // 키가 바뀐 것처럼
+      // Simulate a changed host key
       keys.map.set('127.0.0.1:22221', 'SHA256:different')
       await expect(m.connect('t', resolved(c, { sshPassword: 'dboard_test' }))).rejects.toThrow(/호스트 키/)
     } finally {

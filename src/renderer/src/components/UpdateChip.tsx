@@ -4,7 +4,6 @@ import { api, errorText, useUpdateStatus } from '../api'
 import { useUi } from '../ui'
 import { t } from '../i18n'
 
-/** 탭 줄 오른쪽 끝: 새 버전을 받는 중이면 진행률, 다 받았으면 "다시 시작해서 설치" */
 export default function UpdateChip() {
   const ui = useUi()
   const qc = useQueryClient()

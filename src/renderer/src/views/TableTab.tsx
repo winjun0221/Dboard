@@ -1,4 +1,3 @@
-// 표·뷰 탭: 데이터 / 열 / 인덱스 / DDL / 설계 (새 표는 설계만)
 import { useQuery } from '@tanstack/react-query'
 import { ClipboardCopy, Columns3, Eye, FileCode2, KeyRound, ListTree, LoaderCircle, PencilRuler, SquareTerminal, Table2 } from 'lucide-react'
 import { api, errorText, useColumns, useIndexes } from '../api'
@@ -24,7 +23,7 @@ export function TableTabView({ tab, active }: { tab: TableTab; active: boolean }
     enabled: isOn && active && tab.sub === 'ddl',
   })
   if (!conn) return null
-  // Redis·MongoDB: 설계 없음, DDL 대신 "원본"(명령), Redis 키에는 인덱스가 없다
+  // Redis/MongoDB: no designer; 'source' (command) instead of DDL; Redis keys have no indexes
   const sqlDb = features(dialectOf(conn.driver)).sql
   const path = [tab.ref.db, tab.ref.schema].filter(Boolean).join(' · ')
   const subs: { value: TableSub; label: string; icon: typeof Table2 }[] = tab.newTable ? [{ value: 'design', label: t('설계'), icon: PencilRuler }] : [

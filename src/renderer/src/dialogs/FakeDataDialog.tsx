@@ -1,5 +1,5 @@
-// 시험용 가짜 데이터 만들기: 열마다 생성기(이름·이메일·숫자 범위·날짜·목록·외래 키 등)를 고르고, 미리 보기 → 넣기.
-// 생성기는 열 종류·이름으로 짐작해 둔다(shared/fakedata guessGen). 대화 상자라 useWs 금지: 접속은 props로
+// Fake test data: pick a generator per column (name, email, number range, date, list, foreign key, ...), preview, then insert
+// Generators are guessed from column type and name (shared/fakedata guessGen). Dialog, so no useWs: connections via props
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Dices, Eye, LoaderCircle, Square } from 'lucide-react'
@@ -36,7 +36,7 @@ export function FakeDataDialog({ conn, target, onClose, onDone }: { conn: Connec
   const fks = useQuery({ queryKey: ['fks', conn.id, target.db, target.schema, target.table], queryFn: () => api.foreignKeys(conn.id, target) })
   const name = [target.schema, target.table].filter(Boolean).join('.')
 
-  // 설계·외래 키를 읽으면 열마다 생성기를 짐작
+  // Once design and foreign keys load, guess a generator per column
   useEffect(() => {
     if (!design.data || !fks.data || cols) return
     const dd = design.data

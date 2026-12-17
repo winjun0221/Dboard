@@ -1,6 +1,5 @@
-// SQL Server 로그인 방식: SQL 로그인 · Windows 도메인 계정(NTLM) · Entra ID(브라우저·비밀번호·서비스 주체·이 PC의 Azure 로그인).
-// Entra ID는 토큰을 먼저 받아 tedious에 access token으로 넘긴다 — 브라우저 로그인이 tedious의 연결 시간 제한(15초)에 걸리지 않고,
-// 받은 계정·자격 증명을 앱이 켜져 있는 동안 기억해 새 연결(편집기 탭마다)에서 다시 묻지 않는다.
+// SQL Server login modes: SQL login, Windows domain account (NTLM), Entra ID (browser, password, service principal, this PC's Azure login)
+// Entra tokens are fetched first and handed to tedious as an access token, so browser login avoids tedious's 15s connect timeout; accounts/credentials are remembered while the app runs
 import crypto from 'node:crypto'
 import http from 'node:http'
 import { ClientSecretCredential, DefaultAzureCredential, UsernamePasswordCredential, type TokenCredential } from '@azure/identity'
@@ -10,27 +9,23 @@ import { t } from '../../shared/i18n'
 import type { ConnectionConfig } from '../../shared/types'
 import { errorMessage } from '../errors'
 
-/** Azure SQL Database·Managed Instance·Fabric 토큰 범위 */
 const SCOPE = 'https://database.windows.net/.default'
-/** @azure/identity가 브라우저 로그인에 기본으로 쓰는 공개 앱(Azure CLI) — SQL Database 토큰을 받도록 미리 허락돼 있다 */
+/** Public client (Azure CLI) that @azure/identity uses for browser login; pre-authorized for SQL Database tokens */
 export const DEFAULT_CLIENT_ID = '04b07795-8ddb-461a-bbee-02f9e1bf7b46'
-/** 브라우저 로그인을 기다리는 시간 */
 let loginTimeout = 5 * 60_000
 
 type Opener = (url: string) => Promise<void>
 let opener: Opener | null = null
-/** 브라우저 여는 함수 (main.ts가 shell.openExternal을 넣는다 — 드라이버는 Electron을 쓰지 않는다) */
+/** Browser opener injected by main.ts (shell.openExternal); drivers don't use Electron */
 export function setBrowserOpener(fn: Opener | null, timeoutMs?: number) {
   opener = fn
   if (timeoutMs) loginTimeout = timeoutMs
 }
 
-/** 브라우저 로그인을 기억해 둘 곳 (main.ts가 비밀 값과 같은 암호화로 앱 데이터에 저장) — 없으면 메모리에만 */
+/** Where remembered browser logins are stored (main.ts encrypts them like other secrets); memory only if absent */
 export interface TokenVault {
   read(name: string): string | null
-  /** null = 지우기 */
   write(name: string, data: string | null): void
-  /** 저장한 것 모두 지우기 */
   clear(): void
 }
 let vault: TokenVault | null = null
@@ -38,14 +33,13 @@ export function setTokenVault(v: TokenVault | null) {
   vault = v
 }
 
-/** 도메인\이름 → { domain, userName }. kim@corp.com처럼 도메인이 없으면 domain = '' */
+/** Splits domain and user; domain is '' for names like kim@corp.com */
 export function splitWindowsUser(user: string): { domain: string; userName: string } {
   const u = user.trim()
   const m = /^([^\\]+)\\(.+)$/.exec(u)
   return m ? { domain: m[1], userName: m[2] } : { domain: '', userName: u }
 }
 
-/** tedious에 넘길 로그인 정보 */
 export async function mssqlAuthentication(c: ConnectionConfig, password: string, unattended = false): Promise<ConnectionAuthentication> {
   const auth = c.mssqlAuth ?? 'sql'
   if (auth === 'sql') return { type: 'default', options: { userName: c.user, password } }
@@ -59,23 +53,19 @@ export async function mssqlAuthentication(c: ConnectionConfig, password: string,
   return { type: 'azure-active-directory-access-token', options: { token } }
 }
 
-// ───────── Entra ID ─────────
-
 const hash = (s: string) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16)
-/** 비밀번호·서비스 주체·이 PC 로그인 자격 증명 (자격 증명이 토큰을 기억했다가 만료 전에 새로 받는다) */
+/** Credentials for password, service principal and this-PC login (they cache tokens and refresh before expiry) */
 const creds = new Map<string, TokenCredential>()
-/** 브라우저 로그인: 테넌트·앱(·기억 여부)별 앱 객체, 로그인 힌트별 마지막 계정과 진행 중인 로그인 */
+/** Browser login: app object per tenant/app (and remember flag); last account and in-flight login per login hint */
 interface App {
   pca: PublicClientApplication
-  /** 기억하면 저장 이름 (없으면 메모리에만) */
   saveAs: string | null
-  /** 로그인 힌트(소문자) → 마지막으로 쓴 계정 homeAccountId */
+  /** Login hint (lowercase) → homeAccountId of the last account used */
   last: Map<string, string>
   pending: Map<string, Promise<string>>
 }
 const apps = new Map<string, App>()
 
-/** 기억한 브라우저 로그인을 모두 잊는다 (메모리·저장한 파일) */
 export function forgetEntraLogins() {
   apps.clear()
   vault?.clear()
@@ -92,7 +82,7 @@ function appFor(tenant: string, clientId: string, remember: boolean): App {
       if (saved?.cache) a.pca.getTokenCache().deserialize(saved.cache)
       for (const [k, v] of Object.entries(saved?.last ?? {})) a.last.set(k, v)
     } catch {
-      // 풀 수 없으면(마스터 비밀번호를 바꿈 등) 다시 로그인
+      // Cannot decrypt (e.g. master password changed): sign in again
     }
   }
   apps.set(key, a)
@@ -105,7 +95,6 @@ function remember(a: App, hintKey: string, r: AuthenticationResult) {
   try {
     vault.write(a.saveAs, JSON.stringify({ cache: a.pca.getTokenCache().serialize(), last: Object.fromEntries(a.last) }))
   } catch {
-    // 저장하지 못해도 이번 연결은 그대로
   }
 }
 
@@ -127,10 +116,7 @@ async function entraToken(c: ConnectionConfig, password: string, unattended: boo
   return tok.token
 }
 
-/**
- * 브라우저 로그인. 받은 계정은 기억해(remember면 앱을 다시 켜도) 조용히 새 토큰을 받고,
- * 같은 계정으로 동시에 여러 연결이 와도 로그인 창은 하나. unattended면 창을 띄우지 않고 실패
- */
+/** Browser login. Remembers the account (across restarts if remember is set) to get new tokens silently; concurrent connections for one account share a single login window; unattended fails instead of opening one */
 function interactiveToken(tenant: string, clientId: string, hint: string, unattended: boolean, keep: boolean): Promise<string> {
   const a = appFor(tenant, clientId, keep)
   const hintKey = hint.toLowerCase()
@@ -149,7 +135,6 @@ function interactiveToken(tenant: string, clientId: string, hint: string, unatte
           return r.accessToken
         }
       } catch {
-        // 새로 받을 수 없으면(만료·취소) 다시 로그인
       }
     }
     if (unattended) throw new Error(t('브라우저 로그인이 필요해요. 예약 실행은 로그인 창을 띄우지 않으니, 앱에서 이 접속에 한 번 연결해 로그인해 두세요.'))
@@ -192,10 +177,7 @@ async function loginInBrowser(pca: PublicClientApplication, hint: string): Promi
   }
 }
 
-/**
- * 기다리는 브라우저 로그인을 끝낸다: 로그인 주소의 redirect_uri(이 PC에서 기다리는 주소)에 오류 응답을 보낸다.
- * (msal은 기다리기를 멈추는 방법이 없어서, 로그인 페이지가 보낼 응답을 대신 보낸다)
- */
+/** Ends a pending browser login by sending an error response to the redirect_uri in the login URL (msal cannot stop waiting) */
 export function cancelBrowserLogin(loginUrl: string, error = 'access_denied'): Promise<void> {
   const q = new URL(loginUrl).searchParams
   const redirect = new URL(q.get('redirect_uri') ?? '')

@@ -1,5 +1,5 @@
-// Oracle (oracledb Thin 모드 — 순수 JS, Instant Client 필요 없음). 탐색기 단계는 서비스(DB 하나) → 스키마(사용자) → 표·뷰.
-// 문장 끝의 ;는 빼고 보낸다(PL/SQL 블록만 END;까지). 트랜잭션은 저절로 열리고, 자동 커밋은 우리가 문장마다 정한다.
+// Oracle (oracledb Thin mode: pure JS, no Instant Client). Explorer levels: service (one DB) → schema (user) → table/view
+// Trailing ; is stripped from statements (PL/SQL blocks keep it through END;). Transactions open implicitly; autocommit is decided per statement here
 import oracledb from 'oracledb'
 import { designSql } from '../../shared/alter'
 import { literal, quoteIdent } from '../../shared/dialect'
@@ -13,7 +13,7 @@ import { errorMessage } from '../errors'
 const q = (n: string) => quoteIdent('oracle', n)
 const pad = (n: number, w = 2) => String(n).padStart(w, '0')
 
-/** Oracle DATE·TIMESTAMP는 드라이버가 이 PC 시간대의 Date로 준다 → 그 시간대 기준 글자로 */
+/** Driver returns DATE/TIMESTAMP as a Date in this PC's time zone → format in that zone */
 function formatLocal(d: Date, withMs: boolean): string {
   const ms = d.getMilliseconds()
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${withMs && ms ? '.' + pad(ms, 3) : ''}`
@@ -28,12 +28,11 @@ function oraCell(v: unknown, binLimit: number, dbType?: string): Cell {
     }
     return formatLocal(v, dbType !== 'DATE')
   }
-  // VECTOR(23ai)는 숫자 배열로
   if (v instanceof Float32Array || v instanceof Float64Array || v instanceof Int8Array) return JSON.stringify(Array.from(v))
   return toCell(v, binLimit)
 }
 
-/** NUMBER는 글자로 받아(정확도) 안전한 정수만 숫자로. CLOB은 글자, BLOB은 바이트 */
+/** NUMBER is fetched as string for precision; only safe integers become numbers. CLOB as string, BLOB as bytes */
 const fetchTypeHandler = (meta: oracledb.Metadata<unknown>): oracledb.FetchTypeResponse | undefined => {
   if (meta.dbType === oracledb.DB_TYPE_NUMBER) return { type: oracledb.STRING, converter: (v: unknown) => (typeof v === 'string' && /^-?\d{1,15}$/.test(v) ? Number(v) : v) }
   if (meta.dbType === oracledb.DB_TYPE_CLOB || meta.dbType === oracledb.DB_TYPE_NCLOB) return { type: oracledb.STRING }
@@ -41,7 +40,7 @@ const fetchTypeHandler = (meta: oracledb.Metadata<unknown>): oracledb.FetchTypeR
   return undefined
 }
 
-/** 자리 표시 값: 참거짓은 1/0(19c까지 SQL에 BOOLEAN이 없다), 긴 글·바이트는 LOB으로 */
+/** Booleans bind as 1/0 (no SQL BOOLEAN up to 19c); long text/bytes as LOB */
 function bindOf(v: Cell): oracledb.BindParameter | string | number | null | Buffer {
   const x = toParam(v)
   if (typeof x === 'boolean') return x ? 1 : 0
@@ -63,7 +62,7 @@ function oraError(e: unknown, sql?: string): Error {
   return new Error(msg)
 }
 
-/** 편집기 글 → 보낼 문장: SQL은 끝의 ;와 / 줄을 빼고, PL/SQL은 END;의 ;가 있어야 한다 */
+/** Editor text → statement: SQL drops trailing ; and / line; PL/SQL needs the ; after END */
 export function oracleStatement(sql: string): string {
   let s = sql.trim().replace(/\n\s*\/\s*$/, '').trim()
   if (isPlsql(s)) return /;\s*$/.test(s) ? s : s + ';'
@@ -73,7 +72,7 @@ export function oracleStatement(sql: string): string {
 
 const connectString = (o: OpenOptions) => {
   const svc = o.database || o.config.database
-  // ( 로 시작하면 TNS 설명 전체
+  // Starts with ( → full TNS descriptor
   if (svc.trim().startsWith('(')) return svc.trim()
   return `${o.config.ssl === 'off' ? '' : 'tcps://'}${o.endpoint.host}:${o.endpoint.port}/${svc}`
 }
@@ -160,7 +159,7 @@ export class OracleSession extends Session {
     }
   }
 
-  /** 여러 행 넣기: executeMany (19c까지는 여러 행 VALUES가 없다). 열마다 값 모양을 보고 묶는 타입을 정한다 */
+  /** executeMany (no multi-row VALUES up to 19c); bind type is chosen per column from the value shapes */
   protected async insertManyRaw(ref: TableRef, columns: string[], rows: Cell[][]): Promise<number> {
     if (!columns.length || !rows.length) return 0
     const sql = `INSERT INTO ${q(ref.schema)}.${q(ref.table)} (${columns.map(q).join(', ')}) VALUES (${columns.map((_, i) => ':' + (i + 1)).join(', ')})`
@@ -186,7 +185,7 @@ export class OracleSession extends Session {
       if (bin && !str) return size > 32767 ? { type: oracledb.DB_TYPE_BLOB } : { type: oracledb.BUFFER, maxSize: size }
       return size > 32767 ? { type: oracledb.DB_TYPE_CLOB } : { type: oracledb.STRING, maxSize: size }
     })
-    // 글자로 묶은 열에 숫자가 섞이면 글자로 (Oracle이 열 타입으로 바꾼다)
+    // Numbers mixed into a string-bound column become strings (Oracle converts to the column type)
     for (const r of binds) {
       r.forEach((v, i) => {
         if (v !== null && !Buffer.isBuffer(v) && bindDefs[i].type !== oracledb.BUFFER && bindDefs[i].type !== oracledb.DB_TYPE_BLOB) r[i] = String(v)
@@ -217,7 +216,6 @@ export class OracleSession extends Session {
   }
 }
 
-/** 열 타입 글자: VARCHAR2(100) · NUMBER(10,2) · TIMESTAMP(6) … */
 function typeText(x: Cell[]): string {
   const type = str(x[0])
   const len = Number(x[1])
@@ -269,7 +267,7 @@ async function oraColumns(s: Session, ref: TableRef): Promise<ColumnInfo[]> {
   })
 }
 
-/** 인덱스 행 [이름, 고유, 열, 식] — 함수 기반 인덱스는 숨은 열 이름 대신 식 */
+/** Index rows [name, unique, column, expression]; function-based indexes show the expression instead of the hidden column name */
 async function oraIndexRows(s: Session, ref: TableRef) {
   const r = await s.query(
     `SELECT i.index_name, i.uniqueness, ic.column_name, ie.column_expression, ic.column_position
@@ -297,9 +295,9 @@ export const oracleDriver: DriverModule = {
         password: o.password,
         connectString: connectString(o),
         connectTimeout: 15,
-        // 지갑(ewallet.pem) 폴더: CA·클라이언트 인증서
+        // Wallet (ewallet.pem) folder: CA/client certs
         ...(wallet ? { walletLocation: wallet, walletPassword: o.sslPassphrase || undefined } : {}),
-        // 터널이면 서버 인증서 이름이 127.0.0.1과 맞지 않는다 · require는 이름을 확인하지 않음
+        // Tunneled: server cert name won't match 127.0.0.1; require doesn't check names
         ...(o.config.ssl !== 'off' && (o.tunneled || o.config.ssl === 'require') ? { sslServerDNMatch: false } : {}),
       })
     } catch (e) {
@@ -307,7 +305,7 @@ export const oracleDriver: DriverModule = {
     }
     const s = new OracleSession(conn, o.config.database || o.database)
     try {
-      // 날짜를 글자로 넣고 비교할 때 쓰는 모양 (화면에 보여 주는 모양과 같게)
+      // Date string format for inserts/comparisons (same as displayed)
       await s.exec(`ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS' NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF' NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM' NLS_NUMERIC_CHARACTERS = '.,'`)
     } catch (e) {
       await s.close()
@@ -369,7 +367,6 @@ export const oracleDriver: DriverModule = {
       ix.columns.push(x[3] !== null ? str(x[3]) : str(x[2]))
     }
     const out = [...map.values()]
-    // 기본 키 인덱스: 이름이 제약 이름과 같거나, 기본 키 열과 똑같은 고유 인덱스
     const pkIx = out.find((i) => i.name === pk.name) ?? out.find((i) => i.unique && i.columns.join() === pk.columns.join())
     if (pkIx) pkIx.primary = true
     else if (pk.columns.length) out.unshift({ name: pk.name, unique: true, primary: true, columns: pk.columns })
@@ -385,7 +382,6 @@ export const oracleDriver: DriverModule = {
       throw new Error(t('표를 찾지 못했어요: {name}', { name: ref.table }))
     }
     try {
-      // 저장소 설정(TABLESPACE 등)은 빼고
       await s.exec(`BEGIN
   DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SEGMENT_ATTRIBUTES', FALSE);
   DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'STORAGE', FALSE);
@@ -393,7 +389,7 @@ export const oracleDriver: DriverModule = {
   DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'PRETTY', TRUE);
 END;`)
       const out = [str((await s.query(`SELECT DBMS_METADATA.GET_DDL('TABLE', :1, :2) FROM dual`, [ref.table, ref.schema])).rows[0]?.[0]).trim()]
-      // 기본 키·UNIQUE 제약의 인덱스는 CREATE TABLE 안에 이미 있다
+      // PK/UNIQUE constraint indexes are already inside CREATE TABLE
       const ix = await s.query(
         `SELECT i.index_name FROM all_indexes i WHERE i.table_owner = :1 AND i.table_name = :2 AND i.index_type <> 'LOB'
            AND NOT EXISTS (SELECT 1 FROM all_constraints c WHERE c.owner = i.table_owner AND c.table_name = i.table_name AND c.index_name = i.index_name) ORDER BY 1`,
@@ -403,11 +399,11 @@ END;`)
       try {
         out.push(str((await s.query(`SELECT DBMS_METADATA.GET_DEPENDENT_DDL('COMMENT', :1, :2) FROM dual`, [ref.table, ref.schema])).rows[0]?.[0]).trim())
       } catch {
-        // ORA-31608: 설명이 없음
+        // ORA-31608: no comment
       }
       return out.filter(Boolean).join('\n\n')
     } catch {
-      // DBMS_METADATA 권한이 없으면 설계 정보로 만든다
+      // Without DBMS_METADATA privilege, build from design info
       const x = await oracleDriver.design(s, ref)
       return designSql('oracle', { db: ref.db, schema: ref.schema }, null, x).statements.map((st) => st + ';').join('\n\n')
     }
@@ -460,13 +456,12 @@ END;`)
   users: {
     async list(s) {
       const r = await s.query(`SELECT username, oracle_maintained FROM all_users ORDER BY username`)
-      // DBA 권한이 있으면 상태(잠김 등)도
       const status = new Map<string, string>()
       try {
         const d = await s.query(`SELECT username, account_status FROM dba_users`)
         for (const x of d.rows) status.set(str(x[0]), str(x[1]))
       } catch {
-        // 일반 사용자는 dba_users를 못 본다
+        // Regular users can't read dba_users
       }
       return r.rows.map((x) => {
         const st = status.get(str(x[0])) ?? ''
@@ -489,7 +484,7 @@ END;`)
       if (!(await tryQ(`SELECT privilege FROM dba_sys_privs WHERE grantee = :1 ORDER BY 1`, (x) => str(x[0])))) {
         await tryQ(`SELECT privilege FROM user_sys_privs WHERE username = :1 ORDER BY 1`, (x) => str(x[0]))
       }
-      // 다른 사용자가 준 권한(GRANT ANY OBJECT PRIVILEGE)은 all_tab_privs에 안 보여서 DBA 보기 먼저
+      // Privileges granted by others (GRANT ANY OBJECT PRIVILEGE) don't show in all_tab_privs, so try the DBA view first
       const objPrivs = (view: string, owner: string) =>
         `SELECT LISTAGG(privilege, ', ') WITHIN GROUP (ORDER BY privilege), ${owner} || '.' || table_name FROM ${view} WHERE grantee = :1 GROUP BY ${owner}, table_name ORDER BY 2 FETCH FIRST 2000 ROWS ONLY`
       if (!(await tryQ(objPrivs('dba_tab_privs', 'owner'), (x) => `${str(x[0])} ON ${str(x[1])}`))) {
@@ -533,14 +528,13 @@ END;`)
   },
 
   tablespaces: async (s) => {
-    // 크기는 dba_data_files를 볼 수 있을 때만
+    // Size only when dba_data_files is readable
     const r = await s.query(`SELECT tablespace_name, contents, status FROM user_tablespaces ORDER BY tablespace_name`)
     const size = new Map<string, number>()
     try {
       const f = await s.query('SELECT tablespace_name, SUM(bytes) FROM dba_data_files GROUP BY tablespace_name')
       for (const x of f.rows) size.set(str(x[0]), Number(x[1]))
     } catch {
-      // 권한 없음
     }
     return r.rows.map((x) => ({ name: str(x[0]), size: size.get(str(x[0])) ?? null, detail: [str(x[1]), str(x[2])].filter(Boolean).join(' · ') }))
   },
@@ -582,7 +576,7 @@ END;`)
     const tables = new Map(tr.rows.map((x) => [str(x[0]), str(x[1])]))
     const kinds = { PROCEDURE: 'procedure', FUNCTION: 'function', PACKAGE: 'package', TRIGGER: 'trigger', SEQUENCE: 'sequence', TYPE: 'type', SYNONYM: 'synonym', 'DATABASE LINK': 'dblink' } as const
     return r.rows
-      .filter((x) => !(str(x[0]) === 'SEQUENCE' && /^ISEQ\$\$_/.test(str(x[1])))) // IDENTITY 열이 만든 시퀀스
+      .filter((x) => !(str(x[0]) === 'SEQUENCE' && /^ISEQ\$\$_/.test(str(x[1])))) // Sequences created by IDENTITY columns
       .map((x) => ({ kind: kinds[str(x[0]) as keyof typeof kinds], name: str(x[1]), id: str(x[1]), table: tables.get(str(x[1])) ?? '', args: '' }))
   },
 
@@ -612,7 +606,7 @@ END;`)
       const r = await s.query('SELECT text FROM all_source WHERE owner = :1 AND name = :2 AND type = :3 ORDER BY line', [schema, id, type])
       if (!r.rows.length) continue
       const text = r.rows.map((x) => str(x[0])).join('').trim()
-      // all_source는 "PROCEDURE p …"부터 → 이름에 스키마를 붙여 CREATE OR REPLACE로
+      // all_source starts at 'PROCEDURE p …' → qualify the name with the schema and emit CREATE OR REPLACE
       parts.push('CREATE OR REPLACE ' + text.replace(/^(\s*(?:PACKAGE\s+BODY|PACKAGE|TYPE\s+BODY|TYPE|PROCEDURE|FUNCTION|TRIGGER)\s+)("?[\w$#]+"?)/i, (_m, head: string, name: string) => `${head}${q(schema)}.${name.startsWith('"') ? name : q(name.toUpperCase())}`) + '\n/')
     }
     if (!parts.length) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
@@ -623,7 +617,7 @@ END;`)
     const r = await s.query(COLS_SQL, [ref.schema, ref.table])
     if (!r.rows.length) throw new Error(t('표를 찾지 못했어요: {name}', { name: ref.table }))
     const pk = await pkOf(s, ref)
-    // UNIQUE 제약(그 인덱스와 같은 이름)은 제약으로, 기본 키 인덱스는 빼고
+    // UNIQUE constraints (named like their index) become constraints; PK index omitted
     const uq = await s.query(`SELECT constraint_name, index_name FROM all_constraints WHERE owner = :1 AND table_name = :2 AND constraint_type IN ('U', 'P')`, [ref.schema, ref.table])
     const consIx = new Map(uq.rows.map((x) => [str(x[1]), str(x[0])]))
     const pkIndex = uq.rows.find((x) => str(x[0]) === pk.name)?.[1]
@@ -640,7 +634,7 @@ END;`)
       ix.columns.push(x[3] !== null ? t('(식)') : str(x[2]))
       ix.parts.push(x[3] !== null ? str(x[3]) : q(str(x[2])))
     }
-    // 식 인덱스는 원래 모양 그대로 다시 만든다
+    // Expression indexes are recreated verbatim
     const indexes: DesignIndex[] = [...map.values()].map(({ parts, ...ix }) =>
       ix.columns.includes(t('(식)')) ? { ...ix, sql: `CREATE ${ix.unique ? 'UNIQUE ' : ''}INDEX ${q(ref.schema)}.${q(ix.name)} ON ${q(ref.schema)}.${q(ref.table)} (${parts.join(', ')})` } : ix)
     const fk = await s.query(

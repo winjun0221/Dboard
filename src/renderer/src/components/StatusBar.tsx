@@ -1,4 +1,3 @@
-// 상태 줄: 왼쪽 = 지금 탭의 위치(접속 › DB › 스키마 › 표), 오른쪽 = 그 접속의 연결 상태 · 열린 연결 수 · 버전
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, Database, Eye, FolderTree, Lock, ShieldAlert, SquareTerminal, Table2, Network } from 'lucide-react'
 import { api } from '../api'

@@ -1,5 +1,3 @@
-// SQL 편집기 결과 표 하나: 정렬(가져온 행 안에서), 복사, 내보내기(CSV·엑셀·JSON·Markdown·INSERT), 잘렸으면 모두 가져오기,
-// 행 세로 보기, 고른 칸 계산, 값 보기
 import { useMemo, useRef, useState } from 'react'
 import { BarChart3, GitCompareArrows, Pin, ClipboardCopy, Download, ListPlus, Pencil, TableProperties, TriangleAlert } from 'lucide-react'
 import type { Dialect, SortKey, StatementResult } from '../../../shared/types'
@@ -18,17 +16,11 @@ import { cellCopy, compareCells, fmtNum, formatMs, isNumericType } from '../form
 export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlite', label, onPin, compareWith }: {
   result: StatementResult
   name: string
-  /** 결과 비교에서 부를 이름 (결과 1, 고정 2 …) */
   label?: string
-  /** 있으면 "고정" 단추 (다음에 실행해도 남게) */
   onPin?: () => void
-  /** 비교할 수 있는 다른 결과들 */
   compareWith?: NamedResult[]
-  /** 내보내기 SQL(INSERT) 형식의 따옴표 */
   dialect?: Dialect
-  /** 최대 행 수 없이 다시 가져오기 (읽기만 하는 문장일 때) */
   fetchAll: (() => void) | null
-  /** 다시 실행해서 파일로 전부 (읽기만 하는 문장일 때) */
   exportAll: ((o: Parameters<typeof api.saveCsv>[3]) => Promise<void>) | null
 }) {
   const ui = useUi()
@@ -56,7 +48,6 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
   const onSort = (column: string, add: boolean) => {
     setSort((cur) => {
       const ex = cur.find((s) => s.column === column)
-      // 오름 → 내림 → 없음
       const next = !ex ? { column, desc: false } : !ex.desc ? { column, desc: true } : null
       const rest = add ? cur.filter((s) => s.column !== column) : []
       return next ? [...rest, next] : rest

@@ -1,7 +1,6 @@
-// 데이터 비교: 두 표(다른 접속·다른 종류 DB도)의 행을 키로 맞대어 원본에만 있는 행(넣기)·값이 다른 행(고치기)·대상에만 있는 행(지우기)을 찾는다.
-// 대상 표를 먼저 읽어 키 → 값 지문(sha1)을 기억하고, 원본을 읽으며 맞춰 본다 (정렬 순서가 DB마다 달라서 병합 대신 지문 표).
-// 값은 열 종류에 맞춰 같은 모양으로 바꾼 뒤 비교한다 (1.50 = 1.5, '2024-01-01T10:00:00' = '2024-01-01 10:00:00.000' 등).
-// Electron을 쓰지 않는다 (vitest에서 그대로 시험)
+// Data compare: match rows of two tables (even across connections or DB kinds) by key; find rows only in source (insert), differing (update), only in target (delete)
+// Target is read first into a key to sha1 fingerprint map, then source is streamed against it (sort order differs per DB, so no merge)
+// Values are normalized by column kind before comparing (1.50 = 1.5, '2024-01-01T10:00:00' = '2024-01-01 10:00:00.000'). No Electron dependency
 import crypto from 'node:crypto'
 import { beginSql, placeholder, qualify, quoteIdent } from '../shared/dialect'
 import { kindOf } from '../shared/compare'
@@ -18,9 +17,9 @@ export interface CompareSide {
   ref: TableRef
 }
 
-/** 차이를 이만큼까지만 기억한다 (넘으면 적용·SQL은 못 하고 개수만) */
+/** Max differences kept (beyond this, apply and SQL are unavailable and only counts are given) */
 export const MAX_DIFF = 200_000
-/** 대상 표를 이만큼까지 (키·지문을 메모리에 둔다) */
+/** Max target rows (keys and fingerprints are held in memory) */
 export const MAX_ROWS = 5_000_000
 
 const SEP = '\u0001'
@@ -30,30 +29,29 @@ export interface Pair {
   to: string
 }
 
-/** 비교 결과 전체 (메인이 기억 — 적용·SQL 만들기에 쓴다) */
 export interface DataDiff {
   src: { d: Dialect; ref: TableRef }
   dst: { d: Dialect; ref: TableRef }
-  /** 앞의 keyCount개가 키 */
+  /** First keyCount entries are the key */
   pairs: Pair[]
   keyCount: number
   identity: boolean
   inserts: Cell[][]
   updates: Cell[][]
-  /** 대상의 키 값 */
+  /** Key values in the target */
   deletes: Cell[][]
   tooMany: boolean
 }
 
 export interface CompareOptions {
-  /** 맞출 열 (원본 이름, 비우면 원본의 기본 키) */
+  /** Columns to match on (source names; empty = source primary key) */
   key: string[]
-  /** 비교할 열 (원본 이름, 비우면 같은 이름 열 전부) */
+  /** Columns to compare (source names; empty = all same-named columns) */
   columns: string[]
   sample: number
 }
 
-/** 화면에 보낼 값: 긴 글·바이너리는 앞부분만 */
+/** Long text and binary are truncated for the UI */
 const shrink = (v: Cell): Cell => {
   if (v === null) return v
   if (isBin(v)) return v.bin.length > 128 ? { bin: v.bin.slice(0, 128), size: v.size } : v
@@ -94,7 +92,6 @@ export async function compareData(src: CompareSide, dst: CompareSide, o: Compare
     target: ddesign.columns.filter((c) => !pairs.some((p) => p.to === c.name)).map((c) => c.name),
   }
 
-  // 1) 대상: 키 → [지문, 키 값]
   const target = new Map<string, { h: string; key: Cell[] }>()
   let targetRows = 0
   const dsel = `SELECT ${pairs.map((p) => quoteIdent(dd, p.to)).join(', ')} FROM ${qualify(dd, dst.ref)}`
@@ -108,7 +105,6 @@ export async function compareData(src: CompareSide, dst: CompareSide, o: Compare
     }
   })
 
-  // 2) 원본을 읽으며 맞춰 보기
   const diff: DataDiff = { src: { d: sd, ref: src.ref }, dst: { d: dd, ref: dst.ref }, pairs, keyCount: kc, identity: ddesign.columns.some((c) => c.autoIncrement && pairs.some((p) => p.to === c.name)), inserts: [], updates: [], deletes: [], tooMany: false }
   const seen = new Set<string>()
   let sourceRows = 0
@@ -144,11 +140,10 @@ export async function compareData(src: CompareSide, dst: CompareSide, o: Compare
   const deletes = target.size
   for (const v of target.values()) keep(diff.deletes, v.key)
 
-  // 3) 보기: 종류마다 앞의 몇 행 (고칠 행·지울 행은 대상 값도 읽어 온다)
   const n = Math.max(0, Math.min(o.sample, 200))
   const fetchTarget = async (keys: Cell[][]): Promise<Map<string, Cell[]>> => {
     const out = new Map<string, Cell[]>()
-    // 자리 표시 수 한도(SQL Server 2100개) 안에서 나눠 읽는다
+    // Chunked to stay under the placeholder limit (SQL Server: 2100)
     const per = Math.max(1, Math.floor(1000 / kc))
     for (let at = 0; at < keys.length; at += per) {
       const params: Cell[] = []
@@ -189,7 +184,6 @@ export interface ApplyOptions {
   delete: boolean
 }
 
-/** 대상의 행 바꾸기 (RowChange — 지우기·고치기는 대상 키로) */
 function changesOf(diff: DataDiff, o: ApplyOptions): { key: TableKey; deletes: RowChange[]; updates: RowChange[] } {
   const kc = diff.keyCount
   const key: TableKey = { kind: 'pk', columns: diff.pairs.slice(0, kc).map((p) => p.to) }
@@ -200,7 +194,7 @@ function changesOf(diff: DataDiff, o: ApplyOptions): { key: TableKey; deletes: R
   return { key, deletes, updates }
 }
 
-/** 대상에 적용 (한 트랜잭션: 지우기 → 고치기 → 넣기). 바뀐 행 수 */
+/** Applies in one transaction (delete, update, insert); returns changed row counts */
 export async function applyDiff(diff: DataDiff, dst: Session, o: ApplyOptions, isCancelled: () => boolean): Promise<{ inserted: number; updated: number; deleted: number }> {
   if (diff.tooMany) throw new Error(t('차이가 너무 많아서({n}건 넘음) 적용할 수 없어요. 데이터 옮기기를 써 주세요.', { n: MAX_DIFF }))
   const d = diff.dst.d
@@ -233,7 +227,6 @@ export async function applyDiff(diff: DataDiff, dst: Session, o: ApplyOptions, i
   })
 }
 
-/** 대상에 실행할 SQL 스크립트 (값을 글자로 넣은 문장) */
 export function diffSql(diff: DataDiff, o: ApplyOptions): string {
   if (diff.tooMany) throw new Error(t('차이가 너무 많아서({n}건 넘음) SQL로 만들 수 없어요. 데이터 옮기기를 써 주세요.', { n: MAX_DIFF }))
   const d = diff.dst.d

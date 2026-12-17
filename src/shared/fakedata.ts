@@ -1,5 +1,5 @@
-// 시험용 가짜 데이터: 열 종류·이름을 보고 생성기를 고르고(guessGen), 같은 씨앗이면 같은 값이 나오게(mulberry32) 행을 만든다.
-// 화면(설정)과 메인(실행)이 같이 쓴다. 외래 키 값·순번 시작 값은 메인이 DB에서 읽어 넘긴다.
+// Fake test data: pick a generator from column type/name (guessGen); seeded (mulberry32) so the same seed gives the same values
+// Shared by renderer (settings) and main (execution); main reads FK values and sequence starts from the DB
 import { kindOf } from './compare'
 import type { Cell, DesignColumn, Dialect } from './types'
 
@@ -12,18 +12,17 @@ export const GEN_KINDS: readonly GenKind[] = ['skip', 'null', 'sequence', 'int',
 export interface ColumnGen {
   column: string
   kind: GenKind
-  /** int·decimal: 범위, date·datetime: 'YYYY-MM-DD' 범위 */
+  /** int/decimal: range; date/datetime: 'YYYY-MM-DD' range */
   min: string
   max: string
-  /** decimal 소수 자리 */
   scale: number
-  /** list: 쉼표로 나눈 값들, fixed: 그 값 */
+  /** list: comma-separated values; fixed: that value */
   text: string
-  /** NULL로 둘 비율 (0~100) */
+  /** Percentage of NULLs (0-100) */
   nullPct: number
-  /** 겹치지 않게 (기본 키·UNIQUE) — 글 값 끝에 번호를 붙인다 */
+  /** Keep values distinct (primary key/UNIQUE); text values get a number suffix */
   unique: boolean
-  /** 글 길이 한도 (VARCHAR(n), 0 = 없음) */
+  /** Max text length (VARCHAR(n); 0 = none) */
   maxLen: number
 }
 
@@ -34,16 +33,16 @@ export interface FakeSpec {
   columns: ColumnGen[]
 }
 
-/** 메인이 DB에서 읽어 넘기는 것: 외래 키마다 참조 표의 키 값 행들(여러 열 외래 키는 같은 행에서 같이 고른다), 순번 열의 시작 값 */
+/** Supplied by main from the DB: per-FK rows of referenced key values (multi-column FKs pick from the same row) and sequence start values */
 export interface FakeContext {
-  /** 외래 키 이름 → 참조 표의 (참조 열들) 값 행 */
+  /** FK name → rows of the referenced columns' values */
   fkRows: Record<string, Cell[][]>
-  /** 열 → [외래 키 이름, 그 외래 키의 몇 번째 열] */
+  /** Column → [FK name, column index within that FK] */
   fkCol: Record<string, [string, number]>
   seqStart: Record<string, number>
 }
 
-/** 같은 씨앗 → 같은 수열 (0 이상 1 미만) */
+/** Same seed → same sequence in [0, 1) */
 export function makeRng(seed: number): () => number {
   let a = seed >>> 0
   return () => {
@@ -83,17 +82,16 @@ const fmtDay = (ms: number) => {
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`
 }
 
-/** 열 하나에 맞는 생성기 짐작 (종류·이름·키) */
 export function guessGen(d: Dialect, col: DesignColumn, o: { fk: boolean; unique: boolean; pk: boolean }): ColumnGen {
   const base: ColumnGen = { column: col.name, kind: 'word', min: '', max: '', scale: 0, text: '', nullPct: 0, unique: o.unique || o.pk, maxLen: 0 }
-  // 자동 번호(IDENTITY·AUTO_INCREMENT·SERIAL·시퀀스 기본값)·계산 열은 DB가 채운다
+  // Auto-numbered (IDENTITY/AUTO_INCREMENT/SERIAL/sequence default) and computed columns are filled by the DB
   if (col.generated || col.autoIncrement || /nextval\s*\(|next value for|\.nextval\b/i.test(col.default)) return { ...base, kind: 'skip' }
   if (o.fk) return { ...base, kind: 'fk' }
   const { kind, args } = kindOf(d, col.type)
   const n = col.name.toLowerCase()
   const len = Number(/^\s*(\d+)/.exec(args)?.[1] ?? 0)
   if (['tinyint', 'smallint', 'int', 'bigint'].includes(kind)) {
-    // MySQL TINYINT(1)은 참거짓으로 쓴다
+    // MySQL TINYINT(1) is used as a boolean
     if (kind === 'tinyint' && args.trim() === '1') return { ...base, kind: 'bool' }
     if (o.pk || (o.unique && /(^|_)id$/.test(n))) return { ...base, kind: 'sequence', min: '1' }
     return { ...base, kind: 'int', min: kind === 'tinyint' ? '0' : '1', max: kind === 'tinyint' ? '100' : '1000' }
@@ -123,7 +121,7 @@ export function guessGen(d: Dialect, col: DesignColumn, o: { fk: boolean; unique
   return { ...g, kind: 'word' }
 }
 
-/** 참거짓을 진짜 참거짓으로 받는 DB (나머지는 1/0) */
+/** DBs with a real boolean type (others use 1/0) */
 const BOOL_TYPE = new Set<Dialect>(['postgres', 'duckdb', 'mssql', 'clickhouse'])
 
 function uuid(rng: () => number): string {
@@ -134,15 +132,15 @@ function uuid(rng: () => number): string {
   return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`
 }
 
-/** 행 만들기: start번째 행부터 count개 (같은 씨앗·같은 start면 같은 값). 열 순서 = 'skip'이 아닌 spec.columns */
+/** Rows start..start+count-1 (same seed and start → same values); column order = spec.columns that are not 'skip' */
 export function generateRows(d: Dialect, spec: FakeSpec, ctx: FakeContext, start: number, count: number): Cell[][] {
   const cols = spec.columns.filter((c) => c.kind !== 'skip')
   const out: Cell[][] = []
   const ko = spec.locale === 'ko'
   for (let i = start; i < start + count; i++) {
-    // 행마다 씨앗을 따로 → 어느 묶음에서 만들어도 그 행은 같은 값
+    // Seed per row, so a row has the same values whichever batch generates it
     const rng = makeRng((spec.seed * 2654435761 + i * 40503) >>> 0)
-    // 외래 키마다 이 행에서 고를 참조 행 (같은 외래 키의 열들은 같은 행)
+    // Referenced row picked per FK for this row (all columns of one FK share the row)
     const fkPick = new Map<string, Cell[] | null>()
     for (const [group, rows] of Object.entries(ctx.fkRows)) fkPick.set(group, rows.length ? rows[Math.floor(rng() * rows.length)] : null)
     const row: Cell[] = []

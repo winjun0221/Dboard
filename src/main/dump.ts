@@ -1,5 +1,5 @@
-// SQL 덤프 쓰기(구조 DDL + 데이터 INSERT)와 SQL 파일 실행. Electron을 안 써서 vitest에서 그대로 시험한다.
-// 순서: (DROP) → 표 CREATE(외래 키 부모 먼저) → 데이터 → 트리거(SQLite) → 뷰(다른 뷰를 쓰면 그 뒤에)
+// SQL dump writer (structure DDL + data INSERTs) and SQL file runner; no Electron, so vitest tests it directly
+// Order: (DROP) → table CREATE (FK parents first) → data → triggers (SQLite) → views (after any views they use)
 import fs from 'node:fs'
 import path from 'node:path'
 import { firebirdRestartIdentity, literal, qualify, quoteIdent } from '../shared/dialect'
@@ -10,13 +10,13 @@ import type { Cell, ColumnInfo, Dialect, DumpObject, DumpOptions, SqlFileResult,
 import type { DriverModule, Session } from './drivers/base'
 import { errorMessage } from './errors'
 
-/** INSERT 한 문장이 이보다 길어지면 끊는다 */
+/** Split an INSERT statement when it grows beyond this length */
 const MAX_STATEMENT = 1_000_000
-/** SQL Server: 이만큼 INSERT마다 GO (배치를 너무 크게 만들지 않게) */
+/** SQL Server: GO after this many INSERTs to keep batches small */
 const GO_EVERY = 50
 const MAX_SQL_FILE = 256 * 1024 * 1024
 
-/** deps(x)에 든 것을 x보다 먼저. 원래 순서를 되도록 지키고, 고리가 있으면 남은 것은 원래 순서대로 */
+/** Puts deps(x) before x, keeping the original order where possible; on cycles the rest keep original order */
 export function orderByDeps<T>(items: T[], deps: (x: T) => T[]): T[] {
   const set = new Set(items)
   const need = new Map(items.map((x) => [x, new Set(deps(x).filter((y) => y !== x && set.has(y)))]))
@@ -24,7 +24,6 @@ export function orderByDeps<T>(items: T[], deps: (x: T) => T[]): T[] {
   const done = new Set<T>()
   while (out.length < items.length) {
     const next = items.find((x) => !done.has(x) && [...need.get(x)!].every((y) => done.has(y)))
-    // 고리: 아직 안 쓴 것 중 맨 앞
     const pick = next ?? items.find((x) => !done.has(x))!
     out.push(pick)
     done.add(pick)
@@ -35,7 +34,7 @@ export function orderByDeps<T>(items: T[], deps: (x: T) => T[]): T[] {
 interface Item {
   obj: DumpObject
   ref: TableRef
-  /** 스크립트 안에서 쓰는 이름 (SQLite·MySQL은 DB를 빼서 다른 DB에도 넣을 수 있게) */
+  /** Name used in the script (SQLite/MySQL omit the DB so it can be loaded into another DB) */
   name: string
   ddl: string
   cols: ColumnInfo[]
@@ -47,7 +46,7 @@ function scriptName(d: Dialect, ref: TableRef): string {
   return quoteIdent(d, ref.table)
 }
 
-/** Oracle 글자 상수는 4000바이트까지 → 긴 CLOB 값은 TO_CLOB 조각을 이어 붙인다 */
+/** Oracle string literals max out at 4000 bytes → long CLOB values are joined from TO_CLOB pieces */
 function oracleLongText(v: string): string {
   const parts: string[] = []
   for (let i = 0; i < v.length; i += 1000) parts.push(`TO_CLOB(${literal('oracle', v.slice(i, i + 1000))})`)
@@ -55,8 +54,8 @@ function oracleLongText(v: string): string {
 }
 
 /**
- * SQL Server datetime은 'YYYY-MM-DD hh:mm:ss'를 언어 설정에 따라 다르게 읽는다 → ISO 8601(T).
- * Oracle 날짜는 세션 형식에 기대지 않게 TO_DATE·TO_TIMESTAMP로
+ * SQL Server datetime parses 'YYYY-MM-DD hh:mm:ss' differently per language setting → use ISO 8601 (T).
+ * Oracle dates use TO_DATE/TO_TIMESTAMP so they don't depend on the session format
  */
 function cellLiteral(d: Dialect, v: Cell, type: string): string {
   if (d === 'mssql' && typeof v === 'string' && /^(small)?datetime/i.test(type)) return literal(d, v.replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T'))
@@ -69,7 +68,7 @@ function cellLiteral(d: Dialect, v: Cell, type: string): string {
   return literal(d, v)
 }
 
-/** 끝에 ; 붙이기 (SQL Server는 GO로 나눔, Oracle PL/SQL은 / 줄로) */
+/** Append ; (SQL Server separates with GO, Oracle PL/SQL with a / line) */
 function statementEnd(d: Dialect, sql: string): string {
   const s = sql.trim()
   if (d === 'mssql') return s + '\nGO\n'
@@ -77,20 +76,19 @@ function statementEnd(d: Dialect, sql: string): string {
   return (s.endsWith(';') ? s : s + ';') + '\n'
 }
 
-/** Oracle 19c까지는 DROP … IF EXISTS가 없다 → 없으면(ORA-00942) 넘어가는 블록 */
+/** No DROP … IF EXISTS up to Oracle 19c → block that ignores ORA-00942 */
 function dropSql(d: Dialect, word: string, name: string): string {
   if (d !== 'oracle') return `DROP ${word} IF EXISTS ${name};`
   const stmt = `DROP ${word} ${name}${word === 'TABLE' ? ' CASCADE CONSTRAINTS' : ''}`
   return `BEGIN\n  EXECUTE IMMEDIATE '${stmt.replace(/'/g, "''")}';\nEXCEPTION WHEN OTHERS THEN\n  IF SQLCODE != -942 AND SQLCODE != -12003 THEN RAISE; END IF;\nEND;\n/`
 }
 
-/** Firebird: 있을 때만 지우기 (SET TERM ^ 안에서 쓴다) */
+/** Firebird: drop only if present (used inside SET TERM ^) */
 function firebirdDrop(word: 'TABLE' | 'VIEW', name: string): string {
   const stmt = `DROP ${word} ${quoteIdent('firebird', name)}`
   return `EXECUTE BLOCK AS BEGIN IF (EXISTS (SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ${literal('firebird', name)})) THEN EXECUTE STATEMENT ${literal('firebird', stmt)}; END^`
 }
 
-/** 디스크가 따라오게 쓰기 (drain 기다림) */
 function writer(file: string) {
   const out = fs.createWriteStream(file, { encoding: 'utf8' })
   let failed: Error | null = null
@@ -134,9 +132,9 @@ export async function writeDump(
   for (const obj of objects) {
     const ref = { db, schema, table: obj.name }
     let ddl = await mod.ddl(s, ref, obj.kind)
-    // MySQL 뷰: 만든 사람(DEFINER)·DB 이름을 빼서 다른 DB·계정에도 넣을 수 있게
+    // MySQL views: drop DEFINER and the DB name so they load into other DBs/accounts
     if (d === 'mysql' && obj.kind === 'view') ddl = ddl.replace(/\sDEFINER=`(?:[^`]|``)*`@`(?:[^`]|``)*`/, '').split(quoteIdent(d, db) + '.').join('')
-    // ClickHouse SHOW CREATE는 DB 이름을 붙여 준다 → 빼서 다른 DB에도 넣을 수 있게
+    // ClickHouse SHOW CREATE adds the DB name → strip it so it loads into other DBs
     if (d === 'clickhouse') ddl = ddl.replace(/^(\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW|DICTIONARY)\s+(?:IF\s+NOT\s+EXISTS\s+)?)(?:`(?:[^`\\]|\\.)+`|[\w$]+)\./i, '$1')
     const cols = obj.kind === 'table' ? await mod.columns(s, ref) : []
     items.push({ obj, ref, name: scriptName(d, ref), ddl, cols })
@@ -168,22 +166,22 @@ export async function writeDump(
     else if (d === 'postgres') await w.write("SET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\nBEGIN;\n\n")
     else if (d === 'duckdb') await w.write('BEGIN TRANSACTION;\n\n')
     else if (d === 'mssql') await w.write('SET NOCOUNT ON;\nGO\n\n')
-    // Firebird: 같은 트랜잭션에서 만든 표에는 행을 넣을 수 없어서 구조는 문장마다 확정하고, 데이터는 SET TRANSACTION … COMMIT 하나로
+    // Firebird: rows can't be inserted into a table created in the same transaction, so structure commits per statement and data uses one SET TRANSACTION … COMMIT
     else if (d === 'firebird' && !o.structure) await w.write('SET TRANSACTION;\n\n')
 
-    // DROP은 다시 만들 때(구조 포함)만 — 데이터만 뽑을 때 표를 지우면 안 된다
+    // DROP only when recreating (with structure); a data-only dump must not drop tables
     if (o.drop && o.structure) {
       const drops: string[] = []
       for (const v of [...views].reverse()) drops.push(dropSql(d, /^\s*CREATE\s+MATERIALIZED\s+VIEW/i.test(v.ddl) ? 'MATERIALIZED VIEW' : 'VIEW', v.name))
       for (const x of [...tables].reverse()) drops.push(dropSql(d, 'TABLE', x.name))
       if (d === 'firebird') {
-        // DROP … IF EXISTS가 없다 → 있을 때만 지우는 블록
+        // No DROP … IF EXISTS → drop-if-present block
         const fb = [...[...views].reverse(), ...[...tables].reverse()].map((x) => firebirdDrop(x.obj.kind === 'view' ? 'VIEW' : 'TABLE', x.obj.name))
         if (fb.length) await w.write(`SET TERM ^ ;\n${fb.join('\n')}\nSET TERM ; ^\n\n`)
       } else if (drops.length) await w.write(drops.join('\n') + (d === 'mssql' ? '\nGO\n\n' : '\n\n'))
     }
 
-    // 트리거는 데이터를 넣은 뒤에 (넣는 동안 돌지 않게)
+    // Triggers after the data so they don't fire during insert
     const later: string[] = []
     if (o.structure) {
       for (const x of tables) {
@@ -215,7 +213,7 @@ export async function writeDump(
     await w.end()
   } catch (e) {
     w.destroy()
-    // 반쯤 쓴 파일은 지운다
+    // Remove the partially written file
     fs.rmSync(file, { force: true })
     throw e
   }
@@ -229,9 +227,9 @@ async function writeRows(s: Session, d: Dialect, x: Item, o: DumpOptions, write:
   const identity = d === 'mssql' && cols.some((c) => c.autoIncrement)
   const override = d === 'postgres' && /GENERATED\s+ALWAYS\s+AS\s+IDENTITY/i.test(x.ddl) ? ' OVERRIDING SYSTEM VALUE' : ''
   const head = `INSERT INTO ${x.name} (${cols.map((c) => quoteIdent(d, c.name)).join(', ')})${override} VALUES\n`
-  // Oracle은 19c까지 여러 행 VALUES가 없어서 한 행씩
+  // Oracle has no multi-row VALUES up to 19c: one row at a time
   const batch = d === 'oracle' || d === 'firebird' ? 1 : Math.max(1, Math.min(o.batch, d === 'mssql' ? 1000 : 10_000))
-  // Oracle IDENTITY: ALWAYS면 넣는 동안 BY DEFAULT로, 다 넣고 나서 가장 큰 값 다음부터 (START WITH LIMIT VALUE)
+  // Oracle IDENTITY: if ALWAYS, use BY DEFAULT while inserting, then restart after the largest value (START WITH LIMIT VALUE)
   const oraIdent = d === 'oracle' ? cols.filter((c) => c.autoIncrement).map((c) => {
     const m = new RegExp(`${quoteIdent(d, c.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+\\S+\\s+GENERATED\\s+(ALWAYS|BY\\s+DEFAULT(?:\\s+ON\\s+NULL)?)\\s+AS\\s+IDENTITY`, 'i').exec(x.ddl)
     return { col: quoteIdent(d, c.name), gen: (m?.[1] ?? 'BY DEFAULT').replace(/\s+/g, ' ').toUpperCase() }
@@ -268,12 +266,12 @@ async function writeRows(s: Session, d: Dialect, x: Item, o: DumpOptions, write:
   await flush()
   if (identity && started) await write(`SET IDENTITY_INSERT ${x.name} OFF;\n`)
   if (started) for (const i of oraIdent) await write(`ALTER TABLE ${x.name} MODIFY (${i.col} GENERATED ${i.gen} AS IDENTITY (START WITH LIMIT VALUE));\n`)
-  // Firebird: IDENTITY를 넣은 번호 다음부터
+  // Firebird: restart IDENTITY after the inserted numbers
   if (d === 'firebird' && started) {
     const ids = cols.filter((c) => c.autoIncrement).map((c) => firebirdRestartIdentity(x.name, quoteIdent(d, c.name)) + '^')
     if (ids.length) await write(`SET TERM ^ ;\n${ids.join('\n')}\nSET TERM ; ^\n`)
   }
-  // PostgreSQL: 넣은 번호 다음부터 이어지게 시퀀스를 맞춘다
+  // PostgreSQL: set the sequence so numbering continues after the inserted values
   if (d === 'postgres') {
     for (const c of cols.filter((col) => col.autoIncrement)) {
       await begin()
@@ -284,7 +282,7 @@ async function writeRows(s: Session, d: Dialect, x: Item, o: DumpOptions, write:
   return n
 }
 
-/** .sql 파일을 문장마다 차례로 실행. 오류가 나면 되돌리고(열린 트랜잭션) 몇 번째 문장·줄인지 알려 준다 */
+/** Runs a .sql file statement by statement; on error rolls back (open transaction) and reports the statement number and line */
 export async function runSqlFile(s: Session, d: Dialect, file: string): Promise<SqlFileResult> {
   const size = fs.statSync(file).size
   if (size > MAX_SQL_FILE) throw new Error(t('SQL 파일이 너무 커요 (256MB까지)'))
@@ -305,9 +303,9 @@ export async function runSqlFile(s: Session, d: Dialect, file: string): Promise<
   return { statements: list.length, ms: Math.round(performance.now() - t0) }
 }
 
-/** 구조를 바꾸는 문장들을 차례로 (표 설계·이름 바꾸기·지우기). 오류가 나면 되돌리기를 시도하고 몇 번째 문장인지 알린다 */
+/** Runs structure-changing statements in order (design/rename/drop); on error tries a rollback and reports the statement number */
 export async function runStatements(s: Session, d: Dialect, list: string[]): Promise<void> {
-  // 다른 연결이 표를 잡고 있으면 한없이 기다리지 않게
+  // Don't wait forever if another connection holds the table
   const wait: Partial<Record<Dialect, string>> = { postgres: "SET lock_timeout = '15s'", mysql: 'SET SESSION lock_wait_timeout = 15', mssql: 'SET LOCK_TIMEOUT 15000', oracle: 'ALTER SESSION SET DDL_LOCK_TIMEOUT = 15', duckdb: '' }
   const waitSql = wait[d]
   if (waitSql) await s.exec(waitSql).catch(() => undefined)

@@ -1,4 +1,4 @@
-// 구조를 바꾸는 문장 미리 보기 → 실행 (표 설계 저장·이름 바꾸기·비우기·지우기). 대화 상자라 useWs 금지: 필요한 것은 props로
+// Preview of structure-changing statements, then run (table design save, rename, truncate, drop). Dialog, so no useWs: pass what is needed via props
 import { ScrollText, TriangleAlert } from 'lucide-react'
 import type { DriverKind } from '../../../shared/types'
 import { Dialog } from '../components/Dialog'
@@ -11,14 +11,13 @@ export function DdlDialog({ title, driver, statements, warnings = [], production
   driver: DriverKind
   statements: string[]
   warnings?: string[]
-  /** 운영 DB면 빨간 알림 */
   production?: boolean
   danger?: boolean
   submitLabel?: string
   onClose: () => void
   onSubmit: () => Promise<void>
 }) {
-  // SQL Server는 GO로 나눠 보여 줘야 편집기에 붙여 넣어도 그대로 돈다 (DECLARE가 문장마다 따로)
+  // SQL Server statements are shown separated by GO so pasting into the editor works as-is (each statement has its own DECLARE scope)
   const sql = statements.join(driver === 'mssql' ? '\nGO\n' : ';\n') + (driver === 'mssql' ? '' : ';')
   return (
     <Dialog title={title} icon={ScrollText} width={760} danger={danger} submitLabel={submitLabel ?? t('실행')} onClose={onClose} onSubmit={onSubmit}

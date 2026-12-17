@@ -1,6 +1,6 @@
-// ClickHouse (@clickhouse/client, HTTP — 순수 JS). 탐색기 단계는 DB → 표·뷰 (스키마 단계 없음).
-// 트랜잭션·외래 키가 없고, 행 하나만 정확히 고치는 방법이 없어서 표 데이터 고치기는 막는다(features.ts).
-// 값 자리(?)는 드라이버가 글자로 넣는다(literal). 연결마다 HTTP 세션(session_id)을 둬서 SET·임시 표가 이어진다.
+// ClickHouse (@clickhouse/client over HTTP, pure JS). Explorer levels: DB, then tables/views (no schema level)
+// No transactions or foreign keys, and no way to change exactly one row, so table data editing is disabled (features.ts)
+// The driver inlines ? values as literals; each connection has an HTTP session_id so SET and temp tables persist
 import https from 'node:https'
 import { ClickHouseLogLevel, createClient, type ClickHouseClient, type ClickHouseSettings } from '@clickhouse/client'
 import { literal, quoteIdent } from '../../shared/dialect'
@@ -14,10 +14,10 @@ import { errorMessage } from '../errors'
 
 const q = (n: string) => quoteIdent('clickhouse', n)
 const FORMAT = 'JSONCompactEachRowWithNamesAndTypes'
-/** 결과를 돌려주는 문장 (나머지는 command로 — query로 보내면 FORMAT이 붙어 문법 오류) */
+/** Statements that return rows; everything else goes through command (sending it as a query appends FORMAT and causes a syntax error) */
 const ROW_WORDS = new Set(['SELECT', 'WITH', 'SHOW', 'DESC', 'DESCRIBE', 'EXPLAIN', 'EXISTS', 'CHECK', 'VALUES'])
 
-/** ? 자리에 값을 글자로 (문자열·주석 안의 ?는 그대로) */
+/** Inline values at ? placeholders (a ? inside strings or comments is left alone) */
 export function bindClickhouse(sql: string, params: Cell[]): string {
   if (!params.length) return sql
   const m = mask(sql, 'clickhouse')
@@ -65,7 +65,7 @@ function clientOf(o: OpenOptions, database: string, sessionId: string): ClickHou
     request_timeout: 24 * 3600_000,
     log: { level: ClickHouseLogLevel.OFF },
     clickhouse_settings: { ...BASE_SETTINGS, ...(c.readOnly === true ? { readonly: '2' } : {}) },
-    // 인증서를 확인하지 않는 암호화(require) · CA·클라이언트 인증서 · 터널이면 인증서 이름은 원래 호스트로
+    // Encryption without certificate verification (require), CA and client certificates; when tunneled, verify against the original host name
     ...(secure ? httpsAgent(o) : {}),
   })
 }
@@ -82,7 +82,7 @@ export class ClickHouseSession extends Session {
     this.client = clientOf(opts, db, sessionId)
   }
 
-  /** 세션이 아직 앞 요청(취소된 것)을 잡고 있으면 잠깐 기다렸다가 다시 */
+  /** If the session still holds a previous (cancelled) request, wait briefly and retry */
   private async call<T>(fn: (o: { query_id: string; abort_signal: AbortSignal }) => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       const cur = { id: randomId(), abort: new AbortController() }
@@ -127,7 +127,7 @@ export class ClickHouseSession extends Session {
   protected async runRaw(sql: string, maxRows: number): Promise<StatementResult[]> {
     const t0 = performance.now()
     if (!this.isQuery(sql)) return [{ sql, columns: null, rows: [], truncated: false, affected: await this.command(sql), ms: elapsed(t0) }]
-    // 넘치면 덩어리 단위로 멈춘다 (오류 대신 앞부분)
+    // On overflow stop at a block boundary (keeps the first rows instead of erroring)
     const r = await this.select(sql, { max_result_rows: String(maxRows + 1), result_overflow_mode: 'break' })
     return [{ sql, columns: r.columns, rows: r.rows.slice(0, maxRows).map((x) => x.map((v) => toCell(v))), truncated: r.rows.length > maxRows, affected: null, ms: elapsed(t0) }]
   }
@@ -158,7 +158,7 @@ export class ClickHouseSession extends Session {
       let head: unknown[][] = []
       for await (const batch of rs.stream()) {
         let rows = (batch as { json: () => unknown }[]).map((r) => r.json() as unknown[])
-        // 처음 두 줄은 열 이름·타입
+        // First two rows are column names and types
         if (head.length < 2) {
           const need = 2 - head.length
           head = head.concat(rows.slice(0, need))
@@ -174,7 +174,7 @@ export class ClickHouseSession extends Session {
     })
   }
 
-  /** 요청을 끊고, 서버에서도 그 쿼리를 멈춘다 (끝날 때까지 기다려야 세션이 풀린다) */
+  /** Aborts the request and stops the query server-side (must wait for it to finish before the session is released) */
   async cancel(): Promise<void> {
     const cur = this.current
     if (!cur) return
@@ -191,7 +191,7 @@ export class ClickHouseSession extends Session {
     await this.client.close().catch(() => undefined)
   }
 
-  /** DB 바꾸기 = 같은 세션 이름으로 클라이언트를 새로 (HTTP 요청마다 database가 붙는다) */
+  /** Switching DB creates a new client with the same session name (database is sent with every HTTP request) */
   async useDatabase(db: string): Promise<boolean> {
     if (!db || db === this.db) return true
     await this.client.close().catch(() => undefined)
@@ -202,14 +202,13 @@ export class ClickHouseSession extends Session {
 
   async setSchema(): Promise<void> {}
 
-  /** 읽기 전용은 요청마다 readonly=2 설정으로 (clientOf) */
+  /** Read-only is applied per request via readonly=2 (clientOf) */
   async applyReadOnly() {}
 }
 
 const SYS_DB = `name NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema')`
 const VIEW_ENGINES = new Set(['View', 'MaterializedView', 'LiveView', 'WindowView'])
 
-/** system.tables.engine_full에서 엔진 부분만 (ORDER BY 등 앞까지) */
 export function engineOf(full: string): string {
   return full.split(/\s+(?=PARTITION BY|ORDER BY|PRIMARY KEY|SAMPLE BY|TTL|SETTINGS|COMMENT)\b/)[0].trim()
 }
@@ -372,7 +371,7 @@ export const clickhouseDriver: DriverModule = {
         const u = chUnwrap(c.type)
         return { name: c.name, type: u.type, nullable: u.nullable, default: c.default ?? '', autoIncrement: false, comment: c.comment, generated: !!c.generated, orig: c.name }
       }),
-      // 식으로 된 정렬 키(toDate(ts) 등)는 열 목록에 못 넣는다
+      // Expression sorting keys (e.g. toDate(ts)) cannot go in the column list
       primaryKey: tr.primaryKey.filter((k) => names.has(k)),
       pkName: '',
       indexes: [],

@@ -1,4 +1,3 @@
-// 이름 하나 받기 (표·뷰 이름 바꾸기 등)
 import { useState } from 'react'
 import { PenLine } from 'lucide-react'
 import { Dialog } from '../components/Dialog'
@@ -8,9 +7,7 @@ export function RenameDialog({ title, current, label, allowEmpty, allowSame, sub
   title: string
   current: string
   label?: string
-  /** 비워도 됨 (폴더에서 빼기 등) */
   allowEmpty?: boolean
-  /** 처음 값 그대로도 됨 (새 이름 짓기 — 작업 이름 등) */
   allowSame?: boolean
   submitLabel?: string
   suggestions?: string[]

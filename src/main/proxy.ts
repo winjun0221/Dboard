@@ -1,5 +1,5 @@
-// 프록시를 거쳐 host:port로 가는 TCP 연결 (SOCKS5 · HTTP CONNECT). 라이브러리 없이 직접 — 주고받는 바이트가 몇 개 안 된다.
-// 이름 풀이는 프록시가 한다 (SOCKS5는 도메인 이름을 그대로 보냄 = socks5h).
+// TCP connection to host:port through a proxy (SOCKS5 or HTTP CONNECT), hand-rolled since only a few bytes are exchanged
+// Name resolution is done by the proxy (SOCKS5 sends the domain name as-is, i.e. socks5h)
 import net from 'node:net'
 import { t, tk } from '../shared/i18n'
 import type { ProxyConfig } from '../shared/types'
@@ -19,7 +19,7 @@ const SOCKS_ERRORS: Record<number, string> = {
   8: tk('지원하지 않는 주소 형식'),
 }
 
-/** 소켓에서 정확히 n바이트(또는 조건이 맞을 때까지) 읽기. 남은 바이트는 소켓에 되돌린다 */
+/** Read from the socket until done(buf) is satisfied; leftover bytes are pushed back onto the socket */
 function readUntil(sock: net.Socket, done: (buf: Buffer) => number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     let buf = Buffer.alloc(0)
@@ -111,7 +111,6 @@ async function httpConnect(sock: net.Socket, p: ProxyConfig, password: string, h
   if (m[1] !== '200') throw new Error(t('프록시가 {host}:{port}에 연결하지 못했어요: {reason}', { host, port, reason: line.slice(9) }))
 }
 
-/** 프록시를 거쳐 host:port로 이어진 소켓 */
 export function proxyConnect(p: ProxyConfig, password: string, host: string, port: number): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
     const sock = net.connect({ host: p.host, port: p.port })

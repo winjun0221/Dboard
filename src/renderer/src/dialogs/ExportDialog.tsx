@@ -12,24 +12,22 @@ function load(dialect: Dialect, table: string): CsvWriteOptions {
   const def: CsvWriteOptions = { format: 'csv', table, dialect, delimiter: ',', header: true, bom: true, nullText: '' }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<CsvWriteOptions>
-    // 표 이름·방언은 이번 대상 것으로
+    // Table name and dialect come from the current target, not the saved options
     return { ...def, ...saved, table, dialect, format: EXPORT_FORMATS.includes(saved.format as ExportFormat) ? (saved.format as ExportFormat) : 'csv' }
   } catch {
     return def
   }
 }
 
-/** 내보내기 설정: 형식(CSV·엑셀·JSON·Markdown·INSERT)과 형식별 옵션. rerun이 있으면(잘린 결과) '가져온 행만 / 다시 실행해서 전부' 고르기 */
+/** Export options: format (CSV, Excel, JSON, Markdown, INSERT) and per-format options. With rerun (truncated result), choose 'fetched rows only / re-run for all' */
 export function ExportDialog({ title, rows, rerun, table = '', dialect = 'sqlite', onClose, onSubmit, onSaveTask }: {
   title: string
   rows: number | null
   rerun?: { allowed: boolean }
-  /** SQL(INSERT) 형식의 기본 표 이름 */
   table?: string
   dialect?: Dialect
   onClose: () => void
   onSubmit: (o: CsvWriteOptions, all: boolean) => Promise<void> | void
-  /** 있으면 "작업으로 저장" 단추 (표 내보내기) */
   onSaveTask?: (o: CsvWriteOptions) => void
 }) {
   const [o, setO] = useState<CsvWriteOptions>(() => load(dialect, table))
@@ -40,7 +38,6 @@ export function ExportDialog({ title, rows, rerun, table = '', dialect = 'sqlite
       try {
         localStorage.setItem(KEY, JSON.stringify({ ...o, table: undefined, dialect: undefined }))
       } catch {
-        // 무시
       }
       await onSubmit(o, all === 'all')
     }}>

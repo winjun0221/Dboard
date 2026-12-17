@@ -1,6 +1,5 @@
-// 실행 계획 (문장은 실행하지 않음 — ANALYZE 없이). DB마다:
-// SQLite EXPLAIN QUERY PLAN(나무로 다시 그림) · PostgreSQL EXPLAIN · MySQL EXPLAIN FORMAT=TREE(안 되면 표: MariaDB 등) · SQL Server SHOWPLAN_TEXT
-// · Oracle EXPLAIN PLAN + DBMS_XPLAN · ClickHouse·DuckDB EXPLAIN
+// Execution plan without running the statement (no ANALYZE). SQLite EXPLAIN QUERY PLAN (redrawn as a tree) · PostgreSQL EXPLAIN · MySQL EXPLAIN FORMAT=TREE (table form on MariaDB etc.) · SQL Server SHOWPLAN_TEXT
+// Oracle EXPLAIN PLAN + DBMS_XPLAN · ClickHouse/DuckDB EXPLAIN
 import { findParams, firstKeyword, mask, splitSql } from '../shared/sql'
 import { t } from '../shared/i18n'
 import { isNosql } from '../shared/nosql'
@@ -35,13 +34,13 @@ export async function explain(s: Session, sql: string): Promise<ExplainResult> {
         const [r] = await s.runManaged('EXPLAIN FORMAT=TREE ' + text, 100)
         return { text: String(r?.rows[0]?.[0] ?? ''), result: null }
       } catch {
-        // MariaDB·오래된 MySQL은 나무 모양이 없다 → 표로
+        // MariaDB/older MySQL have no tree format → use the table form
         const [r] = await s.runManaged('EXPLAIN ' + text, 10_000)
         return { text: null, result: r ?? null }
       }
     }
     case 'oracle': {
-      // PLAN_TABLE에 적고 DBMS_XPLAN으로 읽는다 (문장은 실행하지 않음)
+      // Written to PLAN_TABLE and read via DBMS_XPLAN (statement is not run)
       const id = 'dboard_' + Math.random().toString(36).slice(2, 10)
       await s.runManaged(`EXPLAIN PLAN SET STATEMENT_ID = '${id}' FOR ${text}`, 1)
       const [r] = await s.runManaged(`SELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE', '${id}', 'TYPICAL'))`, 100_000)
@@ -53,18 +52,18 @@ export async function explain(s: Session, sql: string): Promise<ExplainResult> {
       return { text: (r?.rows ?? []).map((x) => String(x[0] ?? '')).join('\n'), result: null }
     }
     case 'firebird': {
-      // 준비할 때 서버가 주는 PLAN 글 (실행하지 않음)
+      // PLAN text the server returns on prepare (statement is not run)
       const plan = (s as Session & { plan?: (sql: string) => Promise<string> }).plan
       if (!plan) throw new Error(t('이 DB에서는 쓸 수 없는 기능이에요'))
       return { text: (await plan.call(s, text)) || t('계획이 없어요 (표를 읽지 않는 문장)'), result: null }
     }
     case 'duckdb': {
-      // explain_key·explain_value 두 열 (값이 상자 그림 글)
+      // Two columns, explain_key and explain_value (value is box-drawing text)
       const [r] = await s.runManaged('EXPLAIN ' + text, 100_000)
       return { text: (r?.rows ?? []).map((x) => String(x[1] ?? '')).join('\n'), result: null }
     }
     case 'mssql': {
-      // SHOWPLAN_TEXT는 배치에 혼자 있어야 하고, 켜져 있는 동안 문장은 실행되지 않는다
+      // SHOWPLAN_TEXT must be alone in its batch; while on, statements aren't executed
       await s.run('SET SHOWPLAN_TEXT ON', 1)
       try {
         const res = await s.run(text, 100_000)
@@ -76,13 +75,15 @@ export async function explain(s: Session, sql: string): Promise<ExplainResult> {
   }
 }
 
-/** SQL 검사: 문장마다 실행하지 않고 EXPLAIN으로 서버에 물어 문법·표·열·권한 오류를 찾는다.
- *  계획을 낼 수 있는 문장(SELECT·WITH·INSERT·UPDATE·DELETE·MERGE·REPLACE, ClickHouse는 SELECT·WITH)만, 쿼리 변수가 있으면 건너뜀 */
+/**
+ * SQL check: ask the server via EXPLAIN instead of running, to find syntax/table/column/permission errors.
+ * Only plannable statements (SELECT, WITH, INSERT, UPDATE, DELETE, MERGE, REPLACE; ClickHouse: SELECT, WITH); skipped if query variables exist
+ */
 export async function checkStatements(s: Session, text: string): Promise<{ checked: number; skipped: number; issues: LintIssue[] }> {
   const d = s.dialect
   const out: { checked: number; skipped: number; issues: LintIssue[] } = { checked: 0, skipped: 0, issues: [] }
-  // SQL Server도 문장마다(;) — 실행할 때처럼 GO로만 나누면 한 배치가 통째로 한 오류가 된다.
-  // 대신 따로 선언한 변수(@이름)를 쓰는 문장은 혼자서는 검사할 수 없어 건너뜀
+  // SQL Server is also split per statement (;): splitting only by GO would make a whole batch one error.
+  // Statements using separately declared variables (@name) can't be checked alone, so they are skipped
   for (const st of splitSql(text, d, { semicolon: true })) {
     const kw = firstKeyword(st.text, d)
     const ok = d === 'clickhouse' ? ['SELECT', 'WITH'].includes(kw) : ['SELECT', 'WITH', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'REPLACE'].includes(kw)

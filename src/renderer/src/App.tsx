@@ -1,4 +1,4 @@
-// 앱 틀: 제목 줄(메뉴) · 옆 칸(탐색기·실행 기록 탭) · 편집 탭(SQL 편집기·표) · 상태 줄. 탭이 없으면 시작 화면
+// App shell: title bar (menu), side panel (explorer, history tabs), editor tabs (SQL editor, tables), status bar. Start screen when no tabs
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -25,7 +25,6 @@ import { displayName } from '../../shared/dialect'
 
 export default function App() {
   const settings = useSettings()
-  // 언어는 설정을 읽은 뒤 정하고, 바뀌면 화면 전체를 다시 그린다
   const lang = settings.data ? resolveLang(settings.data.language, navigator.language) : null
   if (lang && getLang() !== lang) setLang(lang)
   useEffect(() => {
@@ -53,7 +52,6 @@ const SIDE_KEY = 'dboard.side.hidden'
 
 export interface ShellActions {
   newEditor(): void
-  /** .sql 파일 열기 (고르는 창) */
   openFile(): void
   openSettings(tab?: 'general' | 'editor' | 'about'): void
   sideHidden: boolean
@@ -79,7 +77,6 @@ function Shell() {
     try {
       localStorage.setItem(SIDE_KEY, h ? '0' : '1')
     } catch {
-      // 기억 못 해도 지금은 그대로
     }
     return !h
   })
@@ -108,7 +105,7 @@ function Shell() {
 
   const actions: ShellActions = { newEditor: () => void newEditor(), openFile: () => void openFile(), openSettings, sideHidden, toggleSide }
 
-  // 단축키: Ctrl+] 새 SQL 편집기, Ctrl+O SQL 파일 열기, Ctrl+W 탭 닫기, Ctrl+Tab 다음 탭, Ctrl+B 옆 칸, Ctrl+, 설정
+  // Shortcuts: Ctrl+] new SQL editor, Ctrl+O open SQL file, Ctrl+W close tab, Ctrl+Tab next tab, Ctrl+B side panel, Ctrl+, settings
   const keys = useRef(actions)
   keys.current = actions
   useEffect(() => {
@@ -196,7 +193,7 @@ function Shell() {
               const c = ws.conn(tab.connId)
               const Icon = tab.kind === 'editor' ? SquareTerminal : tab.kind === 'er' ? Network : tab.kind === 'qb' ? Blocks : tab.objKind === 'view' ? Eye : Table2
               const on = ws.active === tab.id
-              // 연결 색, 없고 운영 DB면 빨강
+              // Connection color; red for production DBs without one
               const tint = c?.color || (c?.production ? '#e5484d' : '')
               return (
                 <div

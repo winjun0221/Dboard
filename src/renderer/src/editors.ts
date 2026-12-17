@@ -1,4 +1,4 @@
-// 열린 SQL 편집기 찾기: 실행 기록에서 지금 편집기에 SQL 넣기, 제목 줄 SQL 메뉴에서 실행·취소
+// Lookup of open SQL editors: insert SQL from history into the current editor; run/cancel from the title bar SQL menu
 import type { SqlEditorHandle } from './components/SqlEditor'
 
 export interface EditorActions {
@@ -10,9 +10,7 @@ export interface EditorActions {
   commit(): void
   rollback(): void
   toggleManual(): void
-  /** SQL 파일로 저장 (as = 다른 이름으로) */
   save(as: boolean): void
-  /** 수동 커밋인지, 커밋하지 않은 문장 수 */
   manual: boolean
   pending: number
 }
@@ -32,7 +30,6 @@ export function registerActions(id: string, a: EditorActions | null) {
 
 export const editorActions = (id: string | null) => (id ? actions.get(id) : undefined)
 
-/** 넣었으면 true */
 export function insertIntoEditor(id: string, sql: string): boolean {
   const h = editors.get(id)
   if (!h) return false

@@ -14,10 +14,10 @@ export const DEFAULT_SETTINGS: AppSettings = { theme: 'system', language: 'auto'
 
 export const useConnections = () => useQuery({ queryKey: ['connections'], queryFn: () => api.listConnections() })
 
-// 배율은 단축키(Ctrl +/-/0)로 메인 쪽에서도 바뀌므로 화면을 열 때마다 다시 읽는다
+// Zoom can also change from the main process (Ctrl +/-/0), so re-read on every mount
 export const useSettings = () => useQuery({ queryKey: ['settings'], queryFn: () => api.settings(), refetchOnMount: 'always' })
 
-// 탐색기: 쿼리 키 두 번째 칸이 접속 id → refreshConn(id)로 그 접속 것만 다시 읽기
+// Explorer: second query-key slot is the connection id, so refreshConn(id) refetches only that connection
 export const useDatabases = (connId: string, enabled: boolean) =>
   useQuery({ queryKey: ['databases', connId], queryFn: () => api.databases(connId), enabled })
 export const useSchemas = (connId: string, db: string, enabled: boolean) =>
@@ -46,11 +46,10 @@ export function useRefreshConn() {
 
 export function errorText(e: unknown): string {
   const s = e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e ?? '')
-  // 빈 오류 알림이 뜨지 않게 (메인은 errorMessage로 글을 채우지만, 혹시 비어 오면)
+  // Avoid an empty error toast (main fills in text via errorMessage, but just in case it arrives empty)
   return s.trim() ? s : t('알 수 없는 오류예요 (자세한 내용이 없어요)')
 }
 
-/** 자동 업데이트 상태: 받는 중이면 1초, 아니면 30초마다 */
 export const useUpdateStatus = () =>
   useQuery({
     queryKey: ['update'],

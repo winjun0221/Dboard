@@ -7,7 +7,7 @@ import './styles.css'
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    // 탐색기 목록은 직접 새로고침할 때까지 그대로 (DB에 매번 묻지 않게)
+    // Explorer lists stay as-is until manually refreshed (avoids querying the DB each time)
     queries: { retry: false, refetchOnWindowFocus: false, staleTime: Infinity },
   },
 })

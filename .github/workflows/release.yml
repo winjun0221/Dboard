@@ -1,5 +1,5 @@
-# 태그(v0.1.0 등)를 올리면: 테스트 → 설치 파일 빌드 → GitHub 릴리스(Latest)에 올림
-# Actions 화면에서 직접 실행(workflow_dispatch)하면 릴리스 없이 빌드 결과만 남긴다(시험용)
+# Tag push (v*): test, build installers, publish as the Latest release
+# Manual run (workflow_dispatch): build artifacts only, no release
 name: Release
 
 on:
@@ -44,7 +44,7 @@ jobs:
         run: |
           VER="${GITHUB_REF_NAME#v}"
           FILES="release/latest.yml release/DBoard-Setup-$VER.exe release/DBoard-Setup-$VER.exe.blockmap release/DBoard-$VER-portable.exe"
-          # 지금 Latest 릴리스의 blockmap도 같이 올리면, 설치된 앱이 바뀐 부분만 받는다
+          # Upload the current Latest release's blockmap too, so installed apps download only the delta
           PREV=$(gh release view --json tagName -q .tagName 2>/dev/null || true)
           if [ -n "$PREV" ] && gh release download "$PREV" -p "DBoard-Setup-${PREV#v}.exe.blockmap" -D release 2>/dev/null; then
             FILES="$FILES release/DBoard-Setup-${PREV#v}.exe.blockmap"

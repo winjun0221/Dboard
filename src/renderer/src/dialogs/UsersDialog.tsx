@@ -1,4 +1,4 @@
-// 사용자·권한: 목록(왼쪽), 고른 사용자의 속성·권한(오른쪽), 새 사용자·비밀번호 바꾸기·권한 주기/빼기·지우기. 실행할 SQL을 먼저 보여 준다(비밀번호는 ********). 대화 상자라 useWs 금지
+// Users and privileges: list (left), selected user's properties and privileges (right); create user, change password, grant/revoke, drop. Shows the SQL first (passwords as ********). Dialog, so no useWs
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { KeyRound, LoaderCircle, Plus, ShieldCheck, ShieldMinus, ShieldPlus, Trash2, UserRound, Users } from 'lucide-react'

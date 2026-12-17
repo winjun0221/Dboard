@@ -1,4 +1,3 @@
-// 스크립트: 스크립트 폴더(앱 데이터 아래 Scripts)의 .sql 파일과 최근 연 파일. 누르면 편집기로 열기 (이미 열려 있으면 그 탭)
 import { useState, type MouseEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Eraser, FileCode2, FolderOpen, FolderInput, RefreshCw, Search, SquareTerminal, X } from 'lucide-react'

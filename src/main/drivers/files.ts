@@ -1,6 +1,6 @@
-// 파일을 DB처럼: 폴더(또는 파일 하나)의 CSV·TSV·Parquet·JSON·엑셀을 DuckDB 메모리 DB의 뷰로 보여 준다 (SQL로 조회·조인·다른 DB로 옮기기).
-// 접속마다 메모리 인스턴스 하나를 연결들이 나눠 쓰고, 탐색기를 새로 고칠 때(objects) 폴더를 다시 훑어 새 파일·바뀐 파일만 뷰를 다시 만든다.
-// UTF-8이 아닌 CSV(EUC-KR)와 엑셀은 DuckDB가 바로 못 읽어서 임시 폴더에 UTF-8 CSV로 바꿔 둔다 (인스턴스를 닫을 때 지움).
+// Files as a DB: CSV/TSV/Parquet/JSON/Excel in a folder (or a single file) appear as views in a DuckDB in-memory DB (query, join, move to other DBs via SQL)
+// Connections share one in-memory instance; objects (explorer refresh) rescans the folder and rebuilds views only for new or changed files
+// Non-UTF-8 CSV (EUC-KR) and Excel cannot be read by DuckDB directly, so they are converted to UTF-8 CSV in a temp folder (removed when the instance closes)
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -16,13 +16,13 @@ export const FILE_EXTS = ['csv', 'tsv', 'txt', 'parquet', 'json', 'jsonl', 'ndjs
 interface FilesState {
   root: string
   tmp: string
-  /** 파일 → [뷰 이름, 수정 시각] */
+  /** File to [view name, mtime] */
   seen: Map<string, { name: string; mtime: number }>
 }
 
 const states = new Map<string, FilesState>()
 
-/** 표 이름: 파일 이름(확장자 빼고)에서 글자·숫자·_만, 겹치면 _2 */
+/** Table name from the file name (no extension): letters, digits and _ only; duplicates get _2 */
 export function tableNameOf(file: string, used: Set<string>): string {
   const base = path.basename(file).replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N}_]+/gu, '_').replace(/^_+|_+$/g, '') || 'file'
   let name = /^\d/.test(base) ? '_' + base : base
@@ -31,7 +31,6 @@ export function tableNameOf(file: string, used: Set<string>): string {
   return name
 }
 
-/** 폴더 안(하위 폴더 빼고)의 읽을 수 있는 파일, 또는 파일 하나 */
 export function listDataFiles(root: string): string[] {
   let st: fs.Stats
   try {
@@ -44,14 +43,13 @@ export function listDataFiles(root: string): string[] {
   return fs.readdirSync(root).filter((f) => !f.startsWith('~$') && ok(f)).sort().map((f) => path.join(root, f)).filter((f) => fs.statSync(f).isFile())
 }
 
-/** 파일 하나 → 그 파일을 읽는 SELECT (UTF-8이 아니거나 엑셀이면 임시 CSV로 바꾼 뒤) */
+/** SELECT that reads one file (non-UTF-8 or Excel go through a temp CSV) */
 function sourceOf(file: string, tmp: string): string {
   const ext = path.extname(file).slice(1).toLowerCase()
   if (ext === 'parquet') return `SELECT * FROM read_parquet(${literal('duckdb', file)})`
   if (ext === 'json' || ext === 'jsonl' || ext === 'ndjson') {
     const bytes = fs.readFileSync(file)
     if (detectEncoding(bytes) === 'utf8') return `SELECT * FROM read_json_auto(${literal('duckdb', file)})`
-    // EUC-KR JSON: 객체 배열로 읽어 CSV로
     const tb = readJson(bytes, true)
     return csvSource(tb.headers, tb.rows, file, tmp)
   }
@@ -59,7 +57,6 @@ function sourceOf(file: string, tmp: string): string {
     const tb = readXlsx(fs.readFileSync(file), 0, true)
     return csvSource(tb.headers, tb.rows, file, tmp)
   }
-  // CSV·TSV·TXT: UTF-8이면 그대로, 아니면 UTF-8로 바꿔서
   const head = fs.readFileSync(file).subarray(0, 1 << 20)
   if (detectEncoding(head) === 'utf8') return `SELECT * FROM read_csv_auto(${literal('duckdb', file)}, header = true, sample_size = 20000)`
   const text = decodeText(fs.readFileSync(file), 'euc-kr')
@@ -75,7 +72,7 @@ function csvSource(headers: string[], rows: string[][], file: string, tmp: strin
   return `SELECT * FROM read_csv_auto(${literal('duckdb', out)}, header = true, sample_size = -1)`
 }
 
-/** 폴더를 다시 훑어 새 파일·바뀐 파일은 뷰를 (다시) 만들고, 없어진 파일의 뷰는 지운다. 실패한 파일은 이유를 모아 돌려준다 */
+/** Rescan: (re)create views for new/changed files, drop views for removed files; returns the reasons for failed files */
 export async function syncFiles(s: Session, st: FilesState): Promise<string[]> {
   const files = listDataFiles(st.root)
   const errors: string[] = []
@@ -120,7 +117,7 @@ export const filesDriver: DriverModule = {
       states.set(key, st)
     }
     const state = st
-    // 마지막 연결이 닫히면 메모리 DB가 사라지니 다음에 다시 만들게 기억도 지운다
+    // When the last connection closes the in-memory DB disappears, so forget the state to rebuild next time
     const releaseAll = () => {
       release()
       if (!duckInstanceKeys().has(`memory|${key}`)) {
@@ -154,7 +151,7 @@ export const filesDriver: DriverModule = {
     return t('파일 (DuckDB {v})', { v: String(r.rows[0]?.[0] ?? '').replace(/^v/, '') })
   },
 
-  // 탐색기를 새로 고칠 때 폴더를 다시 훑는다 (뷰 설명 = 원본 파일 경로)
+  // Rescan the folder on explorer refresh (view comment = source file path)
   async objects(s, db, schema, o) {
     const st = stateOf(s)
     if (st) await syncFiles(s, st)

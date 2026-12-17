@@ -1,4 +1,4 @@
-// 작업 공간 상태: 접속 목록·연결 상태·열린 탭(편집기·표). 탭과 편집기 글은 localStorage에 기억(다시 켜도 그대로)
+// Workspace state: connections, connection status, open tabs; tabs and editor text persist in localStorage
 import { emptyModel, newAlias, type QbModel } from '../../shared/querybuilder'
 import { defaultPlace } from '../../shared/features'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -13,13 +13,12 @@ import { ConnectionDialog } from './dialogs/ConnectionDialog'
 import { ensureDuckdbEngine } from './dialogs/EngineDialog'
 
 export type TableSub = 'data' | 'columns' | 'indexes' | 'ddl' | 'design'
-/** manual: 수동 커밋 (없으면 접속이 운영 DB일 때 켜짐). file: 연결된 .sql 파일, modified: 파일에 저장하지 않은 고침 */
+/** manual: manual commit (defaults on for production connections); file: linked .sql file; modified: unsaved edits to the file */
 export type EditorTab = { kind: 'editor'; id: string; connId: string; db: string; schema: string; title: string; manual?: boolean; file?: string; modified?: boolean }
-/** filter·filterSeq: 외래 키 따라가기로 열 때 처음 조건 (seq가 바뀌면 다시 건다). newTable: 아직 만들지 않은 새 표(설계만) */
+/** filter/filterSeq: initial filter when opened by following an FK (re-applied when seq changes); newTable: not yet created (design only) */
 export type TableTab = { kind: 'table'; id: string; connId: string; ref: TableRef; objKind: ObjectKind; sub: TableSub; filter?: string; filterSeq?: number; newTable?: boolean }
-/** ER 다이어그램 (focus: 그 표와 바로 이어진 표만) */
+/** focus: only that table and its directly linked tables */
 export type ErTab = { kind: 'er'; id: string; connId: string; db: string; schema: string; focus?: string }
-/** 비주얼 쿼리 빌더 (모델을 탭에 저장) */
 export type QbTab = { kind: 'qb'; id: string; connId: string; db: string; schema: string; model?: QbModel }
 export type Tab = EditorTab | TableTab | ErTab | QbTab
 export type Panel = 'nav' | 'history' | 'scripts' | 'tasks'
@@ -37,23 +36,21 @@ interface Ws {
   closeTab(id: string): Promise<void>
   closeOthers(id: string): void
   openEditor(connId: string, o?: { db?: string; schema?: string; text?: string; file?: string; title?: string }): void
-  /** .sql 파일을 편집기로 (이미 열려 있으면 그 탭) — 마지막으로 쓴 접속으로 */
+  /** Open a .sql file in an editor (reuses its tab if open) with the last used connection */
   openScript(f: SqlFile): void
   openTable(connId: string, ref: TableRef, kind: ObjectKind, sub?: TableSub, filter?: string): void
-  /** ER 다이어그램 탭 (같은 DB·스키마면 그 탭으로) */
+  /** Reuses the tab for the same DB/schema */
   openEr(connId: string, db: string, schema: string, focus?: string): void
-  /** 쿼리 빌더 (table이 있으면 그 표를 놓고 시작) */
+  /** If table is given, start with it on the canvas */
   openQb(connId: string, db: string, schema: string, table?: string): void
-  /** 새 표 설계 탭 */
   openNewTable(connId: string, db: string, schema: string): void
   updateTab(id: string, patch: Partial<EditorTab> | Partial<TableTab> | Partial<ErTab> | Partial<QbTab>): void
-  /** 탭 순서 바꾸기 (끌어 놓기) */
   reorder(ids: string[]): void
   editConnection(info?: ConnectionInfo, driver?: DriverKind): void
   settings: AppSettings
   panel: Panel
   setPanel(p: Panel): void
-  /** 마지막으로 쓴 접속 (새 편집기 기본값) */
+  /** Last used connection (default for new editors) */
   lastConnId: string | null
 }
 
@@ -67,7 +64,7 @@ export function useWs(): Ws {
 
 const TABS_KEY = 'dboard.tabs'
 
-/** 저장하지 않은 변경이 있는 탭 (닫을 때 묻기) */
+/** Tabs with unsaved changes (prompt on close) */
 const dirtyTabs = new Set<string>()
 export function setDirty(id: string, dirty: boolean) {
   if (dirty) dirtyTabs.add(id)
@@ -80,7 +77,7 @@ function loadTabs(): { tabs: Tab[]; active: string | null; seq: number } {
     const v = JSON.parse(localStorage.getItem(TABS_KEY) ?? '') as { tabs: Tab[]; active: string | null; seq: number }
     if (Array.isArray(v.tabs)) return { tabs: v.tabs.filter((x) => x && (x.kind === 'editor' || x.kind === 'table' || x.kind === 'er' || x.kind === 'qb')), active: v.active ?? null, seq: v.seq ?? 0 }
   } catch {
-    // 처음
+    // First run
   }
   return { tabs: [], active: null, seq: 0 }
 }
@@ -94,19 +91,18 @@ export function loadText(id: string): string {
 }
 
 const textTimers = new Map<string, number>()
-/** 편집기 글 기억 (입력할 때마다가 아니라 잠깐 멈추면) */
+/** Debounced: saved after a short pause, not on every keystroke */
 export function saveText(id: string, text: string) {
   window.clearTimeout(textTimers.get(id))
   textTimers.set(id, window.setTimeout(() => {
     try {
       localStorage.setItem(textKey(id), text)
     } catch {
-      // 너무 크면 기억 못 함
+      // Too large to store
     }
   }, 400))
 }
 
-/** 새 편집기의 처음 DB·스키마 */
 export function defaultContext(c: ConnectionInfo): { db: string; schema: string } {
   return defaultPlace(c)
 }
@@ -126,7 +122,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
   const [lastConnId, setLastConnId] = useState<string | null>(null)
   const pendingConnect = useRef(new Map<string, Promise<boolean>>())
 
-  // 메인이 이미 연결해 둔 것 (화면만 새로 고친 경우)
+  // Already connected in main (renderer-only reload)
   useEffect(() => {
     void api.connectedIds().then((ids) => setConnected(new Set(ids)))
   }, [])
@@ -135,11 +131,10 @@ export function WsProvider({ children }: { children: ReactNode }) {
     try {
       localStorage.setItem(TABS_KEY, JSON.stringify({ tabs, active, seq: seq.current }))
     } catch {
-      // 기억 못 해도 지금은 그대로
+      // Not persisted; keep the current state
     }
   }, [tabs, active])
 
-  // 지운 접속의 탭은 닫는다
   useEffect(() => {
     if (!connections.length && !qc.getQueryData(['connections'])) return
     const ids = new Set(connections.map((c) => c.id))
@@ -156,7 +151,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
       setConnecting((s) => new Set(s).add(id))
       try {
         let prompt: SecretsInput | null = null
-        // DuckDB 엔진은 처음 쓸 때 받는다
+        // The DuckDB engine is downloaded on first use
         const drv = connections.find((c) => c.id === id)?.driver
         if (drv && usesDuckdb(drv) && !(await ensureDuckdbEngine(ui))) return false
         for (;;) {
@@ -224,7 +219,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
       try {
         localStorage.removeItem(textKey(id))
       } catch {
-        // 무시
+        // Ignore
       }
     }
     const next = tabs.filter((x) => x.id !== id)
@@ -249,7 +244,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
       try {
         localStorage.setItem(textKey(id), o.text)
       } catch {
-        // 무시
+        // Ignore
       }
     }
     setTabs((list) => [...list, tab])
@@ -331,7 +326,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
         onClose={close}
         onSaved={(saved) => {
           void qc.invalidateQueries({ queryKey: ['connections'] })
-          // 고친 접속은 메인이 연결을 끊었다
+          // Main dropped the connection of an edited entry
           if (info) {
             setConnected((s) => {
               const n = new Set(s)

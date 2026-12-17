@@ -1,5 +1,5 @@
-// 설정 폴더의 파일들: 접속 정보(connections.json, 비밀번호는 Windows 암호화), 실행 기록, SSH 호스트 키
-// 암호화는 바깥에서 넣어 준다(앱: Electron safeStorage = Windows DPAPI, 테스트: 가짜). 비밀 값은 화면으로 돌려주지 않는다.
+// Files in the settings folder: connections (connections.json, passwords encrypted on Windows), run history, SSH host keys
+// Encryption is injected (app: Electron safeStorage = Windows DPAPI; tests: fake). Secrets are never returned to the renderer
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -34,15 +34,13 @@ export class Store {
     }
   }
 
-  /** 임시 파일에 쓰고 바꿔치기 (쓰다가 꺼져도 원래 파일이 깨지지 않게) */
+  /** Write to a temp file then swap, so a crash mid-write cannot corrupt the original */
   writeJson(name: string, value: unknown) {
     fs.mkdirSync(this.dir, { recursive: true })
     const tmp = this.file(name + '.tmp')
     fs.writeFileSync(tmp, JSON.stringify(value, null, 2))
     fs.renameSync(tmp, this.file(name))
   }
-
-  // ───────── 접속 정보 ─────────
 
   private readAll(): Stored[] {
     const v = this.readJson<{ connections?: Stored[] }>('connections.json', {})
@@ -76,7 +74,6 @@ export class Store {
     return config
   }
 
-  /** 저장된 비밀 값 (메인 안에서만) */
   secrets(id: string): Partial<Record<SecretName, string>> {
     const s = this.readAll().find((c) => c.id === id)
     const out: Partial<Record<SecretName, string>> = {}
@@ -86,7 +83,7 @@ export class Store {
       try {
         out[k] = this.crypto.decrypt(enc)
       } catch {
-        // 다른 PC·사용자로 옮긴 파일 등 — 풀 수 없으면 없는 것으로 (다시 물어봄)
+        // Undecryptable (e.g. file moved to another PC/user): treat as missing and ask again
       }
     }
     return out
@@ -107,11 +104,11 @@ export class Store {
         }
       }
     }
-    // 쓰지 않게 된 비밀 값은 지운다 (SSH 끔, 인증 방식 바꿈)
+    // Drop secrets that are no longer used (SSH off, auth method changed)
     if (!config.ssh.enabled || config.ssh.auth !== 'password') delete secrets.sshPassword
     if (!config.ssh.enabled || config.ssh.auth !== 'key') delete secrets.sshPassphrase
     if (!needsPassword(config)) delete secrets.password
-    // 없어진 경유 서버·바뀐 인증 방식의 비밀 값, 안 쓰는 프록시·SSL 비밀 값
+    // Secrets of removed jump hosts or changed auth methods, and unused proxy/SSL secrets
     const jumps = new Map((config.ssh.enabled ? (config.ssh.jumps ?? []) : []).map((j) => [j.id, j.auth]))
     for (const k of Object.keys(secrets) as SecretName[]) {
       const m = /^jump(Password|Passphrase):(.+)$/.exec(k)
@@ -125,16 +122,12 @@ export class Store {
     return this.info(stored)
   }
 
-  // ───────── 마스터 비밀번호로 다시 감쌀 때 ─────────
-
-  /** 모든 접속의 비밀 값 (풀 수 없는 것은 뺌) */
   exportSecrets(): Record<string, Record<string, string>> {
     const out: Record<string, Record<string, string>> = {}
     for (const c of this.readAll()) out[c.id] = this.secrets(c.id) as Record<string, string>
     return out
   }
 
-  /** 비밀 값을 지금 암호화로 다시 넣는다 (없는 접속은 무시) */
   importSecrets(all: Record<string, Record<string, string>>) {
     this.writeAll(this.readAll().map((c) => {
       const plain = all[c.id] ?? {}
@@ -163,8 +156,6 @@ export class Store {
     return this.info(copy)
   }
 
-  // ───────── 저장한 작업 ─────────
-
   tasks(): SavedTask[] {
     const v = this.readJson<{ tasks?: SavedTask[] }>('tasks.json', {})
     return Array.isArray(v.tasks) ? v.tasks.filter((x) => x && typeof x.id === 'string') : []
@@ -174,9 +165,9 @@ export class Store {
     const list = this.tasks()
     const id = task.id || crypto.randomUUID()
     const old = list.find((x) => x.id === id)
-    // 예약을 바꾸면 그때부터 센다 (실행 결과만 바꿀 때는 그대로)
+    // Changing the schedule restarts the count (saving only a run result keeps it)
     const scheduleChanged = JSON.stringify(task.schedule ?? null) !== JSON.stringify(old?.schedule ?? null)
-    // 실행 결과는 더 나중 것 (화면이 들고 있던 옛 값으로 예약 실행 결과를 덮지 않게)
+    // Keep the newer run result, so a stale value held by the UI does not overwrite a scheduled run's result
     const lastRun = !task.lastRun ? old?.lastRun : !old?.lastRun || task.lastRun.at >= old.lastRun.at ? task.lastRun : old.lastRun
     const next: SavedTask = { ...task, id, lastRun, savedAt: scheduleChanged || !old ? Date.now() : (old.savedAt ?? task.savedAt) }
     this.writeJson('tasks.json', { version: 1, tasks: old ? list.map((x) => (x.id === id ? next : x)) : [...list, next] })
@@ -187,7 +178,6 @@ export class Store {
     this.writeJson('tasks.json', { version: 1, tasks: this.tasks().filter((x) => x.id !== id) })
   }
 
-  /** 접속을 폴더로 묶기 (비밀 값·순서는 그대로) */
   setFolder(ids: string[], folder: string) {
     const set = new Set(ids)
     this.writeAll(this.readAll().map((c) => (set.has(c.id) ? { ...c, folder } : c)))
@@ -201,8 +191,6 @@ export class Store {
     list.splice(Math.max(0, Math.min(list.length, to)), 0, item)
     this.writeAll(list)
   }
-
-  // ───────── 실행 기록 ─────────
 
   history(search: string, limit: number): HistoryEntry[] {
     const list = this.readJson<HistoryEntry[]>('history.json', [])
@@ -220,8 +208,6 @@ export class Store {
   clearHistory() {
     this.writeJson('history.json', [])
   }
-
-  // ───────── SSH 호스트 키 ─────────
 
   hostKeys(): HostKeys & { forget(hostPort: string): void } {
     return {

@@ -1,5 +1,4 @@
-// SQL 덤프 왕복 — 실제 DB 서버(Docker): 원본 DB에서 뽑아 빈 DB에 넣으면 같은 내용·자동 번호가 이어지는지
-// npm run test:db 로 돌린다 (DBOARD_TEST_DBS=1이 없으면 건너뜀)
+// SQL dump round trip against real servers (Docker); run with npm run test:db (skipped without DBOARD_TEST_DBS=1)
 import { dialectOf } from '../src/shared/types'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -17,11 +16,8 @@ const ALL: DumpOptions = { structure: true, data: true, drop: true, batch: 2 }
 
 interface Case {
   kind: DriverKind
-  /** 원본에 만들 것 */
   source: string[]
-  /** 비교할 SELECT */
   compare: string[]
-  /** 다시 넣은 뒤: 자동 번호가 이어지는지 */
   after: { sql: string; check: string; expect: number }[]
   schema: string
 }
@@ -106,7 +102,6 @@ describe.skipIf(!ON)('dump round trip on real servers', () => {
         await writeDump(s, live.mod, src, c.schema, objects, out, ALL, { conn: c.kind, version: live.version })
         const t = await m.editorSession('x', 'dst', dst, c.schema)
         await runSqlFile(t, d, out)
-        // DROP이 있으니 두 번 넣어도 된다
         await runSqlFile(t, d, out)
         for (const q of c.compare) expect((await t.query(q)).rows, q).toEqual((await s.query(q)).rows)
         for (const a of c.after) {

@@ -1,4 +1,4 @@
-// ER 다이어그램 계산: 표 상자 크기, 자동 배치(참조되는 표는 왼쪽, 참조하는 표는 오른쪽), 선 모양, SVG 파일 글
+// ER geometry: box sizes, auto layout (referenced tables left, referencing right), line shapes, SVG export
 import type { ErModel, ErTable } from '../../../shared/types'
 
 export type ErMode = 'all' | 'keys' | 'none'
@@ -13,7 +13,6 @@ const GAP_X = 96
 const GAP_Y = 28
 const COLUMN_MAX_H = 1800
 
-/** 표마다 외래 키 열 이름 */
 export function fkColumns(model: ErModel): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>()
   for (const l of model.links) {
@@ -38,7 +37,7 @@ export function boxSize(t: ErTable, cols: ErTable['columns'], measure: Measure):
 
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
-/** 자동 배치: 외래 키로 이어진 표는 단계(참조 깊이)마다 세로 줄로, 이어지지 않은 표는 아래에 격자로 */
+/** Auto layout: linked tables in vertical columns by reference depth, unlinked ones in a grid below */
 export function autoLayout(model: ErModel, sizes: Map<string, { w: number; h: number }>): Map<string, Pos> {
   const parents = new Map<string, Set<string>>()
   const linked = new Set<string>()
@@ -55,7 +54,7 @@ export function autoLayout(model: ErModel, sizes: Map<string, { w: number; h: nu
   const levelOf = (t: string): number => {
     const known = level.get(t)
     if (known !== undefined) return known
-    if (visiting.has(t)) return 0 // 서로 참조(고리)는 끊는다
+    if (visiting.has(t)) return 0 // Break reference cycles
     visiting.add(t)
     let lv = 0
     for (const p of parents.get(t) ?? []) lv = Math.max(lv, levelOf(p) + 1)
@@ -74,13 +73,13 @@ export function autoLayout(model: ErModel, sizes: Map<string, { w: number; h: nu
   let maxX = 0
   for (const raw of columns) {
     if (!raw?.length) continue
-    // 부모들의 평균 위치 순서로 (선이 덜 엇갈리게)
+    // Order by average parent position (fewer crossings)
     const key = (n: string) => {
       const ps = [...(parents.get(n) ?? [])].map((p) => order.get(p)).filter((v): v is number => v !== undefined)
       return ps.length ? ps.reduce((a, b) => a + b, 0) / ps.length : Number.MAX_SAFE_INTEGER
     }
     const col = [...raw].sort((a, b) => key(a) - key(b) || byName(a, b))
-    // 너무 길면 여러 줄로 나눈다
+    // Wrap overly tall columns into several
     const chunks: string[][] = [[]]
     let h = 0
     for (const n of col) {
@@ -107,7 +106,6 @@ export function autoLayout(model: ErModel, sizes: Map<string, { w: number; h: nu
       maxX = x
     }
   }
-  // 이어지지 않은 표: 아래쪽 격자
   const loose = names.filter((n) => !linked.has(n)).sort(byName)
   const rowLimit = Math.max(1400, maxX)
   let gx = 0
@@ -127,10 +125,10 @@ export function autoLayout(model: ErModel, sizes: Map<string, { w: number; h: nu
   return pos
 }
 
-/** 열 줄의 가운데 y (안 보이는 열이면 머리 가운데) */
+/** Row center y (header center if the column is hidden) */
 export const rowY = (b: Box, index: number) => (index < 0 ? b.y + HEAD / 2 : b.y + HEAD + index * ROW + ROW / 2)
 
-/** 외래 키 선: 자식(from) → 부모(to). 가로로 나가서 곡선으로 */
+/** FK line from child (from) to parent (to): leaves horizontally, then curves */
 export function linkPath(a: Box, ai: number, b: Box, bi: number): string {
   const y1 = rowY(a, ai)
   const y2 = rowY(b, bi)
@@ -154,7 +152,7 @@ export function bounds(boxes: Box[]): Box {
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-/** 파일로 저장할 SVG (밝은 색 고정, 글꼴은 시스템 글꼴) */
+/** SVG for file export (fixed light colors, system fonts) */
 export function toSvg(model: ErModel, boxes: Map<string, Box>, mode: ErMode): string {
   const fks = fkColumns(model)
   const all = [...boxes.values()]

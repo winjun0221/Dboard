@@ -1,5 +1,5 @@
-// Redis (ioredis): 편집기 = redis-cli처럼 한 줄에 명령 하나 → 결과를 표로,
-// 탐색기 = DB(db0…) → 키(SCAN, MAX_KEYS개까지), 키 열기 = 종류별 표 (해시 = 필드·값, 리스트 = 번호·값 …)
+// Redis (ioredis): editor = one redis-cli style command per line, result shown as a table
+// Explorer = DB (db0…) → keys (SCAN, up to MAX_KEYS); opening a key shows a per-type table (hash = field/value, list = index/value …)
 import Redis from 'ioredis'
 import { redisDbIndex, redisDbName } from '../../shared/features'
 import { t } from '../../shared/i18n'
@@ -8,15 +8,14 @@ import type { Cell, ColumnInfo, DataQuery, DbObject, ResultColumn, StatementResu
 import { toHex } from '../values'
 import { elapsed, readSslFiles, Session, tlsServerName, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 
-/** 탐색기에 보이는 키 수 (넘으면 앞부분만 — 나머지는 편집기에서 SCAN으로) */
+/** Keys shown in the explorer (beyond this only the first ones; use SCAN in the editor for the rest) */
 export const MAX_KEYS = 5000
-/** 키 원본(명령으로 다시 만들기)에 넣는 원소 수 */
+/** Element limit when recreating a key's source as commands */
 const DDL_LIMIT = 10_000
-/** 편집기에서 못 쓰는 명령: 연결을 구독·감시 모드로 바꾸거나 프로토콜을 바꾼다 */
+/** Commands blocked in the editor: they put the connection into subscribe/monitor mode or change the protocol */
 const BLOCKED = new Set(['SUBSCRIBE', 'PSUBSCRIBE', 'SSUBSCRIBE', 'MONITOR', 'SYNC', 'PSYNC', 'HELLO', 'RESET', 'QUIT'])
 
 const utf8 = new TextDecoder('utf-8', { fatal: true })
-/** Buffer → 칸 값 (UTF-8이면 글, 아니면 바이트) */
 function cell(v: unknown, binLimit = 64): Cell {
   if (v === null || v === undefined) return null
   if (Buffer.isBuffer(v)) {
@@ -32,7 +31,6 @@ function cell(v: unknown, binLimit = 64): Cell {
   if (Array.isArray(v)) return JSON.stringify(v.map((x) => plain(x)))
   return String(v)
 }
-/** 안쪽 값 → JSON에 넣을 값 */
 function plain(v: unknown): unknown {
   if (Buffer.isBuffer(v)) {
     try {
@@ -56,14 +54,12 @@ interface Table {
   rows: Cell[][]
 }
 
-/** [a, b, a, b …] → 두 칸 행 */
 function pairs(arr: unknown[], names: [string, string], numeric = false): Table {
   const rows: Cell[][] = []
   for (let i = 0; i + 1 < arr.length; i += 2) rows.push([cell(arr[i]), numeric ? Number(text(arr[i + 1])) : cell(arr[i + 1])])
   return { columns: [col(names[0]), col(names[1])], rows }
 }
 
-/** 스트림 항목 [id, [필드, 값 …]] → [id, {필드: 값}] */
 const streamRow = (e: unknown): Cell[] => {
   const [id, fields] = e as [unknown, unknown[]]
   const obj: Record<string, unknown> = {}
@@ -71,7 +67,6 @@ const streamRow = (e: unknown): Cell[] => {
   return [cell(id), JSON.stringify(obj)]
 }
 
-/** 명령 응답 → 표 (redis-cli가 보여 주는 것과 같은 정보) */
 export function replyTable(cmd: string, args: string[], reply: unknown): Table {
   const up = args.map((a) => a.toUpperCase())
   if (reply === null || reply === undefined) return { columns: [col('value')], rows: [[null]] }
@@ -88,7 +83,7 @@ export function replyTable(cmd: string, args: string[], reply: unknown): Table {
     return { columns: [col('section'), col('key'), col('value')], rows }
   }
   if (!Array.isArray(reply)) return { columns: [col('value')], rows: [[cell(reply)]] }
-  // SCAN 가족: [다음 커서, 항목들]
+  // SCAN family: [next cursor, items]
   if (/^(SCAN|SSCAN|HSCAN|ZSCAN)$/.test(cmd) && reply.length === 2 && Array.isArray(reply[1])) {
     const next = text(reply[0])
     const label = (name: string) => t('{name} (다음 커서 {cursor})', { name, cursor: next })
@@ -106,7 +101,6 @@ export function replyTable(cmd: string, args: string[], reply: unknown): Table {
     for (const s of reply as [unknown, unknown[]][]) for (const e of s[1] ?? []) rows.push([cell(s[0]), ...streamRow(e)])
     return { columns: [col('stream'), col('id'), col('fields')], rows }
   }
-  // 항목마다 한 행: 안쪽 배열은 칸으로 펼친다
   if (reply.some((x) => Array.isArray(x))) {
     const width = Math.max(1, ...reply.map((x) => (Array.isArray(x) ? x.length : 1)))
     const columns = [col('#'), ...Array.from({ length: width }, (_, i) => col(String(i + 1)))]
@@ -120,7 +114,6 @@ export function replyTable(cmd: string, args: string[], reply: unknown): Table {
   return { columns: [col('#'), col('value')], rows: reply.map((x, i) => [i + 1, cell(x)]) }
 }
 
-/** 빈 줄·주석만 있으면 낱말 없음 */
 const stripComments = (s: string) => s.replace(/^\s*(#|\/\/).*$/gm, '')
 
 export class RedisSession extends Session {
@@ -138,7 +131,6 @@ export class RedisSession extends Session {
     })
   }
 
-  /** 명령 하나 (낱말은 바이트) */
   call(cmd: string, args: (string | Buffer | number)[] = []): Promise<unknown> {
     return this.client.callBuffer(cmd, args)
   }
@@ -174,7 +166,7 @@ export class RedisSession extends Session {
     throw new Error(t('이 DB에서는 쓸 수 없는 기능이에요'))
   }
 
-  /** 막는 명령(BLPOP 등)을 멈출 방법이 없어서 연결을 끊는다 (다음에 새로 연다) */
+  /** No way to stop blocking commands (BLPOP etc.), so drop the connection (reopened next time) */
   async cancel() {
     this.dead = true
     this.client.disconnect()
@@ -212,7 +204,7 @@ async function open(o: OpenOptions): Promise<Session> {
     connectionName: 'dboard',
     lazyConnect: true,
     connectTimeout: 15_000,
-    // 끊기면 다시 붙지 않고(다음 작업 때 새 연결), 기다리는 명령도 두지 않는다
+    // No auto-reconnect (next operation opens a new connection) and no queued commands
     retryStrategy: () => null,
     maxRetriesPerRequest: 0,
     enableOfflineQueue: false,
@@ -231,7 +223,6 @@ async function keyType(s: Session, key: string): Promise<string> {
   return text(await R(s).call('TYPE', [key]))
 }
 
-/** HSCAN·SSCAN으로 need개까지 */
 async function scanItems(s: Session, cmd: 'HSCAN' | 'SSCAN', key: string, need: number): Promise<unknown[]> {
   const out: unknown[] = []
   let cursor = '0'
@@ -279,7 +270,6 @@ async function keyCount(s: Session, ref: TableRef): Promise<number> {
   return cmd ? Number(await R(s).call(cmd, [ref.table])) : type === 'none' ? 0 : 1
 }
 
-/** 값을 명령 낱말로 (UTF-8이 아니면 "\xHH…") */
 function quoteValue(v: unknown): string {
   if (Buffer.isBuffer(v)) {
     try {
@@ -291,7 +281,6 @@ function quoteValue(v: unknown): string {
   return redisQuote(String(v))
 }
 
-/** 키를 다시 만드는 명령들 (원소가 많으면 앞부분만) */
 async function keyDdl(s: Session, ref: TableRef): Promise<string> {
   const key = ref.table
   const k = redisQuote(key)
@@ -331,7 +320,7 @@ async function keyDdl(s: Session, ref: TableRef): Promise<string> {
 
 export const redisDriver: DriverModule = {
   dialect: 'redis',
-  // DB마다 연결 (SELECT가 연결 전체를 바꿔서 탐색기 작업끼리 섞이지 않게)
+  // One connection per DB (SELECT changes the whole connection, so explorer tasks must not mix)
   perDatabase: true,
   defaultDatabase: (c) => redisDbName(c.database),
   open,
@@ -346,7 +335,7 @@ export const redisDriver: DriverModule = {
       const r = (await R(s).call('CONFIG', ['GET', 'databases'])) as unknown[]
       n = Number(text(r[1]))
     } catch {
-      // 관리형 서버는 CONFIG를 막기도 한다: 키가 있는 DB만
+      // Managed servers may block CONFIG: list only DBs that have keys
     }
     const names = new Set<number>([0, R(s).db])
     if (n > 0) for (let i = 0; i < Math.min(n, 256); i++) names.add(i)

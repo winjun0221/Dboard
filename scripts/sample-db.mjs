@@ -1,5 +1,5 @@
-// 시험·스크린샷용 SQLite DB: 고객·주문(1200행)·메모(기본 키 없음)·뷰
-// 사용: node scripts/sample-db.mjs <파일>
+// Sample SQLite DB for tests and screenshots: customers, orders (1200 rows), notes (no primary key), a view
+// Usage: node scripts/sample-db.mjs <file>
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
