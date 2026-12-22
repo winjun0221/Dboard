@@ -1,6 +1,7 @@
 // MySQL/MariaDB (mysql2, pure JS). Explorer levels: DB → table/view (in MySQL, DB = schema)
 import mysql from 'mysql2'
 import type { Connection, ConnectionOptions, FieldPacket, ResultSetHeader } from 'mysql2'
+import { parseChecks } from '../../shared/check'
 import { quoteIdent } from '../../shared/dialect'
 import { headerDefaults } from '../../shared/routine'
 import { t } from '../../shared/i18n'
@@ -448,6 +449,10 @@ export const mysqlDriver: DriverModule = {
        WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION`,
       [ref.db, ref.table],
     )
+    // information_schema escapes the conditions, and only here MariaDB shows which ones belong to a column
+    const checks = parseChecks('mysql', str((await s.query(`SHOW CREATE TABLE ${quoteIdent('mysql', ref.db)}.${quoteIdent('mysql', ref.table)}`)).rows[0]?.[1]))
+      .map((c) => ({ ...c, expr: c.expr.replace(/\b_utf8mb4(?=')/g, '') }))
+    const colCheck = new Map(checks.filter((c) => maria && c.column !== null).map((c) => [c.column!, c.expr]))
     return {
       name: ref.table,
       comment: str(tb.rows[0][0]),
@@ -466,12 +471,14 @@ export const mysqlDriver: DriverModule = {
           orig: str(x[0]),
           ...(collation && collation !== tableCollation ? { collation } : {}),
           ...(onUpdate ? { onUpdate } : {}),
+          ...(colCheck.has(str(x[0])) ? { check: colCheck.get(str(x[0])) } : {}),
         }
       }),
       primaryKey: stats.rows.filter((x) => str(x[0]) === 'PRIMARY').map((x) => str(x[2])),
       pkName: '',
       indexes: groupDesignIndexes(stats.rows.filter((x) => str(x[0]) !== 'PRIMARY'), t('(식)')),
       foreignKeys: groupDesignFks(fks.rows),
+      checks: checks.filter((c) => !maria || c.column === null).map((c) => ({ name: c.name, expr: c.expr, orig: c.name, ...(c.extra ? { extra: c.extra } : {}) })),
       unsupported: [],
     }
   },

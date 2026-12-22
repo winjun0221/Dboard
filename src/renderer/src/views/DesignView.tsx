@@ -1,10 +1,11 @@
 // Table designer: edit columns, keys, indexes and foreign keys, preview the generated SQL, then run it
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Columns3, KeyRound, Link2, ListTree, LoaderCircle, Lock, Plus, RotateCcw, Save, Trash2, TriangleAlert } from 'lucide-react'
+import { Columns3, KeyRound, Link2, ListChecks, ListTree, LoaderCircle, Lock, Plus, RotateCcw, Save, Trash2, TriangleAlert } from 'lucide-react'
 import { designSql } from '../../../shared/alter'
+import { checkUses, renameInCheck } from '../../../shared/check'
 import { features } from '../../../shared/features'
-import { dialectOf, FK_ACTIONS, type ConnectionInfo, type DesignColumn, type DesignForeignKey, type DesignIndex, type Dialect, type FkAction, type TableDesign } from '../../../shared/types'
+import { dialectOf, FK_ACTIONS, type ConnectionInfo, type DesignCheck, type DesignColumn, type DesignForeignKey, type DesignIndex, type Dialect, type FkAction, type TableDesign } from '../../../shared/types'
 import { api, errorText, useRefreshConn } from '../api'
 import { setDirty, useWs, type TableTab } from '../ws'
 import { useUi } from '../ui'
@@ -26,7 +27,7 @@ const TEXT_TYPE: Partial<Record<Dialect, string>> = { sqlite: 'TEXT', mysql: 'VA
 function newDesign(d: Dialect): TableDesign {
   const idType = { sqlite: 'INTEGER', mysql: 'INT', postgres: 'integer', mssql: 'int', oracle: 'NUMBER(10)', clickhouse: 'UInt64', duckdb: 'INTEGER' }[d as 'sqlite'] ?? ''
   return {
-    name: '', comment: '', primaryKey: ['id'], pkName: '', indexes: [], foreignKeys: [], unsupported: [],
+    name: '', comment: '', primaryKey: ['id'], pkName: '', indexes: [], foreignKeys: [], checks: [], unsupported: [],
     columns: [{ name: 'id', type: idType, nullable: false, default: '', autoIncrement: features(d).autoIncrement, comment: '', generated: false, orig: null }],
   }
 }
@@ -45,7 +46,7 @@ function ListInput({ value, onChange, disabled, placeholder, label }: { value: s
   return <input className="cell-input mono" aria-label={label} value={text} disabled={disabled} placeholder={placeholder} spellCheck={false} onChange={(e) => { setText(e.target.value); onChange(parseList(e.target.value)) }} />
 }
 
-type Section = 'columns' | 'indexes' | 'fks'
+type Section = 'columns' | 'indexes' | 'fks' | 'checks'
 
 export function DesignView({ tab, conn, active }: { tab: TableTab; conn: ConnectionInfo; active: boolean }) {
   const ws = useWs()
@@ -92,13 +93,19 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
     return n
   })
 
+  /** The design when typing in a name box began: a half-typed name can match another column, so references are always followed from here */
+  const renaming = useRef<{ i: number; x: TableDesign } | null>(null)
   const updateCol = (i: number, patch: Partial<DesignColumn>) => set((x) => {
     const c = x.columns[i]
     if (patch.name !== undefined && patch.name !== c.name) {
-      // Renaming a column also updates its references in the primary key, indexes and foreign keys
-      x.primaryKey = replaceIn(x.primaryKey, c.name, patch.name)
-      for (const ix of x.indexes) ix.columns = replaceIn(ix.columns, c.name, patch.name)
-      for (const fk of x.foreignKeys) fk.columns = replaceIn(fk.columns, c.name, patch.name)
+      const was = renaming.current?.i === i ? clone(renaming.current.x) : clone(x)
+      const [from, to] = [was.columns[i].name, patch.name]
+      const names = new Map([[from, to]])
+      x.primaryKey = replaceIn(was.primaryKey, from, to)
+      x.indexes = was.indexes.map((ix) => ({ ...ix, columns: replaceIn(ix.columns, from, to) }))
+      x.foreignKeys = was.foreignKeys.map((fk) => ({ ...fk, columns: replaceIn(fk.columns, from, to) }))
+      x.checks = was.checks.map((k) => ({ ...k, expr: renameInCheck(d, k.expr, names) }))
+      x.columns.forEach((o, k) => { if (o.check !== undefined) o.check = renameInCheck(d, was.columns[k].check ?? '', names) })
     }
     Object.assign(c, patch)
   })
@@ -114,6 +121,7 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
     for (const ix of x.indexes) ix.columns = ix.columns.filter((n) => n !== name)
     x.indexes = x.indexes.filter((ix) => ix.columns.length > 0)
     x.foreignKeys = x.foreignKeys.filter((fk) => !fk.columns.includes(name))
+    x.checks = x.checks.filter((k) => !checkUses(d, k.expr, name))
   })
   const add = () => set((x) => {
     const table = x.name || 'table'
@@ -125,6 +133,10 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
       let n = x.indexes.length + 1
       while (x.indexes.some((ix) => ix.name === `ix_${table}_${n}`)) n++
       x.indexes.push({ name: `ix_${table}_${n}`, columns: [], unique: false, orig: null })
+    } else if (section === 'checks') {
+      let n = x.checks.length + 1
+      while (x.checks.some((k) => k.name.toLowerCase() === `ck_${table}_${n}`.toLowerCase())) n++
+      x.checks.push({ name: `ck_${table}_${n}`, expr: '', orig: null })
     } else {
       let n = x.foreignKeys.length + 1
       while (x.foreignKeys.some((f) => f.name === `fk_${table}_${n}`)) n++
@@ -193,7 +205,12 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
     { value: 'columns' as const, label: t('열|column'), icon: Columns3, n: draft.columns.length },
     ...(f.designIndexes ? [{ value: 'indexes' as const, label: t('인덱스'), icon: ListTree, n: draft.indexes.length }] : []),
     ...(f.foreignKeys ? [{ value: 'fks' as const, label: t('외래 키'), icon: Link2, n: draft.foreignKeys.length }] : []),
+    { value: 'checks' as const, label: t('CHECK 제약'), icon: ListChecks, n: draft.checks.length + draft.columns.filter((c) => c.check !== undefined).length },
   ]
+  // DuckDB takes these only when the table is made
+  const fixedChecks = d === 'duckdb' && !tab.newTable
+  const fixedNote = t('DuckDB는 이미 있는 표의 CHECK 제약을 바꿀 수 없어요')
+  const extraText = (k: DesignCheck) => (k.extra === 'NOT VALID' || k.extra === 'ENABLE NOVALIDATE' ? t('지금 있는 행은 검사 안 함') : /NOCHECK|DISABLE|NOT ENFORCED/.test(k.extra ?? '') ? t('꺼져 있음') : k.extra)
   const actionSelect = (v: FkAction, on: (a: FkAction) => void, label: string) => (
     <select className="cell-input" aria-label={label} value={v} onChange={(e) => on(e.target.value as FkAction)}>
       {FK_ACTIONS.filter((a) => (d !== 'mssql' || a !== 'RESTRICT') && (d !== 'oracle' || a === 'NO ACTION' || a === 'CASCADE' || a === 'SET NULL')).map((a) => <option key={a} value={a}>{a}</option>)}
@@ -231,7 +248,7 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
           ))}
         </div>
         <span className="spacer" />
-        <button className="tbtn" onClick={add}><Plus />{section === 'columns' ? t('열 추가') : section === 'indexes' ? t('인덱스 추가') : t('외래 키 추가')}</button>
+        <button className="tbtn" onClick={add} disabled={section === 'checks' && fixedChecks} title={section === 'checks' && fixedChecks ? fixedNote : undefined}><Plus />{section === 'columns' ? t('열 추가') : section === 'indexes' ? t('인덱스 추가') : section === 'fks' ? t('외래 키 추가') : t('CHECK 제약 추가')}</button>
       </div>
       <datalist id={`types-${d}`}>{(TYPES[d] ?? []).map((x) => <option key={x} value={x} />)}</datalist>
       <div className="design-body">
@@ -259,7 +276,7 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
                 return (
                   <tr key={i} className={state}>
                     <td className="narrow"><input type="checkbox" aria-label={t('기본 키')} checked={pk} disabled={c.generated} onChange={(e) => togglePk(i, e.target.checked)} /></td>
-                    <td><input className="cell-input" aria-label={t('이름')} value={c.name} spellCheck={false} onChange={(e) => updateCol(i, { name: e.target.value })} /></td>
+                    <td><input className="cell-input" aria-label={t('이름')} value={c.name} spellCheck={false} onFocus={() => { renaming.current = { i, x: draft } }} onBlur={() => { renaming.current = null }} onChange={(e) => updateCol(i, { name: e.target.value })} /></td>
                     <td>
                       {c.generated
                         ? <span className="muted mono">{c.type} · {t('계산 열')}</span>
@@ -337,6 +354,41 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
                       <td>{actionSelect(fk.onDelete, (a) => upd({ onDelete: a }), 'ON DELETE')}</td>
                       <td>{actionSelect(fk.onUpdate, (a) => upd({ onUpdate: a }), 'ON UPDATE')}</td>
                       <td className="narrow"><button className="icon-btn small" title={t('외래 키 지우기')} aria-label={t('외래 키 지우기')} onClick={() => set((x) => { x.foreignKeys.splice(i, 1) })}><Trash2 /></button></td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          )
+        )}
+        {section === 'checks' && (
+          draft.checks.length === 0 && !draft.columns.some((c) => c.check !== undefined) ? <p className="pad muted">{t('CHECK 제약이 없어요. 조건을 적어 두면 맞지 않는 값은 저장되지 않아요.')}</p> : (
+            <table className="info-table design-table checks">
+              <thead>
+                <tr>
+                  <th>{t('이름')}</th>
+                  <th>{t('조건 (SQL 식)')}</th>
+                  <th className="narrow" />
+                </tr>
+              </thead>
+              <tbody>
+                {draft.columns.map((c, i) => c.check !== undefined && (
+                  <tr key={`c${i}`}>
+                    <td><input className="cell-input" aria-label={t('이름')} value={c.name} disabled /><span className="tag">{t('열에 붙은 제약')}</span></td>
+                    <td><input className="cell-input mono" aria-label={t('조건')} value={c.check} spellCheck={false} onChange={(e) => updateCol(i, { check: e.target.value })} /></td>
+                    <td className="narrow"><button className="icon-btn small" title={t('CHECK 제약 지우기')} aria-label={t('CHECK 제약 지우기')} onClick={() => set((x) => { delete x.columns[i].check })}><Trash2 /></button></td>
+                  </tr>
+                ))}
+                {draft.checks.map((k, i) => {
+                  const upd = (patch: Partial<DesignCheck>) => set((x) => { Object.assign(x.checks[i], patch) })
+                  return (
+                    <tr key={i} className={k.orig === null ? 'added' : ''}>
+                      <td>
+                        <input className="cell-input" aria-label={t('이름')} value={k.name} disabled={fixedChecks} placeholder={t('이름 없음')} spellCheck={false} onChange={(e) => upd({ name: e.target.value, auto: false })} />
+                        {k.extra && <span className="tag" title={k.extra}>{extraText(k)}</span>}
+                      </td>
+                      <td><input className="cell-input mono" aria-label={t('조건')} value={k.expr} disabled={fixedChecks} placeholder="price > 0" spellCheck={false} onChange={(e) => upd({ expr: e.target.value })} /></td>
+                      <td className="narrow"><button className="icon-btn small" title={fixedChecks ? fixedNote : t('CHECK 제약 지우기')} aria-label={t('CHECK 제약 지우기')} disabled={fixedChecks} onClick={() => set((x) => { x.checks.splice(i, 1) })}><Trash2 /></button></td>
                     </tr>
                   )
                 })}

@@ -291,7 +291,7 @@ describe('new dialect pieces', () => {
     expect(mapDefault('SYSDATE', 'postgres')).toBe('CURRENT_TIMESTAMP')
     expect(mapDefault('now()', 'clickhouse')).toBe('now64(6)')
     const src: TableDesign = {
-      name: 't', comment: '', primaryKey: ['id'], pkName: 'pk', unsupported: [], foreignKeys: [],
+      name: 't', comment: '', primaryKey: ['id'], pkName: 'pk', checks: [], unsupported: [], foreignKeys: [],
       indexes: [{ name: 'ix', columns: ['name'], unique: false, orig: 'ix' }],
       columns: [
         { name: 'id', type: 'integer', nullable: true, default: '', autoIncrement: true, comment: '', generated: false, orig: 'id' },
@@ -314,7 +314,7 @@ describe('new dialect pieces', () => {
 
   it('builds Oracle and ClickHouse ALTER statements', () => {
     const base: TableDesign = {
-      name: 'T', comment: '', primaryKey: ['ID'], pkName: 'T_PK', unsupported: [], foreignKeys: [], indexes: [],
+      name: 'T', comment: '', primaryKey: ['ID'], pkName: 'T_PK', checks: [], unsupported: [], foreignKeys: [], indexes: [],
       columns: [
         { name: 'ID', type: 'NUMBER(10)', nullable: false, default: '', autoIncrement: true, comment: '', generated: false, orig: 'ID' },
         { name: 'NAME', type: 'VARCHAR2(50)', nullable: false, default: '', autoIncrement: false, comment: '', generated: false, orig: 'NAME' },
@@ -340,7 +340,7 @@ describe('new dialect pieces', () => {
     expect(objectSql('clickhouse', { db: 'd', schema: '', table: 't' }, 'table', 'rename', 'u')).toEqual(['RENAME TABLE `d`.`t` TO `d`.`u`'])
 
     const ch: TableDesign = {
-      name: 't', comment: '', primaryKey: ['id'], pkName: '', unsupported: [], foreignKeys: [], indexes: [], options: 'MergeTree',
+      name: 't', comment: '', primaryKey: ['id'], pkName: '', checks: [], unsupported: [], foreignKeys: [], indexes: [], options: 'MergeTree',
       columns: [
         { name: 'id', type: 'UInt64', nullable: false, default: '', autoIncrement: false, comment: '', generated: false, orig: 'id' },
         { name: 'v', type: 'Int32', nullable: true, default: '', autoIncrement: false, comment: '', generated: false, orig: 'v' },

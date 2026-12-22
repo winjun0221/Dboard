@@ -81,7 +81,7 @@ describe.skipIf(!ON)('schema compare: views, routines, triggers (servers)', () =
         return { a: { id: 'admin', db: a, schema: '' }, b: { id: 'admin', db: b, schema: '' }, drop: [a, b].map((x) => `DROP DATABASE ${quoteIdent('mysql', x)}`) }
       }, () => ({
         a: [
-          'CREATE TABLE t (id INT PRIMARY KEY, n INT)', 'CREATE TABLE log (n INT)',
+          'CREATE TABLE t (id INT PRIMARY KEY, n INT CHECK (n < 1000))', 'CREATE TABLE log (n INT CHECK (n > -9))',
           'CREATE VIEW z_base AS SELECT id, n FROM t', 'CREATE VIEW a_top AS SELECT id FROM z_base WHERE n > 1', "CREATE VIEW txt AS SELECT 'A' AS x",
           'CREATE FUNCTION twice(x INT) RETURNS INT DETERMINISTIC RETURN x * 2',
           'CREATE PROCEDURE fill(IN x INT)\nBEGIN\n  INSERT INTO log VALUES (x);\n  INSERT INTO log VALUES (twice(x));\nEND',
@@ -89,7 +89,7 @@ describe.skipIf(!ON)('schema compare: views, routines, triggers (servers)', () =
           "CREATE EVENT ev ON SCHEDULE EVERY 1 DAY STARTS '2035-01-01 00:00:00' DISABLE DO DELETE FROM log",
         ],
         b: [
-          'CREATE TABLE t (id INT PRIMARY KEY, n INT)', 'CREATE TABLE gone (n INT)',
+          'CREATE TABLE t (id INT PRIMARY KEY, n INT CHECK (n < 1000))', 'CREATE TABLE gone (n INT)',
           "CREATE VIEW txt AS SELECT 'a' AS x", 'CREATE VIEW old_view AS SELECT * FROM gone',
           'CREATE FUNCTION twice(x INT) RETURNS INT DETERMINISTIC RETURN x * 3', 'CREATE PROCEDURE old_proc() SELECT 1',
           'CREATE TRIGGER t_ins AFTER INSERT ON t FOR EACH ROW SET @x = 1',
@@ -113,7 +113,7 @@ describe.skipIf(!ON)('schema compare: views, routines, triggers (servers)', () =
     }, (a) => ({
       a: [
         "CREATE TYPE mood AS ENUM ('ok', 'bad')", 'CREATE DOMAIN pos AS integer CHECK (VALUE > 0)', 'CREATE SEQUENCE free_seq',
-        "CREATE TABLE t (id serial PRIMARY KEY, n pos, m mood DEFAULT 'ok')", 'CREATE TABLE log (id integer GENERATED ALWAYS AS IDENTITY, n integer)', 'CREATE TABLE both_sides (id serial PRIMARY KEY, x numeric(5,2))',
+        "CREATE TABLE t (id serial PRIMARY KEY, n pos, m mood DEFAULT 'ok')", 'CREATE TABLE log (id integer GENERATED ALWAYS AS IDENTITY, n integer CHECK (n > -9))', 'CREATE TABLE both_sides (id serial PRIMARY KEY, x numeric(5,2))',
         'CREATE VIEW z_base AS SELECT id, n FROM t', 'CREATE VIEW a_top AS SELECT id FROM z_base WHERE n > 1',
         'CREATE VIEW wide AS SELECT id, x FROM both_sides', 'CREATE VIEW narrow AS SELECT id FROM both_sides', 'CREATE VIEW same AS SELECT x FROM both_sides',
         'CREATE MATERIALIZED VIEW mat AS SELECT count(*) AS c FROM t',
@@ -154,7 +154,7 @@ describe.skipIf(!ON)('schema compare: views, routines, triggers (servers)', () =
       return { a: { id: 'admin', db: a, schema: 'dbo' }, b: { id: 'admin', db: b, schema: 'app' }, drop: [a, b].map((x) => `ALTER DATABASE ${quoteIdent('mssql', x)} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ${quoteIdent('mssql', x)}`) }
     }, (a) => ({
       a: [
-        'CREATE TABLE t (id INT PRIMARY KEY, n INT)', 'CREATE TABLE log (n INT)',
+        'CREATE TABLE t (id INT PRIMARY KEY, n INT CHECK (n < 1000))', 'CREATE TABLE log (n INT CHECK (n > -9))',
         'CREATE VIEW z_base AS SELECT id, n FROM dbo.t', `CREATE VIEW a_top AS SELECT id FROM ${a.db}.dbo.z_base WHERE n > 1`, "-- who\nCREATE VIEW [dbo].[txt] AS SELECT 'A' AS x",
         'CREATE FUNCTION dbo.twice(@x INT) RETURNS INT AS BEGIN RETURN @x * 2; END',
         'CREATE PROC before_rename @x INT AS\nBEGIN\n  INSERT INTO dbo.log VALUES (@x);\n  INSERT INTO dbo.log VALUES (dbo.twice(@x));\nEND', "EXEC sp_rename 'before_rename', 'fill'",
@@ -162,7 +162,7 @@ describe.skipIf(!ON)('schema compare: views, routines, triggers (servers)', () =
         'CREATE SYNONYM syn FOR dbo.t', 'CREATE SEQUENCE sq AS INT START WITH 5', 'CREATE TYPE code FROM NVARCHAR(20) NOT NULL',
       ],
       b: [
-        'CREATE TABLE app.t (id INT PRIMARY KEY, n INT)', 'CREATE TABLE app.gone (n INT)',
+        'CREATE TABLE app.t (id INT PRIMARY KEY, n INT CHECK (n < 1000))', 'CREATE TABLE app.gone (n INT)',
         "CREATE VIEW app.txt AS SELECT 'a' AS x", 'CREATE VIEW app.old_view AS SELECT n FROM app.gone',
         'CREATE FUNCTION app.twice(@x INT) RETURNS INT AS BEGIN RETURN @x * 3; END', 'CREATE PROCEDURE app.old_proc AS SELECT 1',
         'CREATE TRIGGER app.t_ins ON app.t AFTER INSERT AS SELECT 1',
@@ -188,7 +188,7 @@ describe.skipIf(!ON)('schema compare: views, routines, triggers (servers)', () =
       return { a: { id: 'admin', db: 'FREEPDB1', schema: a }, b: { id: 'admin', db: 'FREEPDB1', schema: b }, drop: [a, b].map((x) => `DROP USER ${x} CASCADE`) }
     }, (a, b) => ({
       a: [
-        'CREATE TABLE t (id NUMBER(9) PRIMARY KEY, n NUMBER(9))', 'CREATE TABLE log (n NUMBER(9))', 'CREATE SEQUENCE sq',
+        'CREATE TABLE t (id NUMBER(9) PRIMARY KEY, n NUMBER(9) CHECK (n < 1000))', 'CREATE TABLE log (n NUMBER(9) CHECK (n > -9))', 'CREATE SEQUENCE sq',
         'CREATE VIEW z_base AS SELECT id, n FROM t', `CREATE VIEW a_top AS SELECT id FROM ${a.schema}.z_base WHERE n > 1`, "CREATE VIEW txt AS SELECT 'A' AS x FROM dual",
         'CREATE OR REPLACE FUNCTION twice(x NUMBER) RETURN NUMBER AS BEGIN RETURN x * 2; END;',
         'CREATE OR REPLACE PACKAGE pk AS PROCEDURE fill(x NUMBER); END pk;',
@@ -196,7 +196,7 @@ describe.skipIf(!ON)('schema compare: views, routines, triggers (servers)', () =
         `CREATE OR REPLACE TRIGGER t_ins AFTER INSERT ON ${a.schema}.t FOR EACH ROW BEGIN pk.fill(:NEW.n); END;`,
       ],
       b: [
-        'CREATE TABLE t (id NUMBER(9) PRIMARY KEY, n NUMBER(9))', 'CREATE TABLE gone (n NUMBER(9))',
+        'CREATE TABLE t (id NUMBER(9) PRIMARY KEY, n NUMBER(9) CHECK (n < 1000))', 'CREATE TABLE gone (n NUMBER(9))',
         "CREATE VIEW txt AS SELECT 'a' AS x FROM dual", 'CREATE VIEW old_view AS SELECT n FROM gone',
         'CREATE OR REPLACE FUNCTION twice(x NUMBER) RETURN NUMBER AS BEGIN RETURN x * 3; END;', 'CREATE OR REPLACE PROCEDURE old_proc AS BEGIN NULL; END;',
         `CREATE OR REPLACE TRIGGER t_ins AFTER INSERT ON ${b.schema}.t FOR EACH ROW BEGIN NULL; END;`,
@@ -216,12 +216,12 @@ describe.skipIf(!ON)('schema compare: views, routines, triggers (servers)', () =
       return { a: { id: 'admin', db: a, schema: '' }, b: { id: 'admin', db: b, schema: '' }, drop: [a, b].map((x) => `DROP DATABASE ${quoteIdent('clickhouse', x)}`) }
     }, () => ({
       a: [
-        'CREATE TABLE t (id UInt32, n Int32) ENGINE = MergeTree ORDER BY id', 'CREATE TABLE log (n Int32) ENGINE = MergeTree ORDER BY n',
+        'CREATE TABLE t (id UInt32, n Int32, CONSTRAINT c1 CHECK n < 1000) ENGINE = MergeTree ORDER BY id', 'CREATE TABLE log (n Int32, CONSTRAINT c2 CHECK n > -9) ENGINE = MergeTree ORDER BY n',
         'CREATE VIEW z_base AS SELECT id, n FROM t', 'CREATE VIEW a_top AS SELECT id FROM z_base WHERE n > 1', "CREATE VIEW txt AS SELECT 'A' AS x",
         'CREATE MATERIALIZED VIEW mv TO log AS SELECT n FROM t',
       ],
       b: [
-        'CREATE TABLE t (id UInt32, n Int32) ENGINE = MergeTree ORDER BY id', 'CREATE TABLE gone (n Int32) ENGINE = MergeTree ORDER BY n',
+        'CREATE TABLE t (id UInt32, n Int32, CONSTRAINT c1 CHECK n < 1000) ENGINE = MergeTree ORDER BY id', 'CREATE TABLE gone (n Int32) ENGINE = MergeTree ORDER BY n',
         "CREATE VIEW txt AS SELECT 'a' AS x", 'CREATE VIEW old_view AS SELECT n FROM gone',
       ],
       want: { 'table log': 'source', 'table gone': 'target', 'view z_base': 'source', 'view a_top': 'source', 'view txt': 'changed', 'view old_view': 'target', 'view mv': 'source' },
@@ -241,14 +241,14 @@ describe.skipIf(!ON)('schema compare: views, routines, triggers (servers)', () =
       await check(m, 'firebird', { id: 'fb0', db: files[0], schema: '' }, { id: 'fb1', db: files[1], schema: '' }, {
         a: [
           'CREATE DOMAIN d_code AS VARCHAR(20)', 'CREATE SEQUENCE sq', 'COMMIT',
-          'CREATE TABLE t (id INTEGER NOT NULL PRIMARY KEY, n INTEGER, code d_code)', 'CREATE TABLE log (n INTEGER)', 'COMMIT',
+          'CREATE TABLE t (id INTEGER NOT NULL PRIMARY KEY, n INTEGER CHECK (n < 1000), code d_code)', 'CREATE TABLE log (n INTEGER CHECK (n > -9))', 'COMMIT',
           'CREATE VIEW z_base AS SELECT id, n FROM t', 'COMMIT', 'CREATE VIEW a_top AS SELECT id FROM z_base WHERE n > 1', "CREATE VIEW txt AS SELECT 'A' AS x FROM rdb$database",
           'CREATE FUNCTION twice(x INTEGER) RETURNS INTEGER AS BEGIN RETURN x * 2; END', 'COMMIT',
           'CREATE PROCEDURE fill(x INTEGER) AS BEGIN INSERT INTO log VALUES (:x); INSERT INTO log VALUES (twice(:x)); END', 'COMMIT',
           'CREATE TRIGGER t_ins FOR t AFTER INSERT AS BEGIN EXECUTE PROCEDURE fill(NEW.n); END',
         ],
         b: [
-          'CREATE DOMAIN d_code AS VARCHAR(20)', 'COMMIT', 'CREATE TABLE t (id INTEGER NOT NULL PRIMARY KEY, n INTEGER, code d_code)', 'CREATE TABLE gone (n INTEGER)', 'COMMIT',
+          'CREATE DOMAIN d_code AS VARCHAR(20)', 'COMMIT', 'CREATE TABLE t (id INTEGER NOT NULL PRIMARY KEY, n INTEGER CHECK (n < 1000), code d_code)', 'CREATE TABLE gone (n INTEGER)', 'COMMIT',
           "CREATE VIEW txt AS SELECT 'a' AS x FROM rdb$database", 'CREATE VIEW old_view AS SELECT n FROM gone',
           'CREATE FUNCTION twice(x INTEGER) RETURNS INTEGER AS BEGIN RETURN x * 3; END', 'CREATE PROCEDURE old_proc AS BEGIN EXIT; END', 'CREATE TRIGGER t_ins FOR t AFTER INSERT AS BEGIN EXIT; END',
         ],

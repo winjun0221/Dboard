@@ -1,6 +1,7 @@
 // Pure helpers for schema compare and data transfer: design alignment (same content counts as same even if names differ), diff text, type mapping, FK ordering
+import { normCheck } from './check'
 import { t } from './i18n'
-import type { DesignColumn, DesignForeignKey, DesignIndex, Dialect, TableDesign } from './types'
+import type { DesignCheck, DesignColumn, DesignForeignKey, DesignIndex, Dialect, TableDesign } from './types'
 
 const low = (s: string) => s.toLowerCase()
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => low(x) === low(b[i]))
@@ -21,14 +22,20 @@ const fkKey = (f: DesignForeignKey) => `${f.columns.map(low).join(',')}>${low(f.
  * Align source design (src) to target (dst) so designSql(dst → result) turns the target into the source
  * Columns match by name; indexes/FKs by name or content, since auto names differ per server; mapSchema maps a source ref schema to the target's
  */
-export function alignDesign(src: TableDesign, dst: TableDesign, mapSchema: (s: string) => string): TableDesign {
+export function alignDesign(src: TableDesign, dst: TableDesign, mapSchema: (s: string) => string, d: Dialect): TableDesign {
   const after = clone(src)
   after.name = dst.name
   const dstCols = new Map(dst.columns.map((c) => [low(c.name), c]))
   after.columns = src.columns.map((c) => {
-    const d = dstCols.get(low(c.name))
+    const old = dstCols.get(low(c.name))
     // For the same type keep the target's notation so display-width differences don't cause a change
-    return { ...c, name: d ? d.name : c.name, type: d && normType(d.type) === normType(c.type) ? d.type : c.type, orig: d ? d.name : null }
+    return {
+      ...c,
+      name: old ? old.name : c.name,
+      type: old && normType(old.type) === normType(c.type) ? old.type : c.type,
+      orig: old ? old.name : null,
+      ...(c.check && old?.check && normCheck(d, c.check) === normCheck(d, old.check) ? { check: old.check } : {}),
+    }
   })
   const rename = (n: string) => dstCols.get(low(n))?.name ?? n
   after.primaryKey = src.primaryKey.map(rename)
@@ -49,6 +56,22 @@ export function alignDesign(src: TableDesign, dst: TableDesign, mapSchema: (s: s
     const byBody = byName ?? dst.foreignKeys.find((x) => !usedFk.has(x.name) && fkKey(x) === fkKey(g))
     if (byBody) usedFk.add(byBody.name)
     return { ...g, name: byBody && !byName ? byBody.name : g.name, orig: byBody ? byBody.name : null }
+  })
+  // Server-made names differ everywhere, so the condition is matched before the name
+  const usedCk = new Set<string>()
+  const match = (ok: (x: DesignCheck) => boolean) => {
+    const hit = dst.checks.find((x) => !usedCk.has(x.orig!) && ok(x))
+    if (hit) usedCk.add(hit.orig!)
+    return hit
+  }
+  const byBody = src.checks.map((c) => {
+    const body = normCheck(d, c.expr)
+    return match((x) => low(x.name) === low(c.name) && normCheck(d, x.expr) === body) ?? match((x) => normCheck(d, x.expr) === body)
+  })
+  after.checks = src.checks.map((c, i) => {
+    const old = byBody[i]
+    if (old) return { ...c, name: old.name, auto: old.auto, expr: old.expr, orig: old.orig }
+    return { ...c, orig: (c.auto || !c.name ? undefined : match((x) => low(x.name) === low(c.name)))?.orig ?? null }
   })
   after.pkName = dst.pkName || src.pkName
   after.unsupported = dst.unsupported
@@ -72,6 +95,7 @@ export function describeDiff(before: TableDesign, after: TableDesign, d: Dialect
     if (b.nullable !== c.nullable) parts.push(c.nullable ? 'NULL' : 'NOT NULL')
     if (b.default.trim() !== c.default.trim()) parts.push(t('기본값 {a} → {b}', { a: b.default || '-', b: c.default || '-' }))
     if (b.autoIncrement !== c.autoIncrement) parts.push(c.autoIncrement ? t('자동 증가') : t('자동 증가 끔'))
+    if (normCheck(d, b.check ?? '') !== normCheck(d, c.check ?? '')) parts.push('CHECK')
     if (d !== 'sqlite' && b.comment !== c.comment) parts.push(t('설명'))
     if (parts.length) out.push(t('열 바뀜: {name} ({what})', { name: c.name, what: parts.join(', ') }))
   }
@@ -91,6 +115,13 @@ export function describeDiff(before: TableDesign, after: TableDesign, d: Dialect
     else if (!fkSame(b, f)) out.push(t('외래 키 바뀜: {name}', { name: f.name || f.columns.join(', ') }))
   }
   for (const b of before.foreignKeys) if (!after.foreignKeys.some((f) => f.orig === b.name)) out.push(t('외래 키 지우기: {name}', { name: b.name || b.columns.join(', ') }))
+  const ckLabel = (c: DesignCheck) => (c.auto ? '' : c.name) || c.expr
+  for (const c of after.checks) {
+    const b = c.orig !== null ? before.checks.find((x) => x.orig === c.orig) : undefined
+    if (!b) out.push(t('CHECK 추가: {name}', { name: ckLabel(c) }))
+    else if (normCheck(d, b.expr) !== normCheck(d, c.expr) || b.name !== c.name || (b.extra ?? '') !== (c.extra ?? '')) out.push(t('CHECK 바뀜: {name}', { name: ckLabel(c) }))
+  }
+  for (const b of before.checks) if (!after.checks.some((c) => c.orig === b.orig)) out.push(t('CHECK 지우기: {name}', { name: ckLabel(b) }))
   if (d !== 'sqlite' && before.comment !== after.comment) out.push(t('표 설명'))
   return out
 }
@@ -293,6 +324,7 @@ export function convertDesign(src: TableDesign, from: Dialect, to: Dialect): Tab
     pkName: '',
     indexes,
     foreignKeys: [],
+    checks: [],
     unsupported: [],
     ...(from === to && src.options ? { options: src.options } : {}),
   }

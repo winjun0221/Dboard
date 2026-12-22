@@ -123,7 +123,7 @@ describe('table design (sqlite)', () => {
 
   it('creates a new table with an autoincrement key, a foreign key and an index', async () => {
     const x: TableDesign = {
-      name: 'order line', comment: '', primaryKey: ['id'], pkName: '', unsupported: [],
+      name: 'order line', comment: '', primaryKey: ['id'], pkName: '', checks: [], unsupported: [],
       columns: [
         { name: 'id', type: 'INTEGER', nullable: false, default: '', autoIncrement: true, comment: '', generated: false, orig: null },
         { name: 'parent_id', type: 'INTEGER', nullable: true, default: '', autoIncrement: false, comment: '', generated: false, orig: null },
@@ -143,12 +143,12 @@ describe('table design (sqlite)', () => {
   })
 
   it('refuses rebuild changes on tables with settings it cannot keep, and checks the design', async () => {
-    await (await session()).run('CREATE TABLE chk (a INT CHECK (a > 0), b TEXT)', 1)
+    await (await session()).run('CREATE TABLE chk (a INT CHECK (a > 0), b TEXT COLLATE NOCASE)', 1)
     const before = await design('chk')
-    expect(before.unsupported).toContain('CHECK')
+    expect(before.unsupported).toEqual(['COLLATE'])
     const after = clone(before)
     after.columns[1].nullable = false
-    expect(() => designSql('sqlite', W, before, after)).toThrow(/CHECK/)
+    expect(() => designSql('sqlite', W, before, after)).toThrow(/COLLATE/)
     const add = clone(before)
     add.columns.push({ name: 'c', type: 'INT', nullable: true, default: '', autoIncrement: false, comment: '', generated: false, orig: null })
     await apply(before, add)

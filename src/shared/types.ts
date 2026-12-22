@@ -332,6 +332,8 @@ export interface DesignColumn {
   /** MySQL: column collation (when different from the table default) and ON UPDATE expression; kept so rewrites don't lose them */
   collation?: string
   onUpdate?: string
+  /** MariaDB: CHECK written with the column (part of its definition, no name of its own) */
+  check?: string
 }
 
 export interface DesignIndex {
@@ -357,6 +359,19 @@ export interface DesignForeignKey {
   orig: string | null
 }
 
+export interface DesignCheck {
+  /** '' = unnamed */
+  name: string
+  /** Condition without CHECK and the outer parentheses */
+  expr: string
+  /** Id in the loaded design (name, or a number where the DB keeps no name) */
+  orig: string | null
+  /** Name made by the server: left out when it is created again */
+  auto?: boolean
+  /** Words after the condition (NOT ENFORCED, DISABLE, ...), kept when it is created again */
+  extra?: string
+}
+
 export interface TableDesign {
   name: string
   comment: string
@@ -366,7 +381,8 @@ export interface TableDesign {
   pkName: string
   indexes: DesignIndex[]
   foreignKeys: DesignForeignKey[]
-  /** Settings the designer doesn't handle (SQLite CHECK, COLLATE, ...); changes that would need a table rebuild are blocked when present */
+  checks: DesignCheck[]
+  /** Settings the designer doesn't handle (SQLite COLLATE, ON CONFLICT, ...); changes that would need a table rebuild are blocked when present */
   unsupported: string[]
   /** SQLite: preserved on table rebuild: options after the closing paren (WITHOUT ROWID, STRICT) and trigger CREATE statements */
   options?: string

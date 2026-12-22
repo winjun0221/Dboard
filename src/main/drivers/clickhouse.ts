@@ -3,6 +3,7 @@
 // The driver inlines ? values as literals; each connection has an HTTP session_id so SET and temp tables persist
 import https from 'node:https'
 import { ClickHouseLogLevel, createClient, type ClickHouseClient, type ClickHouseSettings } from '@clickhouse/client'
+import { parseChecks } from '../../shared/check'
 import { literal, quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
 import { firstKeyword, mask } from '../../shared/sql'
@@ -364,6 +365,8 @@ export const clickhouseDriver: DriverModule = {
     const tr = await tableRow(s, ref)
     const cols = await chColumns(s, ref)
     const names = new Set(cols.map((c) => c.name))
+    // No system table lists constraints
+    const create = await s.query(`SHOW CREATE TABLE ${q(ref.db)}.${q(ref.table)}`)
     return {
       name: ref.table,
       comment: tr.comment,
@@ -376,6 +379,7 @@ export const clickhouseDriver: DriverModule = {
       pkName: '',
       indexes: [],
       foreignKeys: [],
+      checks: parseChecks('clickhouse', str(create.rows[0]?.[0])).map((c) => ({ name: c.name, expr: c.expr, orig: c.name })),
       unsupported: [],
       options: engineOf(tr.engineFull) || tr.engine,
     }

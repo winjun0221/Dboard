@@ -105,7 +105,11 @@ export function moveDesign(d: Dialect, x: TableDesign, from: Home, to: Home, old
     const out = moveCode(d, s, from, to).replace(/'((?:[^']|'')+)'::regclass/g, (_, n: string) => `'${moveCode(d, n, from, to, ident)}'::regclass`)
     return was !== undefined && s && normCode(d, out, to) === normCode(d, was, to) ? was : out
   }
-  return { ...x, columns: x.columns.map((c) => ({ ...c, type: move(c.type, had.get(low(c.name))?.type), default: move(c.default, had.get(low(c.name))?.default) })) }
+  return {
+    ...x,
+    columns: x.columns.map((c) => ({ ...c, type: move(c.type, had.get(low(c.name))?.type), default: move(c.default, had.get(low(c.name))?.default) })),
+    checks: x.checks.map((c) => ({ ...c, expr: move(c.expr, undefined) })),
+  }
 }
 
 /** Names used in the text, for putting what is used before what uses it */

@@ -2,6 +2,7 @@
 // The native engine is downloaded on first use (engines.ts). A file can only have one instance open per process, so connections share it
 import path from 'node:path'
 import type { DuckDBConnection, DuckDBInstance, DuckDBResult } from '@duckdb/node-api'
+import { unwrapCheck } from '../../shared/check'
 import { quoteIdent } from '../../shared/dialect'
 import { duckCatalog } from '../../shared/features'
 import { t } from '../../shared/i18n'
@@ -484,6 +485,10 @@ export const duckdbDriver: DriverModule = {
       }),
     ]
     const fks = await constraints(s, ref, 'FOREIGN KEY')
+    const checks = await s.query(
+      `SELECT constraint_name, expression FROM duckdb_constraints() WHERE database_name = $1 AND schema_name = $2 AND table_name = $3 AND constraint_type = 'CHECK' ORDER BY constraint_index`,
+      [ref.db, ref.schema || 'main', ref.table],
+    )
     return {
       name: ref.table,
       comment: str(r.rows[0]?.[0]),
@@ -501,6 +506,8 @@ export const duckdbDriver: DriverModule = {
       pkName: str(pk.rows[0]?.[0]),
       indexes,
       foreignKeys: fks.map((f) => ({ name: f.name, columns: f.columns, refSchema: ref.schema || 'main', refTable: f.refTable, refColumns: f.refColumns, onUpdate: 'NO ACTION', onDelete: 'NO ACTION', orig: f.name })),
+      // The names given in CREATE TABLE are not kept, and made-up ones can repeat
+      checks: checks.rows.map((x, i) => ({ name: str(x[0]), expr: unwrapCheck('duckdb', str(x[1])), orig: `#${i + 1}`, auto: true })),
       unsupported: [],
     }
   },

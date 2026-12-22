@@ -73,7 +73,6 @@
   "{name}: 계산 열은 설계 화면에서 고칠 수 없어요": "{name}: computed columns can't be edited in the designer",
   "기본 키 제약 이름을 몰라서 지울 수 없어요": "Can't drop the primary key because its constraint name is unknown",
   "SQL Server는 이미 있는 열의 IDENTITY를 켜고 끌 수 없어요. 새 열을 만들어 옮겨 주세요.": "SQL Server can't turn IDENTITY on or off for an existing column. Create a new column and move the data.",
-  "이 표에는 설계 화면이 다루지 않는 설정({list})이 있어서, 표를 새로 만들어야 하는 바뀜(타입·NULL·기본값·기본 키·외래 키)은 할 수 없어요. SQL 편집기에서 직접 바꿔 주세요.": "This table has settings the designer doesn't handle ({list}), so changes that need the table rebuilt (type, NULL, default, primary key, foreign keys) aren't possible. Make them in the SQL editor.",
   "SQLite는 이 바뀜을 ALTER로 못 해서, 새 표를 만들어 데이터를 옮기고 원래 표를 지운 뒤 이름을 바꿔요. 인덱스·트리거는 다시 만들어요.": "SQLite can't do this with ALTER, so a new table is created, the data is copied, the old table is dropped and the new one renamed. Indexes and triggers are recreated.",
   "뷰는 비울 수 없어요": "Views can't be emptied",
   "새 이름을 적어 주세요": "Enter a new name",

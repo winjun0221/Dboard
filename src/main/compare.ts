@@ -109,6 +109,7 @@ export async function compareSchemas(src: Side, dst: Side): Promise<CompareResul
           // Expression indexes are dropped (cannot be rebuilt from column names); the rest are rebuilt from columns
           indexes: a.indexes.filter((i) => !i.columns.includes(t('(식)'))).map((i) => ({ ...i, sql: undefined, orig: null, ...(i.name.startsWith('sqlite_') ? { name: `uq_${a.name}_${i.columns.join('_')}` } : {}) })),
           foreignKeys: a.foreignKeys.map((f) => ({ ...f, refSchema: mapSchema(f.refSchema), orig: null })),
+          checks: a.checks.map((c) => ({ ...c, orig: null })),
           pkName: '',
         }
         const r = designSql(d, w, null, fresh)
@@ -120,7 +121,7 @@ export async function compareSchemas(src: Side, dst: Side): Promise<CompareResul
         created.push(item)
         continue
       }
-      const after = alignDesign(a, b, mapSchema)
+      const after = alignDesign(a, b, mapSchema, d)
       item.changes = describeDiff(b, after, d)
       if (item.changes.length) {
         item.status = 'changed'

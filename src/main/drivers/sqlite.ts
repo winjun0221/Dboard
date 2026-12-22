@@ -1,5 +1,6 @@
 // SQLite: one file is one DB. Explorer levels: DB (main + attached) → table/view (no schema level)
 import { Worker } from 'node:worker_threads'
+import { parseChecks } from '../../shared/check'
 import { quoteIdent } from '../../shared/dialect'
 import { getLang, t } from '../../shared/i18n'
 import { mask } from '../../shared/sql'
@@ -303,7 +304,6 @@ export const sqliteDriver: DriverModule = {
     if (!create) throw new Error(t('표를 찾지 못했어요: {name}', { name: ref.table }))
     const masked = mask(create, 'sqlite')
     const unsupported: string[] = []
-    if (/\bCHECK\s*\(/i.test(masked)) unsupported.push('CHECK')
     if (/\bCOLLATE\b/i.test(masked)) unsupported.push('COLLATE')
     if (/\bGENERATED\b|\bAS\s*\(/i.test(masked)) unsupported.push(t('계산 열'))
     if (/\bON\s+CONFLICT\b/i.test(masked)) unsupported.push('ON CONFLICT')
@@ -356,6 +356,7 @@ export const sqliteDriver: DriverModule = {
       pkName: '',
       indexes,
       foreignKeys,
+      checks: parseChecks('sqlite', create).map((c, i) => ({ name: c.name, expr: c.expr, orig: `#${i + 1}` })),
       unsupported,
       options,
       triggers: master.rows.filter((r) => str(r[0]) === 'trigger').map((r) => str(r[2])),

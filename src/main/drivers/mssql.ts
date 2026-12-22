@@ -1,10 +1,11 @@
 // SQL Server (tedious, pure JS). Explorer levels: DB → schema → table/view; other DBs are read through three-part [DB].sys… names on one connection
 import { Connection, Request, TYPES } from 'tedious'
+import { unwrapCheck } from '../../shared/check'
 import { quoteIdent } from '../../shared/dialect'
 import { headerDefaults } from '../../shared/routine'
 import { t } from '../../shared/i18n'
 import { firstKeyword, splitSql } from '../../shared/sql'
-import { isEntraAuth, type Cell, type ColumnInfo, type DbObject, type ResultColumn, type SearchHit, type StatementResult, type TableRef } from '../../shared/types'
+import { isEntraAuth, type Cell, type ColumnInfo, type DbObject, type DesignCheck, type ResultColumn, type SearchHit, type StatementResult, type TableRef } from '../../shared/types'
 import { formatUtc, toCell, toParam } from '../values'
 import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, groupSchemaForeignKeys, routineParam, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { errorMessage } from '../errors'
@@ -282,6 +283,18 @@ function sqlType(name: string, maxLength: number, precision: number, scale: numb
   return n
 }
 
+async function checkRows(s: Session, ref: TableRef): Promise<DesignCheck[]> {
+  const r = await s.query(
+    `SELECT c.name, c.definition, c.is_system_named, c.is_disabled FROM ${sys(ref.db, 'check_constraints')} c
+     JOIN ${sys(ref.db, 'objects')} o ON o.object_id = c.parent_object_id JOIN ${sys(ref.db, 'schemas')} s ON s.schema_id = o.schema_id
+     WHERE s.name = @p1 AND o.name = @p2 ORDER BY c.name`,
+    [ref.schema || 'dbo', ref.table],
+  )
+  return r.rows.map((x) => ({
+    name: str(x[0]), expr: unwrapCheck('mssql', str(x[1])), orig: str(x[0]), ...(bool(x[2]) ? { auto: true } : {}), ...(bool(x[3]) ? { extra: 'NOCHECK' } : {}),
+  }))
+}
+
 async function columnRows(s: Session, ref: TableRef) {
   const db = ref.db
   return s.query(
@@ -405,7 +418,10 @@ export const mssqlDriver: DriverModule = {
       byFk.set(k, e)
     }
     for (const [k, e] of byFk) lines.push(`  CONSTRAINT ${q(k)} FOREIGN KEY (${e.cols.join(', ')}) REFERENCES ${e.ref} (${e.refCols.join(', ')})`)
+    const checks = await checkRows(s, ref)
+    for (const c of checks) lines.push(`  CONSTRAINT ${q(c.name)} CHECK (${c.expr})`)
     const out = [`CREATE TABLE ${name} (\n${lines.join(',\n')}\n);`]
+    for (const c of checks) if (c.extra) out.push(`ALTER TABLE ${name} NOCHECK CONSTRAINT ${q(c.name)};`)
     for (const i of ix.filter((x) => !x.primary)) out.push(`CREATE ${i.unique ? 'UNIQUE ' : ''}INDEX ${q(i.name)} ON ${name} (${i.columns.map(q).join(', ')});`)
     return out.join('\n\nGO\n\n')
   },
@@ -699,6 +715,7 @@ export const mssqlDriver: DriverModule = {
       pkName: pk?.name ?? '',
       indexes: groupDesignIndexes(ix.rows, t('(식)')),
       foreignKeys: groupDesignFks(fks.rows),
+      checks: await checkRows(s, ref),
       unsupported: [],
     }
   },

@@ -4,6 +4,7 @@
 // DDL is rollbackable, but rows cannot be inserted into a table created in the same transaction until it is committed
 import { attachAsync, ISOLATION_READ_COMMITTED, ISOLATION_REPEATABLE_READ, ISOLATION_SERIALIZABLE, WIRE_CRYPT_REQUIRED, type Database, type Statement, type Transaction, type TransactionOptions } from 'node-firebird'
 import { designSql, FB_DDL_TX } from '../../shared/alter'
+import { unwrapCheck } from '../../shared/check'
 import { quoteIdent } from '../../shared/dialect'
 import type { ArgMode, RoutineInfo } from '../../shared/routine'
 import { t } from '../../shared/i18n'
@@ -578,7 +579,7 @@ export const firebirdDriver: DriverModule = {
     const x = await firebirdDriver.design(s, ref)
     const comp = await s.query('SELECT TRIM(rf.RDB$FIELD_NAME), f.RDB$COMPUTED_SOURCE FROM RDB$RELATION_FIELDS rf JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE WHERE rf.RDB$RELATION_NAME = ? AND f.RDB$COMPUTED_SOURCE IS NOT NULL', [ref.table])
     const computed = new Map(comp.rows.map((c) => [str(c[0]), str(c[1]).trim()]))
-    // For recreating in another DB: omit server-generated constraint names, use COMPUTED BY for computed columns
+    // For recreating in another DB: omit server-generated constraint names (FKs get fk_table_column names instead), use COMPUTED BY for computed columns
     const forScript: TableDesign = {
       ...x,
       pkName: autoName(x.pkName) ? '' : x.pkName,
@@ -587,18 +588,6 @@ export const firebirdDriver: DriverModule = {
       indexes: x.indexes.map((i) => (i.constraint && autoName(i.name) ? { ...i, name: `uq_${x.name}_${i.columns.join('_')}`.slice(0, 63) } : i)),
     }
     const out = designSql('firebird', { db: ref.db, schema: '' }, null, forScript).statements.filter((st) => st !== FB_DDL_TX && st !== 'COMMIT')
-    // Unnamed FKs get fk_table_column names, so they cannot clash with server-generated names (INTEG_n)
-    const checks = await s.query(
-      `SELECT TRIM(rc.RDB$CONSTRAINT_NAME), tr.RDB$TRIGGER_SOURCE FROM RDB$RELATION_CONSTRAINTS rc
-         JOIN RDB$CHECK_CONSTRAINTS cc ON cc.RDB$CONSTRAINT_NAME = rc.RDB$CONSTRAINT_NAME
-         JOIN RDB$TRIGGERS tr ON tr.RDB$TRIGGER_NAME = cc.RDB$TRIGGER_NAME
-       WHERE rc.RDB$RELATION_NAME = ? AND rc.RDB$CONSTRAINT_TYPE = 'CHECK' AND tr.RDB$TRIGGER_TYPE = 1`,
-      [ref.table],
-    )
-    for (const c of checks.rows) {
-      const name = str(c[0])
-      out.push(`ALTER TABLE ${q(ref.table)} ADD ${autoName(name) ? '' : `CONSTRAINT ${q(name)} `}${str(c[1]).trim()}`)
-    }
     return out.map((st) => st + ';').join('\n\n')
   },
 
@@ -882,6 +871,13 @@ export const firebirdDriver: DriverModule = {
       f.columns.push(str(x[1]))
       f.refColumns.push(str(x[4]))
     }
+    const cks = await s.query(
+      `SELECT TRIM(rc.RDB$CONSTRAINT_NAME), tr.RDB$TRIGGER_SOURCE FROM RDB$RELATION_CONSTRAINTS rc
+         JOIN RDB$CHECK_CONSTRAINTS cc ON cc.RDB$CONSTRAINT_NAME = rc.RDB$CONSTRAINT_NAME
+         JOIN RDB$TRIGGERS tr ON tr.RDB$TRIGGER_NAME = cc.RDB$TRIGGER_NAME
+       WHERE rc.RDB$RELATION_NAME = ? AND rc.RDB$CONSTRAINT_TYPE = 'CHECK' AND tr.RDB$TRIGGER_TYPE = 1 ORDER BY 1`,
+      [ref.table],
+    )
     const tc = await s.query('SELECT RDB$DESCRIPTION FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ?', [ref.table])
     return {
       name: ref.table,
@@ -900,6 +896,7 @@ export const firebirdDriver: DriverModule = {
       pkName: pk.name,
       indexes,
       foreignKeys: [...fks.values()],
+      checks: cks.rows.map((x) => ({ name: str(x[0]), expr: unwrapCheck('firebird', str(x[1]).trim().replace(/^CHECK\s*/i, '')), orig: str(x[0]), ...(autoName(str(x[0])) ? { auto: true } : {}) })),
       unsupported: [],
     }
   },

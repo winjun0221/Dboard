@@ -1,6 +1,7 @@
 // PostgreSQL (pg + pg-cursor, pure JS). Explorer levels: DB → schema → table/view; each DB gets its own connection
 import pg from 'pg'
 import Cursor from 'pg-cursor'
+import { unwrapCheck } from '../../shared/check'
 import { literal, quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, ResultColumn, StatementResult, TableRef } from '../../shared/types'
@@ -629,6 +630,11 @@ export const postgresDriver: DriverModule = {
        WHERE c.contype = 'f' AND c.conrelid = $1::oid ORDER BY c.conname, k.n`,
       [oid],
     )
+    // Constraints inherited from a parent table can only be changed there
+    const cks = await s.query(
+      `SELECT conname, pg_get_expr(conbin, conrelid), pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = $1::oid AND contype = 'c' AND conislocal ORDER BY conname`,
+      [oid],
+    )
     const tc = await s.query(`SELECT obj_description($1::oid, 'pg_class')`, [oid])
     return {
       name: ref.table,
@@ -647,6 +653,11 @@ export const postgresDriver: DriverModule = {
       pkName: str(pk.rows[0]?.[0]),
       indexes,
       foreignKeys: groupDesignFks(fks.rows),
+      checks: cks.rows.map((x) => {
+        const head = `CHECK (${str(x[1])})`
+        const extra = str(x[2]).startsWith(head) ? str(x[2]).slice(head.length).trim() : ''
+        return { name: str(x[0]), expr: unwrapCheck('postgres', str(x[1])), orig: str(x[0]), ...(extra ? { extra } : {}) }
+      }),
       unsupported: [],
     }
   },

@@ -98,6 +98,7 @@ describe('firebird SQL generation', () => {
     pkName: '',
     indexes: [{ name: 'IX_NAME', columns: ['NAME'], unique: false, orig: null }],
     foreignKeys: [],
+    checks: [],
     unsupported: [],
   }
 

@@ -2,6 +2,7 @@
 // Trailing ; is stripped from statements (PL/SQL blocks keep it through END;). Transactions open implicitly; autocommit is decided per statement here
 import oracledb from 'oracledb'
 import { designSql } from '../../shared/alter'
+import { unwrapCheck } from '../../shared/check'
 import { literal, quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
 import { isPlsql } from '../../shared/sql'
@@ -707,6 +708,12 @@ END;`)
       f.columns.push(str(x[1]))
       f.refColumns.push(str(x[4]))
     }
+    const cks = await s.query(
+      `SELECT constraint_name, search_condition, generated, status, validated FROM all_constraints WHERE owner = :1 AND table_name = :2 AND constraint_type = 'C' ORDER BY constraint_name`,
+      [ref.schema, ref.table],
+    )
+    // NOT NULL columns are listed as checks too
+    const notNull = new Set(r.rows.filter((x) => str(x[7]) !== 'Y').map((x) => `${q(str(x[6]))} IS NOT NULL`))
     const tc = await s.query('SELECT comments FROM all_tab_comments WHERE owner = :1 AND table_name = :2', [ref.schema, ref.table])
     return {
       name: ref.table,
@@ -729,6 +736,10 @@ END;`)
       pkName: pk.name,
       indexes,
       foreignKeys: [...fks.values()],
+      checks: cks.rows.filter((x) => !notNull.has(str(x[1]).trim())).map((x) => {
+        const extra = str(x[3]) === 'DISABLED' ? 'DISABLE' : str(x[4]) === 'NOT VALIDATED' ? 'ENABLE NOVALIDATE' : ''
+        return { name: str(x[0]), expr: unwrapCheck('oracle', str(x[1])), orig: str(x[0]), ...(str(x[2]) === 'GENERATED NAME' ? { auto: true } : {}), ...(extra ? { extra } : {}) }
+      }),
       unsupported: [],
     }
   },

@@ -68,12 +68,12 @@ describe.skipIf(!ON)('stage 2 on real servers', () => {
         const q = (n: string) => quoteIdent(d, n)
 
         const parent: TableDesign = {
-          name: 'parent', comment: 'parents', primaryKey: ['id'], pkName: '', unsupported: [], indexes: [], foreignKeys: [],
+          name: 'parent', comment: 'parents', primaryKey: ['id'], pkName: '', checks: [], unsupported: [], indexes: [], foreignKeys: [],
           columns: [col('id', T.int, { nullable: false, autoIncrement: true }), col('name', T.text, { nullable: false, default: T.str('none'), comment: 'the name' })],
         }
         await run(designSql(d, W, null, parent).statements)
         const child: TableDesign = {
-          name: 'child', comment: '', primaryKey: ['id'], pkName: '', unsupported: [],
+          name: 'child', comment: '', primaryKey: ['id'], pkName: '', checks: [], unsupported: [],
           columns: [col('id', T.int, { nullable: false }), col('parent_id', T.int), col('qty', T.int, { default: '1' }), col('old', T.text)],
           indexes: [{ name: 'child_qty', columns: ['qty'], unique: false, orig: null }],
           foreignKeys: [{ name: 'fk_child_parent', columns: ['parent_id'], refSchema: '', refTable: 'parent', refColumns: ['id'], onDelete: 'NO ACTION', onUpdate: 'NO ACTION', orig: null }],
