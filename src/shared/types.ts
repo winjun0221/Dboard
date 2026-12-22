@@ -879,6 +879,8 @@ export interface Api {
   listTasks(): Promise<SavedTask[]>
   saveTask(task: SavedTask): Promise<SavedTask>
   deleteTask(id: string): Promise<void>
+  /** Why tasks set to run while the app is closed don't (null = they do) */
+  taskBackground(): Promise<string | null>
   /** Run (the UI connects the needed connections first); cancel via tabKey */
   runTask(id: string, tabKey: string): Promise<TaskRun>
   pickTaskFile(defaultName: string, ext: string): Promise<string | null>
@@ -963,7 +965,7 @@ export interface Api {
 export const API_METHODS = [
   'listConnections', 'saveConnection', 'deleteConnection', 'duplicateConnection', 'moveConnection', 'setConnectionFolder', 'exportConnections', 'importConnections', 'testConnection', 'connect',
   'disconnect', 'connectedIds', 'pickDbFile', 'engineStatus', 'installEngine', 'pickKeyFile', 'pickCertFile', 'sshConfigHosts', 'forgetHostKey', 'forgetEntraLogins',
-  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'saveDoc', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
+  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'saveDoc', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'taskBackground', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
   'runSql', 'resultSource', 'applyResultEdits', 'checkSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'schemaForeignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
   'tableData', 'countRows', 'applyChanges', 'nosqlChange', 'nosqlAction', 'nosqlDoc', 'nosqlValue', 'nosqlSaveDoc',
   'saveCsv', 'exportQueryCsv', 'exportTableCsv', 'pickCsv', 'previewCsv', 'importCsv', 'exportDump', 'pickSqlFile', 'runSqlFile',

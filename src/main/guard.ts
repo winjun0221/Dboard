@@ -267,6 +267,7 @@ export function checkTask(v: unknown): SavedTask {
     days: Array.isArray(sc.days) ? [...new Set(sc.days.map((d) => checkInt(d, 0, 6)))] : [],
     minutes: checkInt(sc.minutes ?? 60, 5, 1440),
     catchUp: sc.catchUp !== false,
+    background: sc.background === true,
   } : undefined
   const base: SavedTask = { id: o.id ? checkId(o.id) : '', name: checkText(o.name ?? '', 200).trim() || kind, kind, ...(schedule ? { schedule } : {}) }
   const names = (x: unknown, max = 5000) => {

@@ -76,7 +76,6 @@
   "예약 안 함 (직접 실행만)": "Not scheduled (run manually)",
   "예약 작업 실패: {name}": "Scheduled task failed: {name}",
   "예약 작업 완료: {name}": "Scheduled task done: {name}",
-  "예약 작업은 DBoard가 켜져 있을 때 실행되고, 끝나면 Windows 알림으로 알려 줘요. 비밀번호를 저장한 접속만 예약으로 연결할 수 있어요.": "Scheduled tasks run while DBoard is open, and a Windows notification tells you when they finish. Only connections with a saved password can be connected on schedule.",
   "예약 종류": "Schedule type",
   "예약…": "Schedule…",
   "오른쪽": "Right",

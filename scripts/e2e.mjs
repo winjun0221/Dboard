@@ -48,7 +48,7 @@ async function until(fn, ms = 10000) {
   }
 }
 const sql = (q, ...p) => {
-  const db = new DatabaseSync(dbFile)
+  const db = new DatabaseSync(dbFile, { timeout: 5000 })
   try {
     return db.prepare(q).all(...p)
   } finally {
@@ -88,6 +88,20 @@ const env = {
   DBOARD_E2E_FAST_SCHEDULE: '1',
 }
 const app = await electron.launch({ executablePath: electronPath, args: ['.'], env })
+/** What the app asked of Windows Task Scheduler (e2e only writes it down) */
+const schtasks = () => {
+  const f = path.join(userData, 'schtasks.log')
+  return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').map((x) => JSON.parse(x)) : []
+}
+/** Starts the app like Windows Task Scheduler does; resolves to its exit code */
+const runScheduled = () => new Promise((ok) => {
+  const p = spawn(electronPath, ['.', '--scheduled'], { env, stdio: 'ignore' })
+  const timer = setTimeout(() => p.kill(), 30_000)
+  p.on('exit', (code) => {
+    clearTimeout(timer)
+    ok(code)
+  })
+})
 const shot = async (win, name) => {
   await win.evaluate(() => document.querySelectorAll('.toast .icon-btn').forEach((b) => b.click())).catch(() => {})
   await win.waitForTimeout(150)
@@ -456,7 +470,9 @@ try {
       const write = async (q) => {
         await ed.locator('.cm-content').click()
         await win.keyboard.press('Control+a')
-        await win.keyboard.insertText(q)
+        // Escape would only drop the selection
+        if (q) await win.keyboard.insertText(q)
+        else await win.keyboard.press('Delete')
         await win.keyboard.press('Escape')
       }
       const query = async (q) => {
@@ -898,7 +914,7 @@ try {
     await win.keyboard.press('Control+w')
 
     const script = (file, text) => {
-      const db = new DatabaseSync(file)
+      const db = new DatabaseSync(file, { timeout: 5000 })
       try {
         db.exec(text)
       } finally {
@@ -923,7 +939,7 @@ try {
     await win.waitForSelector('.dialog .preview-sql')
     await submit()
     const imported = (q) => {
-      const db = new DatabaseSync(importedDb)
+      const db = new DatabaseSync(importedDb, { timeout: 5000 })
       try {
         return db.prepare(q).all()
       } finally {
@@ -1048,7 +1064,7 @@ try {
     await shot(win, '42-maintenance.png')
     await win.keyboard.press('Escape')
 
-    const dbx = new DatabaseSync(dbFile)
+    const dbx = new DatabaseSync(dbFile, { timeout: 5000 })
     dbx.exec("DROP TABLE IF EXISTS customers_copy; CREATE TABLE customers_copy AS SELECT * FROM customers; DELETE FROM customers_copy WHERE id = 1; UPDATE customers_copy SET name = 'changed' WHERE id = 2; INSERT INTO customers_copy (id, name) VALUES (999, 'extra')")
     dbx.close()
     await menu(win.locator('.tree-row', { hasText: /^customers$/ }).first(), '데이터 비교…')
@@ -1349,6 +1365,17 @@ try {
     await win.locator('.dialog select[aria-label="예약 종류"]').selectOption('off')
     await submit()
     check('schedule turned off', await until(async () => (await win.locator('.task-item .task-sched').count()) === 0))
+    await win.locator('.task-item').first().click({ button: 'right' })
+    await win.locator('.ctx-menu .menu-item', { hasText: '예약…' }).click()
+    await win.locator('.dialog select[aria-label="예약 종류"]').selectOption('daily')
+    // Half a day away, so the open app doesn't run it
+    await win.locator('.dialog input[type=time]').fill(`${String((new Date().getHours() + 12) % 24).padStart(2, '0')}:30`)
+    await win.locator('.dialog .check', { hasText: 'DBoard가 꺼져 있어도' }).locator('input').check()
+    await shot(win, '55-schedule-background.png')
+    await submit()
+    check('background schedule: registered with Windows', await until(() => schtasks().at(-1)?.[0] === '/Create' && schtasks().at(-1).at(-1).includes('<ScheduleByDay>') && schtasks().at(-1).at(-1).includes('--scheduled')))
+    check('background schedule: marked on the task', await until(async () => (await win.locator('.task-item .task-sched[title*="꺼져 있어도"]').count()) === 1))
+    check('background schedule: does nothing while the app is open', (await runScheduled()) === 0 && (await win.locator('.task-item').count()) >= 1)
     await win.locator('.panel-tab', { hasText: '탐색기' }).click()
 
     const masterFile = path.join(userData, 'master.json')
@@ -1361,6 +1388,7 @@ try {
     check('master password on', await until(() => fs.existsSync(masterFile)) && await until(async () => (await win.locator('.dialog .master-section button', { hasText: '지금 잠그기' }).count()) === 1))
     await shot(win, '56-master-password.png')
     await win.locator('.dialog .master-section button', { hasText: '지금 잠그기' }).click()
+    check('background schedule: off while a master password is set', schtasks().at(-1)?.[0] === '/Delete')
     check('lock screen shown', await until(async () => (await win.locator('.lock-screen').count()) === 1))
     const blocked = await win.evaluate(async () => {
       try {
@@ -1382,6 +1410,7 @@ try {
     await win.locator('.dialog input[aria-label="지금 마스터 비밀번호"]').fill('e2e-master')
     await win.locator('.dialog .master-section .master-form button', { hasText: '끄기' }).click()
     check('master password off', await until(() => !fs.existsSync(masterFile)) && await until(async () => (await win.locator('.dialog .master-section button', { hasText: '켜기…' }).count()) === 1))
+    check('background schedule: back after the master password is off', await until(() => schtasks().at(-1)?.[0] === '/Create'))
     await win.keyboard.press('Escape')
   }
 
@@ -1450,6 +1479,44 @@ try {
   } catch {}
 } finally {
   await app.close().catch(() => {})
+}
+if (!SERVERS.startsWith('only') && PART !== '1') await closedApp().catch((e) => check('background schedule: run', false, String(e)))
+
+/** The app is closed: what happens when Windows starts it for a schedule */
+async function closedApp() {
+  const tasksFile = path.join(userData, 'tasks.json')
+  const read = () => JSON.parse(fs.readFileSync(tasksFile, 'utf8')).tasks.find((x) => x.schedule?.background)
+  const files = () => fs.readdirSync(out).filter((f) => /^task-customers_\d{8}-\d{6}\.csv$/.test(f)).length
+  /** As if scheduled two days ago for just before now */
+  const makeDue = (change = (x) => x) => {
+    const j = JSON.parse(fs.readFileSync(tasksFile, 'utf8'))
+    const d = new Date(Date.now() - 60_000)
+    j.tasks = j.tasks.map((x) => (x.schedule?.background ? change({ ...x, lastRun: undefined, savedAt: Date.now() - 2 * 86400_000, schedule: { ...x.schedule, time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` } }) : x))
+    fs.writeFileSync(tasksFile, JSON.stringify(j))
+  }
+  const before = files()
+  check('background schedule: nothing due, nothing runs', (await runScheduled()) === 0 && files() === before)
+  makeDue()
+  check('background schedule: runs without a window and quits', (await runScheduled()) === 0 && files() === before + 1 && read().lastRun?.ok === true && read().lastRun.auto === true, JSON.stringify(read().lastRun))
+  check('background schedule: not run twice', (await runScheduled()) === 0 && files() === before + 1)
+
+  // The user opens the app while it is running in the background
+  const db = new DatabaseSync(dbFile, { timeout: 5000 })
+  db.exec('CREATE VIEW slow_rows AS WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 3000000) SELECT id FROM n')
+  db.close()
+  makeDue((x) => ({ ...x, export: { ...x.export, ref: { ...x.export.ref, table: 'slow_rows' }, filter: '', order: [] } }))
+  const bg = await electron.launch({ executablePath: electronPath, args: ['.', '--scheduled'], env })
+  try {
+    await sleep(1000)
+    const running = !read().lastRun && bg.windows().length === 0
+    spawn(electronPath, ['.'], { env, stdio: 'ignore' })
+    const w = await bg.firstWindow()
+    check('background schedule: opening the app shows its window', running && await until(async () => (await w.locator('.tree-row.conn-row').count()) > 0), `running=${running}`)
+    check('background schedule: the running task finishes', await until(() => read().lastRun?.ok === true, 30_000), JSON.stringify(read().lastRun))
+    check('background schedule: the opened app stays', (await w.locator('.tree-row.conn-row').count()) > 0)
+  } finally {
+    await bg.close().catch(() => {})
+  }
 }
 
 /** Edit, add and delete in a Redis key / MongoDB collection, then the explorer menus */

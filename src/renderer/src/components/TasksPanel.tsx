@@ -2,7 +2,7 @@
 // Tasks are created via "Save as task" in each dialog (saveTaskFlow)
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlarmClock, ArrowRightLeft, CircleAlert, CircleCheck, DatabaseBackup, Download, GitCompareArrows, ListChecks, LoaderCircle, PenLine, Play, Square, Trash2 } from 'lucide-react'
+import { AlarmClock, ArrowRightLeft, CircleAlert, CircleCheck, DatabaseBackup, Download, GitCompareArrows, ListChecks, LoaderCircle, PenLine, Play, Power, Square, Trash2, TriangleAlert } from 'lucide-react'
 import { describeSchedule, nextRun, NO_SCHEDULE, type TaskSchedule } from '../../../shared/schedule'
 import { Check, Dialog, Field } from './Dialog'
 import { taskConns, type SavedTask, type TaskKind } from '../../../shared/types'
@@ -41,6 +41,7 @@ export function TasksPanel() {
   const ui = useUi()
   const qc = useQueryClient()
   const tasks = useQuery({ queryKey: ['tasks'], queryFn: () => api.listTasks(), refetchInterval: 15_000 })
+  const background = useQuery({ queryKey: ['tasks', 'background'], queryFn: () => api.taskBackground(), refetchInterval: 15_000 })
   const [running, setRunning] = useState<{ id: string; key: string } | null>(null)
   const refresh = () => void qc.invalidateQueries({ queryKey: ['tasks'] })
 
@@ -83,7 +84,8 @@ export function TasksPanel() {
   const schedule = (x: SavedTask) => ui.open((close) => (
     <ScheduleDialog task={x} onClose={close} onSave={(sc) => {
       close()
-      void api.saveTask({ ...x, schedule: sc }).then(refresh, (e) => ui.notify(errorText(e), 'error'))
+      // Saved even when registering with Windows failed
+      void api.saveTask({ ...x, schedule: sc }).catch((e) => ui.notify(errorText(e), 'error')).then(refresh)
     }} />
   ))
   const remove = async (x: SavedTask) => {
@@ -132,7 +134,7 @@ export function TasksPanel() {
             <div className="task-detail muted small ellipsis" title={detail(x)}>{t(KIND[x.kind])} · {detail(x)}</div>
             {x.schedule && x.schedule.kind !== 'off' && (() => {
               const next = nextRun(x.schedule, new Date(Math.max(x.lastRun?.at ?? 0, x.savedAt ?? 0, Date.now() - 1)))
-              return <div className="task-sched small with-icon" title={t('앱이 켜져 있을 때 실행돼요')}><AlarmClock />{describeSchedule(x.schedule)}{next && <span className="muted"> · {t('다음 {when}', { when: next.toLocaleString() })}</span>}</div>
+              return <div className="task-sched small with-icon" title={!x.schedule.background ? t('앱이 켜져 있을 때 실행돼요') : background.data ?? t('DBoard가 꺼져 있어도 실행돼요')}><AlarmClock />{describeSchedule(x.schedule)}{x.schedule.background && (background.data ? <TriangleAlert className="warn" /> : <Power />)}{next && <span className="muted"> · {t('다음 {when}', { when: next.toLocaleString() })}</span>}</div>
             })()}
             {busy && <div className="task-run small with-icon"><LoaderCircle className="spin" />{t('실행하는 중…')}</div>}
             {!busy && x.lastRun && (
@@ -153,6 +155,7 @@ function ScheduleDialog({ task, onClose, onSave }: { task: SavedTask; onClose: (
   const [s, setS] = useState<TaskSchedule>(task.schedule ?? NO_SCHEDULE)
   const set = (p: Partial<TaskSchedule>) => setS((x) => ({ ...x, ...p }))
   const next = nextRun(s, new Date())
+  const lock = useQuery({ queryKey: ['lock-state'], queryFn: () => api.lockState() })
   return (
     <Dialog title={t('작업 예약 — {name}', { name: task.name })} icon={AlarmClock} width={460} submitLabel={t('저장')} disabled={s.kind === 'weekly' && !s.days.length} onClose={onClose} onSubmit={() => onSave(s)}>
       <Field label={t('언제')}>
@@ -182,9 +185,15 @@ function ScheduleDialog({ task, onClose, onSave }: { task: SavedTask; onClose: (
           <input type="number" min={5} max={1440} value={s.minutes} onChange={(e) => set({ minutes: Math.max(5, Math.min(1440, Number(e.target.value) || 60)) })} style={{ width: 120 }} />
         </Field>
       )}
-      {s.kind !== 'off' && <Check checked={s.catchUp} onChange={(v) => set({ catchUp: v })}>{t('앱이 꺼져 있던 동안 놓친 실행은 켤 때 한 번 하기')}</Check>}
+      {s.kind !== 'off' && (
+        <Check checked={s.background === true} onChange={(v) => set({ background: v })}>{t('DBoard가 꺼져 있어도 실행하기')}</Check>
+      )}
+      {s.kind !== 'off' && s.background && (lock.data?.enabled
+        ? <div className="banner warn inline"><TriangleAlert />{t('마스터 비밀번호를 켜 두면 저장된 비밀번호를 읽을 수 없어서 DBoard가 켜져 있을 때만 실행해요')}</div>
+        : <p className="muted small">{t('Windows 작업 스케줄러에 등록해요. PC가 켜져 있고 Windows에 로그인한 상태여야 해요.')}</p>)}
+      {s.kind !== 'off' && <Check checked={s.catchUp} onChange={(v) => set({ catchUp: v })}>{s.background ? t('PC가 꺼져 있어서 놓친 실행은 나중에 한 번 하기') : t('앱이 꺼져 있던 동안 놓친 실행은 켤 때 한 번 하기')}</Check>}
       {s.kind !== 'off' && next && <p className="muted small">{t('다음 실행: {when}', { when: next.toLocaleString() })}</p>}
-      <p className="muted small">{t('예약 작업은 DBoard가 켜져 있을 때 실행되고, 끝나면 Windows 알림으로 알려 줘요. 비밀번호를 저장한 접속만 예약으로 연결할 수 있어요.')}</p>
+      <p className="muted small">{t('끝나면 Windows 알림으로 알려 줘요. 비밀번호를 저장한 접속만 예약으로 연결할 수 있어요.')}</p>
     </Dialog>
   )
 }

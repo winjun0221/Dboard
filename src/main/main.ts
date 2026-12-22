@@ -11,11 +11,12 @@ import { features } from '../shared/features'
 import { isReadOnlyQuery } from '../shared/sql'
 import { decodeText, detectEncoding } from '../shared/csv'
 import { API_METHODS, dialectOf, EXTRA_KINDS, isFileDriver, needsPassword, type Api, type AppSettings, type ScriptEntry, type SqlFile, type ConnectionConfig, type SecretName, type SecretsInput, type MaintResult, type SavedTask, type StatementResult, type TaskRun, taskConns } from '../shared/types'
-import { nextRun } from '../shared/schedule'
+import { dueInBackground, nextRun } from '../shared/schedule'
 import { maintenanceOps, maintenanceSql } from '../shared/maintenance'
 import { applyDiff, compareData, diffSql, type DataDiff } from './datacompare'
 import { readSshConfigHosts } from './sshconfig'
 import { MasterLock } from './master'
+import { entryName, inBackground, SCHEDULED_ARG, schtasks, WinSchedule } from './winsched'
 import { insertFake, previewFake } from './fakedata'
 import { Manager, type Resolved } from './conn'
 import { setSqliteWorkerCode } from './drivers/sqlite'
@@ -55,7 +56,12 @@ const FORCED_THEME = process.env.DBOARD_THEME === 'dark' || process.env.DBOARD_T
 // Two instances block update install and overwrite each other's connection file (the lock is per settings folder)
 const firstInstance = app.requestSingleInstanceLock()
 if (!firstInstance) app.quit()
-app.on('second-instance', () => {
+/** Started by Windows Task Scheduler while the app was closed: no window, run what is due and quit */
+let headless = process.argv.includes(SCHEDULED_ARG)
+app.on('second-instance', (_e, argv) => {
+  // The open app runs its own schedule
+  if (argv.includes(SCHEDULED_ARG)) return
+  if (headless) return openApp()
   if (!win) return
   if (win.isMinimized()) win.restore()
   win.show()
@@ -90,6 +96,30 @@ setTokenVault({
   },
   clear: () => fs.rmSync(entraDir(), { recursive: true, force: true }),
 })
+
+const winSchedule = new WinSchedule({
+  stateFile: path.join(app.getPath('userData'), 'winschedule.txt'),
+  // The portable app runs from a temporary folder, so point at the file the user starts
+  command: { file: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: (app.isPackaged ? '' : `"${app.getAppPath()}" `) + SCHEDULED_ARG },
+  user: `${process.env.USERDOMAIN ? process.env.USERDOMAIN + '\\' : ''}${os.userInfo().username}`,
+  name: entryName(),
+  // e2e never touches the real Task Scheduler
+  run: E2E ? async (args) => fs.appendFileSync(path.join(app.getPath('userData'), 'schtasks.log'), JSON.stringify([...args, ...(args.includes('/XML') ? [fs.readFileSync(args[args.indexOf('/XML') + 1], 'utf16le')] : [])]) + '\n') : schtasks,
+})
+let backgroundError: string | null = null
+
+/** Saved passwords can't be read without the master password, so nothing runs in the background while one is set */
+async function syncBackground(verify = false): Promise<void> {
+  if (process.platform !== 'win32') return
+  try {
+    await winSchedule.sync(master.enabled() ? [] : store.tasks(), verify)
+    backgroundError = null
+  } catch (e) {
+    backgroundError = t('Windows 작업 스케줄러에 등록하지 못했어요: {msg}', { msg: errorMessage(e) })
+    throw new Error(backgroundError)
+  }
+}
+
 const hostKeys = store.hostKeys()
 const manager = new Manager(hostKeys)
 
@@ -775,8 +805,19 @@ const handlers: Handlers = {
   },
 
   listTasks: async () => store.tasks(),
-  saveTask: async (task) => store.saveTask(checkTask(task)),
-  deleteTask: async (id) => store.deleteTask(checkId(id)),
+  saveTask: async (task) => {
+    const saved = store.saveTask(checkTask(task))
+    await syncBackground().catch((e) => {
+      // A leftover entry is harmless: the app starts, finds nothing due and quits
+      if (inBackground(saved)) throw e
+    })
+    return saved
+  },
+  deleteTask: async (id) => {
+    store.deleteTask(checkId(id))
+    await syncBackground().catch(() => undefined)
+  },
+  taskBackground: async () => (master.enabled() ? t('마스터 비밀번호를 켜 두면 저장된 비밀번호를 읽을 수 없어서 DBoard가 켜져 있을 때만 실행해요') : backgroundError),
   pickTaskFile: async (name, ext) => {
     const e = checkOneOf(ext, ['csv', 'xlsx', 'json', 'md', 'html', 'xml', 'txt', 'sql'] as const)
     return saveAs(t('작업이 쓸 파일'), `${checkText(name, 200)}.${e}`, EXPORT_FILTERS[e] ?? SQL_FILTER)
@@ -1143,14 +1184,17 @@ const handlers: Handlers = {
   setMasterPassword: async (pw, old) => {
     await master.setPassword(store, checkText(pw, 1024), checkText(old ?? '', 1024))
     forgetEntraLogins()
+    await syncBackground().catch(() => undefined)
   },
   disableMaster: async (pw) => {
     await master.disable(store, checkText(pw, 1024))
     forgetEntraLogins()
+    await syncBackground().catch(() => undefined)
   },
   resetMaster: async () => {
     await master.reset(store)
     forgetEntraLogins()
+    await syncBackground().catch(() => undefined)
   },
   forgetEntraLogins: async () => forgetEntraLogins(),
   appInfo: async () => ({ version: app.getVersion(), secureStorage: safeStorage.isEncryptionAvailable() }),
@@ -1312,23 +1356,30 @@ async function executeTask(task: SavedTask, key: string): Promise<TaskRun> {
   return run
 }
 
-// Task scheduling (only while the app is running)
+// Task scheduling: every 30s while the app is open, once when Windows started it in the background
 
 const appStarted = Date.now()
 const scheduledRunning = new Set<string>()
 
-/** Runs scheduled tasks that are due: if not connected, connect with the saved password and disconnect afterwards */
-async function schedulerTick() {
+/** Runs scheduled tasks that are due: if not connected, connect with the saved password and disconnect afterwards. `done` = started by Windows: tasks already run by this process, not run twice */
+async function schedulerTick(done?: Set<string>): Promise<number> {
   const now = Date.now()
+  let ran = 0
   for (const task of store.tasks()) {
     const sch = task.schedule
     if (!sch || sch.kind === 'off' || scheduledRunning.has(task.id) || master.locked()) continue
-    // Without catch-up, missed runs are not made up: counting starts from app launch
-    const base = Math.max(task.lastRun?.at ?? 0, task.savedAt ?? 0, sch.catchUp ? 0 : appStarted)
-    // e2e counts "every N minutes" in seconds (for quick checks)
-    const next = nextRun(sch, new Date(base), E2E && process.env.DBOARD_E2E_FAST_SCHEDULE === '1' ? 1000 : 60_000)
-    if (!next || next.getTime() > now) continue
+    if (done) {
+      if (done.has(task.id) || !dueInBackground(sch, task.lastRun, task.savedAt ?? 0, now)) continue
+      done.add(task.id)
+    } else {
+      // Without catch-up, missed runs are not made up: counting starts from app launch
+      const base = Math.max(task.lastRun?.at ?? 0, task.savedAt ?? 0, sch.catchUp ? 0 : appStarted)
+      // e2e counts "every N minutes" in seconds (for quick checks)
+      const next = nextRun(sch, new Date(base), E2E && process.env.DBOARD_E2E_FAST_SCHEDULE === '1' ? 1000 : 60_000)
+      if (!next || next.getTime() > now) continue
+    }
     scheduledRunning.add(task.id)
+    ran++
     const opened: string[] = []
     let run: TaskRun
     try {
@@ -1354,6 +1405,27 @@ async function schedulerTick() {
       new Notification({ title: run.ok ? t('예약 작업 완료: {name}', { name: task.name }) : t('예약 작업 실패: {name}', { name: task.name }), body: run.message.slice(0, 240) }).show()
     }
   }
+  return ran
+}
+
+/** Started by Windows: run until nothing is due (Windows doesn't start a second one meanwhile), then quit unless the user opened the app */
+async function runInBackground() {
+  const done = new Set<string>()
+  while (headless && (await schedulerTick(done)));
+  // Give Windows time to take the notifications
+  if (done.size && !E2E) await new Promise((r) => setTimeout(r, 3000))
+  if (headless) app.quit()
+}
+
+/** Shows the window and starts what belongs to an open app */
+function openApp() {
+  headless = false
+  createWindow()
+  updater.initUpdater(() => readSettings())
+  // Scheduler: look for due tasks every 30s (every 3s in e2e)
+  setTimeout(() => void schedulerTick(), E2E ? 1000 : 5000)
+  setInterval(() => void schedulerTick(), E2E ? 3000 : 30_000)
+  void syncBackground(true).catch(() => undefined)
 }
 
 app.whenReady().then(() => {
@@ -1380,12 +1452,9 @@ app.whenReady().then(() => {
   // Remove the default menu: its accelerators (Ctrl+C copy, Ctrl+W close window, etc.) intercepted keys before the renderer, breaking result-grid copy and tab close. Text-field copy/paste still works on Windows without the menu
   Menu.setApplicationMenu(null)
   registerIpc()
-  createWindow()
-  updater.initUpdater(() => readSettings())
-  // Scheduler: look for due tasks every 30s (every 3s in e2e)
   if (process.platform === 'win32') app.setAppUserModelId('app.dboard.desktop')
-  setTimeout(() => void schedulerTick(), E2E ? 1000 : 5000)
-  setInterval(() => void schedulerTick(), E2E ? 3000 : 30_000)
+  if (headless) void runInBackground()
+  else openApp()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })

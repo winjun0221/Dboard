@@ -1010,6 +1010,7 @@ select.cell-input { padding: 0 2px; }
 .rdiff-dialog td .was { color: var(--muted); font-size: 11px; }
 .task-sched { display: flex; align-items: center; gap: 4px; color: var(--accent); min-width: 0; }
 .task-sched svg { width: 13px; height: 13px; flex: none; }
+.task-sched svg.warn { color: var(--warn); }
 .sched-days { display: flex; gap: 4px 12px; flex-wrap: wrap; }
 .lock-screen { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: color-mix(in srgb, var(--chrome) 88%, transparent); backdrop-filter: blur(10px); -webkit-app-region: no-drag; }
 .lock-box { width: 340px; display: grid; gap: 10px; justify-items: center; text-align: center; padding: 28px 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-lg); }

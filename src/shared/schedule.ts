@@ -11,6 +11,8 @@ export interface TaskSchedule {
   minutes: number
   /** Run once on startup for runs missed while the app was off */
   catchUp: boolean
+  /** Also run while the app is closed (Windows Task Scheduler starts it) */
+  background?: boolean
 }
 
 export const NO_SCHEDULE: TaskSchedule = { kind: 'off', time: '09:00', days: [1, 2, 3, 4, 5], minutes: 60, catchUp: true }
@@ -34,6 +36,20 @@ export function nextRun(s: TaskSchedule | undefined, after: Date, unit = 60_000)
     if (d.getTime() > after.getTime() && days.includes(d.getDay())) return d
   }
   return null
+}
+
+const LATE = 10 * 60_000
+const EARLY = 90_000
+
+/**
+ * Started by Windows: is this task due? Windows keeps its own time grid, so an interval counts from the start of the last run with some slack.
+ * Without catch-up a daily or weekly run is skipped when Windows starts the app much later (the PC was off)
+ */
+export function dueInBackground(s: TaskSchedule | undefined, last: { at: number; ms: number } | undefined, savedAt: number, now: number): boolean {
+  if (!s?.background || s.kind === 'off') return false
+  if (s.kind === 'interval') return now >= Math.max(last ? last.at - last.ms : 0, savedAt) + Math.max(5, Math.min(1440, s.minutes || 60)) * 60_000 - EARLY
+  const next = nextRun(s, new Date(Math.max(last?.at ?? 0, savedAt, s.catchUp ? 0 : now - LATE)))
+  return !!next && next.getTime() <= now
 }
 
 const DAY = [tk('일'), tk('월'), tk('화'), tk('수'), tk('목'), tk('금'), tk('토')]
