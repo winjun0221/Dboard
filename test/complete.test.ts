@@ -8,6 +8,7 @@ import { EditorState } from '@codemirror/state'
 import { Manager } from '../src/main/conn'
 import { fromTables } from '../src/shared/sql'
 import { aliasFor, ident, joinHints, onHints, plainName } from '../src/shared/sqlassist'
+import { checkTemplates } from '../src/main/guard'
 import { derivedTables, editableSelect, mapColumns } from '../src/shared/select'
 import type { Dialect, SchemaForeignKey } from '../src/shared/types'
 import { assistSources, type CompletionAssist } from '../src/renderer/src/components/sqlComplete'
@@ -169,7 +170,7 @@ describe('editor completion sources', () => {
     links: LINKS,
     routines: [{ name: 'calc_total', kind: 'function' }, { name: 'MakeReport', kind: 'procedure' }],
   }
-  const [columns, parts, joins, routines, spaces] = assistSources(() => ({ d: 'postgres', schema, assist }))
+  const [columns, parts, joins, routines, spaces, templates] = assistSources(() => ({ d: 'postgres', schema, assist }))
   /** | marks the cursor (default: the end) */
   const at = (text: string, explicit = false) => {
     const doc = text.replace('|', '')
@@ -203,6 +204,21 @@ describe('editor completion sources', () => {
     expect(await labels(parts(at('SELECT x.| FROM (SELECT o.*, c.name AS customer FROM orders o JOIN customers c ON c.id = o.customer_id) x')))).toEqual(['id', 'customer_id', 'customer'])
     // A quoted table name after JOIN: the name is already there
     expect(await labels(joins(at('SELECT * FROM orders o JOIN "customers" ', true)))).toBeNull()
+  })
+
+  it('code templates: built-in and the user\'s own', async () => {
+    expect(await labels(templates(at('se')))).toContain('sel')
+    const own = [{ name: '이번_달', sql: 'WHERE d >= ${시작}' }, { name: 'SEL', sql: 'SELECT id\nFROM ${table}' }]
+    const list = assistSources(() => ({ d: 'postgres', schema, assist, templates: own })).at(-1)!
+    const got = (await list(at('이번_')))?.options ?? []
+    expect(got.find((o) => o.label === '이번_달')?.detail).toBe('WHERE d >= 시작')
+    // The user's SEL replaces the built-in sel
+    expect(got.filter((o) => o.label.toLowerCase() === 'sel').map((o) => o.detail)).toEqual(['SELECT id FROM table'])
+    expect(await labels(list(at("SELECT 'sel")))).toBeNull()
+    expect(await labels(list(at('SELECT t.sel')))).toBeNull()
+
+    expect(checkTemplates([...own, { name: 'sel', sql: 'x' }, { name: 'a b', sql: 'x' }, { name: '1a', sql: 'x' }, { name: 'ok', sql: ' ' }, null, 5, { name: 'fine', sql: 'x', extra: 1 }])).toEqual([...own, { name: 'fine', sql: 'x' }])
+    expect(checkTemplates('nope')).toEqual([])
   })
 
   it('functions and procedures', async () => {

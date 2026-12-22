@@ -29,7 +29,7 @@ services:
     environment:
       POSTGRES_PASSWORD: dboard_test
       POSTGRES_DB: dboard_test
-    ports: ["127.0.0.1:54321:5432"]
+    ports: ["127.0.0.1:15432:5432"]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "postgres"]
       interval: 3s

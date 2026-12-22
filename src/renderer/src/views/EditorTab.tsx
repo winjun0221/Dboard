@@ -22,6 +22,7 @@ import { PlanGraph, parsePlan } from '../components/PlanGraph'
 import { Splitter, usePaneSize, clamp } from '../components/Splitter'
 import { DriverBadge } from '../components/DriverBadge'
 import { registerActions, registerEditor, type EditorActions } from '../editors'
+import { useResultEdits } from '../resultEditing'
 import { Dialog } from '../components/Dialog'
 import { ParamsDialog } from '../dialogs/ParamsDialog'
 
@@ -84,6 +85,11 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   const isOn = ws.connected.has(tab.connId)
   const driver = conn?.driver ?? 'sqlite'
   const d = dialectOf(driver)
+  const edits = useResultEdits({
+    connId: tab.connId, tabId: tab.id, driver, dialect: d, connName: conn?.name ?? '', production: conn?.production === true, manual,
+    onRows: (i, result) => setRuns((list) => list.map((x, k) => (k === i ? { ...x, result } : x))),
+    onUncommitted: () => { if (manual) setPending((n) => n + 1) },
+  })
   // Redis/MongoDB: no formatting, explain, check, or re-run export
   const sqlDb = features(d).sql
   const dbs = useDatabases(tab.connId, isOn)
@@ -166,9 +172,9 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
 
   // Ask before closing with uncommitted changes (closing rolls them back with the connection)
   useEffect(() => {
-    setDirty(tab.id, pending > 0 || !!tab.modified)
+    setDirty(tab.id, pending > 0 || !!tab.modified || edits.unsaved > 0)
     return () => setDirty(tab.id, false)
-  }, [tab.id, pending, tab.modified])
+  }, [tab.id, pending, tab.modified, edits.unsaved])
 
   /** Editor name → table in the current DB/schema (only those in the autocomplete list) */
   const resolveName = (raw: string): TableRef | null => {
@@ -205,7 +211,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       if (!r) return
       ws.updateTab(tab.id, { file: r.path, title: r.name, modified: false })
       // Clear dirty now so an immediate Ctrl+W doesn't prompt (the effect may not have run yet)
-      setDirty(tab.id, pending > 0)
+      setDirty(tab.id, pending > 0 || edits.unsaved > 0)
       void qc.invalidateQueries({ queryKey: ['scripts'] })
       ui.notify(t('저장했어요: {name}', { name: r.name }), 'success')
     } catch (e) {
@@ -234,6 +240,14 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     }
     return splitSql(text, d).map((s) => s.text)
   }
+
+  /** Results are about to be replaced; ask if values edited in them are not saved yet */
+  const dropEditsOk = async () => edits.unsaved === 0 || ui.confirm({
+    title: t('저장하지 않은 변경'),
+    message: t('결과에서 고친 {n}행을 아직 저장하지 않았어요. 버리고 계속할까요?', { n: edits.unsaved }),
+    confirm: t('버리고 계속'),
+    danger: true,
+  })
 
   const run = async (mode: 'current' | 'script') => {
     if (running) return
@@ -286,11 +300,13 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       })
       if (!ok) return
     }
+    if (!(await dropEditsOk())) return
     if (!(await ws.ensureConnected(tab.connId))) return
     cancelled.current = false
     setRunning(true)
     setStarted(performance.now())
     setRuns([])
+    edits.reset()
     setView('log')
     const out: RunItem[] = []
     let firstResult = -1
@@ -345,12 +361,16 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     const item = runs[i]
     if (!item.result || !isReadOnlyQuery(item.sql, d)) return null
     return async () => {
+      if (!(await dropEditsOk())) return
       setRunning(true)
       setStarted(performance.now())
       try {
         const res = await api.runSql(tab.connId, tab.id, tab.db, tab.schema, item.sql, 1_000_000, manual)
         const r = res.find((x) => x.columns)
-        if (r) setRuns((list) => list.map((x, k) => (k === i ? { ...x, result: r, ms: r.ms } : x)))
+        if (r) {
+          setRuns((list) => list.map((x, k) => (k === i ? { ...x, result: r, ms: r.ms } : x)))
+          edits.reset()
+        }
       } catch (e) {
         ui.notify(errorText(e), 'error')
       } finally {
@@ -439,7 +459,8 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   const switchConn = async (id: string) => {
     const c = ws.conn(id)
     if (!c) return
-    if (!(await settlePending())) return
+    if (!(await dropEditsOk()) || !(await settlePending())) return
+    edits.reset()
     setPending(0)
     void api.closeSession(tab.id).catch(() => undefined)
     const def = defaultPlace(c)
@@ -560,6 +581,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
             driver={driver}
             schema={completion.data}
             assist={assist}
+            templates={ws.settings.templates}
             fontSize={ws.settings.editorFontSize}
             placeholder={t('SQL을 입력하세요. Ctrl+Enter로 실행, Ctrl+Space로 자동 완성')}
             onChange={(text) => {
@@ -651,6 +673,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
           ) : (
             <ResultView key={view} result={runs[view].result!} name={conn.name} dialect={d} fetchAll={fetchAllFor(view)} exportAll={exportAllFor(view)}
               label={resultLabel(view)}
+              editing={conn.readOnly !== true && features(d).editRows && runs[view].result!.place !== undefined ? edits.editingFor(view, runs[view].sql, runs[view].result!) : undefined}
               onPin={() => {
                 const r = runs[view as number]
                 const id = ++pinSeq.current

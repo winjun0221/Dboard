@@ -2,7 +2,7 @@
 import { beginSql, literal, maxParams, placeholder, qualify, quoteIdent } from './dialect'
 import { features } from './features'
 import { t } from './i18n'
-import { isBin, type Cell, type Dialect, type RowChange, type TableKey, type TableRef } from './types'
+import { isBin, type Cell, type Dialect, type RowChange, type TableKey, type TableRef, type ResultEdit, type ResultSource } from './types'
 
 export interface Built {
   sql: string
@@ -80,6 +80,13 @@ export function selectCell(d: Dialect, ref: TableRef, key: TableKey, keyValues: 
   return { sql, params: p.list, expectOne: false }
 }
 
+/** Read whole rows by key */
+export function selectRow(d: Dialect, ref: TableRef, key: TableKey, keyValues: Cell[], columns: string[]): Built {
+  const p = new Params(d)
+  const cond = where(d, key, keyValues, p)
+  return { sql: `SELECT ${columns.map((c) => quoteIdent(d, c)).join(', ')} FROM ${qualify(d, ref)} WHERE ${cond}`, params: p.list, expectOne: true }
+}
+
 export function inlineParams(d: Dialect, b: Built): string {
   if (d === 'postgres' || d === 'duckdb') return b.sql.replace(/\$(\d+)/g, (_, n: string) => literal(d, b.params[Number(n) - 1] ?? null))
   if (d === 'mssql') return b.sql.replace(/@p(\d+)/g, (_, n: string) => literal(d, b.params[Number(n) - 1] ?? null))
@@ -113,5 +120,29 @@ export function buildInsertMany(d: Dialect, ref: TableRef, columns: string[], ro
     const values = chunk.map((r) => '(' + columns.map((_, k) => (r[k] === null || r[k] === undefined ? 'NULL' : p.add(r[k]))).join(', ') + ')').join(', ')
     out.push({ sql: head + values, params: p.list, expectOne: false, rows: chunk.length })
   }
+  return out
+}
+
+/** Edited cells of a query result: row → column index → new value */
+export type CellEdits = Record<number, Record<number, Cell>>
+
+/** Edits by table column name, with the key and the values as shown */
+export function buildEdits(source: ResultSource, rows: Cell[][], cells: CellEdits): { row: number; edit: ResultEdit }[] {
+  return Object.keys(cells).map(Number).sort((a, b) => a - b).map((row) => {
+    const before: Record<string, Cell> = {}
+    const values: Record<string, Cell> = {}
+    source.columns.forEach((c, i) => {
+      if (!c) return
+      if (!Object.hasOwn(before, c.name)) before[c.name] = rows[row][i]
+      if (i in cells[row]) values[c.name] = cells[row][i]
+    })
+    return { row, edit: { key: source.key.map((k) => before[k]), values, before } }
+  })
+}
+
+/** Rows with the saved values filled in, wherever the same table column is shown */
+export function patchRows(source: ResultSource, rows: Cell[][], saved: { row: number; values: Record<string, Cell> }[]): Cell[][] {
+  const out = [...rows]
+  for (const s of saved) out[s.row] = out[s.row].map((v, i) => { const n = source.columns[i]?.name; return n !== undefined && Object.hasOwn(s.values, n) ? s.values[n] : v })
   return out
 }

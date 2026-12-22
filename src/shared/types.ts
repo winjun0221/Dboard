@@ -170,6 +170,30 @@ export interface StatementResult {
   /** Affected rows (null if unknown) */
   affected: number | null
   ms: number
+  /** Editor connection state the rows were read in; editing them needs the same state (see Session.place) */
+  place?: number
+}
+
+/** Table behind an editable query result */
+export interface ResultSource {
+  ref: TableRef
+  key: string[]
+  /** Per result column: its table column, or null for an expression */
+  columns: ({ name: string; type: string; pk: boolean; writable: boolean } | null)[]
+}
+
+export interface ResultEdit {
+  key: Cell[]
+  values: Record<string, Cell>
+  /** The row as shown (table column → value); saving stops if the DB has something else now */
+  before: Record<string, Cell>
+}
+
+export interface ResultEditDone {
+  /** Rows as stored now, in the order of the edits (table column → value) */
+  rows: Record<string, Cell>[]
+  /** False inside a transaction the user still has to commit */
+  committed: boolean
 }
 
 export interface DatabaseList {
@@ -668,6 +692,17 @@ export interface HistoryEntry {
   error: string | null
 }
 
+export interface CodeTemplate {
+  name: string
+  /** ${name} = a slot to fill in, Tab moves to the next one */
+  sql: string
+}
+
+/** Typed as one word in the editor */
+export const TEMPLATE_NAME = /^[\p{L}_][\p{L}\p{N}_]{0,39}$/u
+export const MAX_TEMPLATES = 200
+export const MAX_TEMPLATE_SQL = 20_000
+
 export interface AppSettings {
   theme: 'system' | 'light' | 'dark'
   language: LangSetting
@@ -679,6 +714,8 @@ export interface AppSettings {
   editorFontSize: number
   confirmDangerous: boolean
   queryParams: boolean
+  /** The user's own code templates (same name as a built-in one replaces it) */
+  templates: CodeTemplate[]
   /** Auto-lock after this many idle minutes when a master password is set (0 = off) */
   autoLockMinutes: number
 }
@@ -789,6 +826,10 @@ export interface Api {
   rollbackTx(tabKey: string): Promise<void>
   /** SQL check: asks EXPLAIN per statement without executing, to find syntax/table/column/permission errors (SELECT, INSERT, UPDATE, DELETE, MERGE only; statements with query variables are skipped) */
   checkSql(connId: string, tabKey: string, db: string, schema: string, sql: string): Promise<{ checked: number; skipped: number; issues: LintIssue[] }>
+  /** Table and columns behind a query result; rejects with the reason when it cannot be edited */
+  resultSource(connId: string, tabKey: string, place: number, sql: string, columns: string[]): Promise<ResultSource>
+  /** Saves result edits on the editor's own connection (same transaction, same temp tables and search path) */
+  applyResultEdits(connId: string, tabKey: string, place: number, ref: TableRef, edits: ResultEdit[], manual: boolean): Promise<ResultEditDone>
   explain(connId: string, tabKey: string, db: string, schema: string, sql: string, manual: boolean): Promise<ExplainResult>
   foreignKeys(connId: string, ref: TableRef): Promise<ForeignKeyInfo[]>
   schemaForeignKeys(connId: string, db: string, schema: string): Promise<SchemaForeignKey[]>
@@ -847,7 +888,7 @@ export const API_METHODS = [
   'listConnections', 'saveConnection', 'deleteConnection', 'duplicateConnection', 'moveConnection', 'setConnectionFolder', 'exportConnections', 'importConnections', 'testConnection', 'connect',
   'disconnect', 'connectedIds', 'pickDbFile', 'engineStatus', 'installEngine', 'pickKeyFile', 'pickCertFile', 'sshConfigHosts', 'forgetHostKey', 'forgetEntraLogins',
   'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'saveDoc', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
-  'runSql', 'checkSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'schemaForeignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
+  'runSql', 'resultSource', 'applyResultEdits', 'checkSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'schemaForeignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
   'tableData', 'countRows', 'applyChanges',
   'saveCsv', 'exportQueryCsv', 'exportTableCsv', 'pickCsv', 'previewCsv', 'importCsv', 'exportDump', 'pickSqlFile', 'runSqlFile',
   'openSqlFile', 'readSqlFile', 'saveSqlFile', 'listScripts', 'forgetScript', 'revealScript',

@@ -13,9 +13,9 @@ import {
 import { tags } from '@lezer/highlight'
 import { forceLinting, linter, lintGutter, type Diagnostic } from '@codemirror/lint'
 import { lintSql, type LintIssue } from '../../../shared/sqllint'
-import { dialectOf, type DriverKind } from '../../../shared/types'
+import { dialectOf, type DriverKind, type CodeTemplate } from '../../../shared/types'
 import { nosqlLanguage } from './nosqlComplete'
-import { assistSources, templateCompletion, type AssistState, type CompletionAssist } from './sqlComplete'
+import { assistSources, type AssistState, type CompletionAssist } from './sqlComplete'
 import { t } from '../i18n'
 
 function nameAt(view: EditorView, pos: number): string | null {
@@ -65,7 +65,6 @@ const language = (driver: DriverKind, schema: Record<string, string[]> | undefin
     ? nosqlLanguage(driver, schema)
     : [
       sql({ dialect: DIALECT[driver], schema: sqlNamespace(DIALECT[driver], schema, assist), upperCaseKeywords: true }),
-      DIALECT[driver].language.data.of({ autocomplete: templateCompletion(dialectOf(driver)) }),
       ...extra.map((source) => DIALECT[driver].language.data.of({ autocomplete: source })),
       ]
 
@@ -119,12 +118,13 @@ export interface SqlEditorHandle {
   setServerIssues(issues: LintIssue[]): void
 }
 
-export function SqlEditor({ initial, driver, schema, assist, fontSize, readOnly, placeholder, onChange, onRun, onRunScript, onFormat, onExplain, onSave, onOpenName, onHoverName, handle }: {
+export function SqlEditor({ initial, driver, schema, assist, templates, fontSize, readOnly, placeholder, onChange, onRun, onRunScript, onFormat, onExplain, onSave, onOpenName, onHoverName, handle }: {
   initial: string
   driver: DriverKind
   schema?: Record<string, string[]>
   /** JOIN hints, other schemas, functions, recently used tables */
   assist?: CompletionAssist
+  templates?: CodeTemplate[]
   fontSize: number
   readOnly?: boolean
   placeholder?: string
@@ -144,8 +144,8 @@ export function SqlEditor({ initial, driver, schema, assist, fontSize, readOnly,
   const lang = useRef(new Compartment())
   const size = useRef(new Compartment())
   const ro = useRef(new Compartment())
-  const assistState = useRef<AssistState>({ d: dialectOf(driver), schema, assist })
-  assistState.current = { d: dialectOf(driver), schema, assist }
+  const assistState = useRef<AssistState>({ d: dialectOf(driver), schema, assist, templates })
+  assistState.current = { d: dialectOf(driver), schema, assist, templates }
   const extraSources = useRef<CompletionSource[]>([])
   if (!extraSources.current.length) extraSources.current = assistSources(() => assistState.current)
   const cb = useRef({ onChange, onRun, onRunScript, onFormat, onExplain, onSave, onOpenName, onHoverName })

@@ -22,8 +22,8 @@ import { setSqliteWorkerCode } from './drivers/sqlite'
 import { forgetEntraLogins, setBrowserOpener, setTokenVault } from './drivers/mssql-auth'
 import { setSspiBindingPath } from './drivers/sspi'
 import {
-  allowFile, checkBool, checkCell, checkChanges, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
-  checkFakeSpec, checkTask, checkName, checkObject, checkOneOf, checkPickedFile, checkRef, checkSecrets, checkSort, checkSql, checkTabKey, checkText, checkUserAction, validateForConnect,
+  allowFile, checkBool, checkCell, checkChanges, checkResultEdits, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
+  checkFakeSpec, checkTask, checkName, checkObject, checkOneOf, checkPickedFile, checkRef, checkSecrets, checkSort, checkSql, checkTabKey, checkTemplates, checkText, checkUserAction, validateForConnect,
 } from './guard'
 import * as dump from './dump'
 import { compareSchemas } from './compare'
@@ -34,6 +34,7 @@ import { userSql } from '../shared/users'
 import { checkStatements, explain } from './explain'
 import { EXTENSIONS } from './export'
 import * as ops from './ops'
+import { applyResultEdits, resultSource } from './resultedit'
 import { Store } from './store'
 import { keyNeedsPassphrase } from './tunnel'
 import * as updater from './updater'
@@ -91,7 +92,7 @@ setTokenVault({
 const hostKeys = store.hostKeys()
 const manager = new Manager(hostKeys)
 
-const DEFAULT_SETTINGS: AppSettings = { theme: 'system', language: 'auto', zoom: 0, autoUpdate: true, maxRows: 500, pageSize: 200, editorFontSize: 13, confirmDangerous: true, queryParams: true, autoLockMinutes: 0 }
+const DEFAULT_SETTINGS: AppSettings = { theme: 'system', language: 'auto', zoom: 0, autoUpdate: true, maxRows: 500, pageSize: 200, editorFontSize: 13, confirmDangerous: true, queryParams: true, templates: [], autoLockMinutes: 0 }
 
 function normalizeSettings(v: unknown): AppSettings {
   const o = typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {}
@@ -106,6 +107,7 @@ function normalizeSettings(v: unknown): AppSettings {
     editorFontSize: num(o.editorFontSize, 10, 24, DEFAULT_SETTINGS.editorFontSize),
     confirmDangerous: o.confirmDangerous !== false,
     queryParams: o.queryParams !== false,
+    templates: checkTemplates(o.templates),
     autoLockMinutes: num(o.autoLockMinutes, 0, 240, 0),
   }
 }
@@ -236,6 +238,14 @@ const saveExport = (title: string, name: string, o: { format: keyof typeof EXTEN
 
 function checkWritable(id: string, what: string) {
   if (manager.get(id).config.readOnly === true) throw new Error(t('읽기 전용 접속이라 {what} 수 없어요', { what }))
+}
+
+/** The editor connection a result came from, unless it could now see another table under the same name */
+async function sameEditor(id: string, tabKey: string, place: number, manual?: boolean) {
+  const s = await manager.existingEditor(tabKey, id)
+  if (manual !== undefined) await s?.setManualCommit(manual)
+  if (!s || s.place !== place) throw new Error(t('조회한 뒤 연결 상태가 바뀌어서 이 결과는 고칠 수 없어요. 쿼리를 다시 실행해 주세요.'))
+  return s
 }
 
 /** Max cell size loaded for the value viewer (it is sent to the renderer) */
@@ -840,6 +850,20 @@ const handlers: Handlers = {
       store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: errorMessage(e) })
       throw e
     }
+  },
+  resultSource: async (id, tabKey, place, sql, columns) => {
+    const cid = checkConnId(id)
+    if (!Array.isArray(columns) || columns.length > 100_000) throw new Error(t('잘못된 요청'))
+    const s = await sameEditor(cid, checkTabKey(tabKey), checkInt(place, 0))
+    return await resultSource(manager.get(cid), s, checkSql(sql), columns.map((c) => checkText(c, 1000)))
+  },
+  applyResultEdits: async (id, tabKey, place, ref, edits, manual) => {
+    const cid = checkConnId(id)
+    checkWritable(cid, t('데이터를 고칠'))
+    const live = manager.get(cid)
+    if (!features(live.mod.dialect).editRows) throw new Error(t('이 DB는 표 화면에서 행을 고칠 수 없어요. SQL 편집기에서 고쳐 주세요.'))
+    const s = await sameEditor(cid, checkTabKey(tabKey), checkInt(place, 0), checkBool(manual) && features(live.mod.dialect).transactions)
+    return applyResultEdits(live, s, checkRef(ref), checkResultEdits(edits))
   },
   cancelSql: async (tabKey) => {
     const k = checkTabKey(tabKey)

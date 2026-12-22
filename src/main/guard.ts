@@ -6,7 +6,7 @@ import { GEN_KINDS, type ColumnGen, type FakeSpec } from '../shared/fakedata'
 import type { TaskSchedule } from '../shared/schedule'
 import {
   CSV_DELIMITERS, DRIVER_KINDS, EXPORT_FORMATS, type Cell, type ConnectionConfig, type CsvReadOptions, type CsvWriteOptions, type DataQuery, type ImportOptions,
-  type DumpObject, type DumpOptions, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS, MSSQL_AUTHS } from '../shared/types'
+  type DumpObject, type DumpOptions, type ResultEdit, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type CodeTemplate, MAX_TEMPLATE_SQL, MAX_TEMPLATES, TEMPLATE_NAME, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS, MSSQL_AUTHS } from '../shared/types'
 
 export function checkDumpOptions(v: unknown): DumpOptions {
   const o = checkObject(v)
@@ -121,6 +121,26 @@ export function checkChanges(v: unknown): RowChange[] {
     if (op === 'insert') return { op, values: checkValues(o.values) }
     if (op === 'update') return { op, key: checkCells(o.key, 1000), values: checkValues(o.values) }
     return { op, key: checkCells(o.key, 1000) }
+  })
+}
+
+/** Settings file and renderer input alike: drop what is not usable */
+export function checkTemplates(v: unknown): CodeTemplate[] {
+  if (!Array.isArray(v)) return []
+  const out: CodeTemplate[] = []
+  for (const x of v as unknown[]) {
+    const { name, sql } = (typeof x === 'object' && x !== null ? x : {}) as Record<string, unknown>
+    if (typeof name !== 'string' || typeof sql !== 'string' || !TEMPLATE_NAME.test(name) || !sql.trim() || sql.length > MAX_TEMPLATE_SQL) continue
+    if (out.length < MAX_TEMPLATES && !out.some((y) => y.name.toLowerCase() === name.toLowerCase())) out.push({ name, sql })
+  }
+  return out
+}
+
+export function checkResultEdits(v: unknown): ResultEdit[] {
+  if (!Array.isArray(v) || v.length > 10_000) throw new Error(t('잘못된 요청'))
+  return v.map((c) => {
+    const o = checkObject(c)
+    return { key: checkCells(o.key, 1000), values: checkValues(o.values), before: checkValues(o.before) }
   })
 }
 

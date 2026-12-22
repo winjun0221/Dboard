@@ -259,6 +259,7 @@ export class Manager {
         }
       } else {
         if (e.db !== want) {
+          s.movePlace()
           if (await s.useDatabase(want)) e.db = want
           else {
             await this.closeEditor(tabKey)
@@ -266,6 +267,7 @@ export class Manager {
           }
         }
         if (e && e.schema !== schema) {
+          s.movePlace()
           await s.setSchema(schema)
           e.schema = schema
         }
@@ -291,9 +293,9 @@ export class Manager {
   }
 
   /** null if none open (nothing to commit or roll back) */
-  async existingEditor(tabKey: string): Promise<Session | null> {
+  async existingEditor(tabKey: string, connId?: string): Promise<Session | null> {
     const e = this.editors.get(tabKey)
-    if (!e) return null
+    if (!e || (connId !== undefined && e.connId !== connId)) return null
     const s = await e.session.catch(() => null)
     return s && !s.dead ? s : null
   }

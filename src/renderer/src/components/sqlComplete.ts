@@ -1,7 +1,7 @@
 // Extra autocomplete on top of lang-sql (which covers keywords, table names, table.column and alias.column of the current schema)
 import { snippetCompletion, type Completion, type CompletionContext, type CompletionResult, type CompletionSource } from '@codemirror/autocomplete'
 import { syntaxTree } from '@codemirror/language'
-import type { Dialect, SchemaForeignKey } from '../../../shared/types'
+import type { CodeTemplate, Dialect, SchemaForeignKey } from '../../../shared/types'
 import { fromTables, mask, statementAt, tableNames } from '../../../shared/sql'
 import { quoteIdent, selectTop } from '../../../shared/dialect'
 import { derivedTables, type Derived } from '../../../shared/select'
@@ -25,19 +25,15 @@ const TEMPLATES: [string, string][] = [
   ['join', 'JOIN ${table} ON ${condition}'],
 ]
 
-export function templateCompletion(d: Dialect) {
-  const list: [string, string][] = [...TEMPLATES, ['top', selectTop(d, '${table}', 100)]]
-  const options = list.map(([label, tpl]) => snippetCompletion(tpl, { label, detail: tpl.replace(/\$\{(?:\d+:)?([^}]*)\}/g, '$1'), type: 'text', boost: 99 }))
-  return (ctx: CompletionContext): CompletionResult | null => {
-    const w = ctx.matchBefore(/[A-Za-z]+/)
-    if (!w || (w.from === w.to && !ctx.explicit)) return null
-    // Not inside strings, comments, or names after a dot
-    const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1)
-    if (/String|Comment|QuotedIdentifier/.test(node.name)) return null
-    if (w.from > 0 && ctx.state.sliceDoc(w.from - 1, w.from) === '.') return null
-    return { from: w.from, options, validFor: /^[A-Za-z]*$/ }
-  }
+/** Built-in templates plus the user's own, which win over a built-in one of the same name */
+export function templatesFor(d: Dialect, own: CodeTemplate[] = []): [string, string][] {
+  const taken = new Set(own.map((x) => x.name.toLowerCase()))
+  const built: [string, string][] = [...TEMPLATES, ['top', selectTop(d, '${table}', 100)]]
+  return [...own.map((x): [string, string] => [x.name, x.sql]), ...built.filter(([name]) => !taken.has(name))]
 }
+
+const templateOptions = (d: Dialect, own?: CodeTemplate[]) => templatesFor(d, own).map(([label, tpl]) =>
+  snippetCompletion(tpl, { label, detail: tpl.replace(/\$\{(?:\d+:)?([^}]*)\}/g, '$1').replace(/\s+/g, ' ').trim().slice(0, 80), type: 'text', boost: 99 }))
 
 /** Extra completion data from the editor tab (beyond the current schema's tables and columns) */
 export interface CompletionAssist {
@@ -59,6 +55,7 @@ export interface AssistState {
   d: Dialect
   schema?: Record<string, string[]>
   assist?: CompletionAssist
+  templates?: CodeTemplate[]
 }
 
 const quietNode = (ctx: CompletionContext) => /String|Comment|QuotedIdentifier/i.test(syntaxTree(ctx.state).resolveInner(ctx.pos, -1).type.name)
@@ -108,6 +105,16 @@ const byName = <T,>(o: Record<string, T> | undefined, name: string): [string, T]
  */
 export function assistSources(get: () => AssistState): CompletionSource[] {
   const NOWHERE: Here = { db: '', schema: '' }
+
+  let made: { d: Dialect; own?: CodeTemplate[]; options: Completion[] } | null = null
+  // sel + Tab
+  const templates: CompletionSource = (ctx) => {
+    const { d, templates: own } = get()
+    const w = ctx.matchBefore(/[\p{L}_][\p{L}\p{N}_]*/u)
+    if (!w || quietNode(ctx) || (w.from > 0 && ctx.state.sliceDoc(w.from - 1, w.from) === '.')) return null
+    if (!made || made.d !== d || made.own !== own) made = { d, own, options: templateOptions(d, own) }
+    return { from: w.from, options: made.options, validFor: /^[\p{L}\p{N}_]*$/u }
+  }
 
   /** WITH queries and FROM subqueries of the statement, with their columns */
   const derived = (text: string, s: AssistState): Derived[] => {
@@ -256,5 +263,5 @@ export function assistSources(get: () => AssistState): CompletionSource[] {
     return cols ? { from, options: cols.map((c) => name(c, 'property')), validFor: VALID } : null
   }
 
-  return [columns, parts, joins, routines, spaces]
+  return [columns, parts, joins, routines, spaces, templates]
 }

@@ -15,7 +15,7 @@ export const memoryKeys = () => {
 
 export function config(kind: DriverKind, over: Partial<ConnectionConfig> = {}): ConnectionConfig {
   const base = newConnection(kind)
-  const ports: Record<DriverKind, number> = { sqlite: 0, mysql: 33061, mariadb: 33062, postgres: 54321, mssql: 14331, oracle: 15211, clickhouse: 18123, duckdb: 0, files: 0, redis: 16379, mongodb: 27018, firebird: 30501 }
+  const ports: Record<DriverKind, number> = { sqlite: 0, mysql: 33061, mariadb: 33062, postgres: 15432, mssql: 14331, oracle: 15211, clickhouse: 18123, duckdb: 0, files: 0, redis: 16379, mongodb: 27018, firebird: 30501 }
   // Test servers: Oracle uses system (ORACLE_PASSWORD) on FREEPDB1, ClickHouse uses the dboard user
   const extra: Partial<Record<DriverKind, Partial<ConnectionConfig>>> = { oracle: { database: 'FREEPDB1' }, clickhouse: { user: 'dboard', database: 'dboard_test' }, mongodb: { user: 'root', database: 'dboard_test' }, firebird: { user: 'SYSDBA', database: '/var/lib/firebird/data/dboard_test.fdb' } }
   return { ...base, id: 'c-' + kind, name: kind, host: '127.0.0.1', port: ports[kind], ...extra[kind], ...over }

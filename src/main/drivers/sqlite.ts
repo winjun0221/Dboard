@@ -109,6 +109,7 @@ export class SqliteSession extends Session {
     this.worker = null
     this.failAll(new Error(t('취소했어요')))
     await w.terminate()
+    this.connectionReplaced()
     await this.startWorker()
   }
 

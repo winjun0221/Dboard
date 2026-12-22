@@ -25,7 +25,7 @@ export interface GridHandle {
   selection(): Sel | null
   copy(withHeader: boolean): void
   focus(): void
-  edit(r: number, c: number): void
+  edit(r: number, c: number, initial?: string): void
   select(r: number, c: number): void
 }
 
@@ -41,6 +41,8 @@ export interface GridProps {
   onSort?(column: string, add: boolean): void
   canEdit?(r: number, c: number): boolean
   onEdit?(r: number, c: number, v: Cell): void
+  /** Double-click, Enter, F2 or typing on a cell that canEdit refuses (initial = typed character) */
+  onEditDenied?(r: number, c: number, initial?: string): void
   /** Column whose value can be picked from a list (foreign key): Alt+Down or the dropdown in the edit cell calls onLookup */
   lookup?(c: number): boolean
   onLookup?(r: number, c: number): void
@@ -165,18 +167,26 @@ export function Grid(p: GridProps) {
     void api.copyText(lines.join('\r\n'))
   }, [sel, columns, cell])
 
+  // Moving focus back to the grid blurs the input before the state update lands, which would commit again (even after Escape)
+  const editDone = useRef(false)
+  const endEdit = () => {
+    editDone.current = true
+    setEditing(null)
+  }
+
   const startEdit = (r: number, c: number, initial?: string) => {
-    if (!p.canEdit?.(r, c)) return
+    if (!p.canEdit?.(r, c)) return p.onEditDenied?.(r, c, initial)
     const v = cell(r, c)
     if (v !== null && isBin(v)) return
+    editDone.current = false
     setEditing({ r, c, value: initial ?? (v === null ? '' : cellText(v)), dirty: initial !== undefined })
     scrollInto(r, c)
   }
 
   const commit = (move: 'down' | 'right' | null) => {
-    if (!editing) return
+    if (!editing || editDone.current) return
     const { r, c, value, dirty } = editing
-    setEditing(null)
+    endEdit()
     if (dirty) p.onEdit?.(r, c, value)
     if (move === 'down') moveTo(r + 1, c, false)
     else if (move === 'right') moveTo(r, c + 1, false)
@@ -187,7 +197,7 @@ export function Grid(p: GridProps) {
     selection: () => sel,
     copy,
     focus: () => box.current?.focus(),
-    edit: (r, c) => startEdit(r, c),
+    edit: startEdit,
     select: (r, c) => moveTo(r, c, false),
   }))
 
@@ -225,7 +235,7 @@ export function Grid(p: GridProps) {
             setFocusCell([rowCount - 1, columns.length - 1])
           }
         } else if (mod && (e.key === 'c' || e.key === 'C')) copy(e.shiftKey)
-        else if (!mod && !e.altKey && e.key.length === 1 && focusCell && p.canEdit?.(r, c)) startEdit(r, c, e.key)
+        else if (!mod && !e.altKey && e.key.length === 1 && focusCell && (p.canEdit?.(r, c) || p.onEditDenied)) startEdit(r, c, e.key)
         else handled = false
     }
     if (handled) e.preventDefault()
@@ -483,10 +493,10 @@ export function Grid(p: GridProps) {
             onChange={(e) => setEditing({ ...editing, value: e.target.value, dirty: true })}
             onBlur={() => commit(null)}
             onKeyDown={(e) => {
-              if (e.key === 'ArrowDown' && e.altKey && p.lookup?.(editing.c)) { e.preventDefault(); const { r, c } = editing; setEditing(null); p.onLookup?.(r, c) }
+              if (e.key === 'ArrowDown' && e.altKey && p.lookup?.(editing.c)) { e.preventDefault(); const { r, c } = editing; endEdit(); p.onLookup?.(r, c) }
               else if (e.key === 'Enter') { e.preventDefault(); commit('down') }
               else if (e.key === 'Tab') { e.preventDefault(); commit('right') }
-              else if (e.key === 'Escape') { e.preventDefault(); setEditing(null); box.current?.focus() }
+              else if (e.key === 'Escape') { e.preventDefault(); endEdit(); box.current?.focus() }
               e.stopPropagation()
             }}
           />
@@ -502,7 +512,7 @@ export function Grid(p: GridProps) {
               // Runs before the edit cell's onBlur (save): discard the typed text and go to the list
               e.preventDefault()
               const { r, c } = editing
-              setEditing(null)
+              endEdit()
               p.onLookup?.(r, c)
             }}
           >▾</button>

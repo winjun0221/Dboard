@@ -12,11 +12,12 @@ import stage33 from './locales/en/stage33.json'
 import stage41 from './locales/en/stage41.json'
 import stage42 from './locales/en/stage42.json'
 import stage5 from './locales/en/stage5.json'
+import stage6 from './locales/en/stage6.json'
 
 export type Lang = 'ko' | 'en'
 export type LangSetting = 'auto' | Lang
 
-const EN: Record<string, string> = { ...main, ...dialogs, ...data, ...app, ...stage2, ...stage33, ...stage41, ...stage42, ...stage5, ...auth, ...nosql, ...firebird }
+const EN: Record<string, string> = { ...main, ...dialogs, ...data, ...app, ...stage2, ...stage33, ...stage41, ...stage42, ...stage5, ...stage6, ...auth, ...nosql, ...firebird }
 
 let current: Lang = 'ko'
 

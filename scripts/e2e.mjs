@@ -1,5 +1,5 @@
 // Launches the real app and checks the main flows end to end
-// Usage: npm run e2e (screenshots go to E2E_OUT); DBOARD_E2E_SERVERS=1 also tests the Docker servers from npm run test:db
+// Usage: npm run e2e (screenshots go to E2E_OUT); DBOARD_E2E_SERVERS=1 also tests the Docker servers from npm run test:db, =only tests nothing else
 import { _electron as electron } from 'playwright-core'
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -98,6 +98,9 @@ async function closeTab(win) {
   await until(async () => (await win.locator('.tab').count()) < n, 5000)
 }
 
+/** Text of the run log's error, '' right away when there is none (a plain innerText() would wait 30 s) */
+const logError = async (pane) => ((await pane.locator('.log-error').count()) ? pane.locator('.log-error').first().innerText() : '')
+
 /** Stub for native file dialogs: returns the preset path */
 async function nextDialog(kind, file) {
   await app.evaluate(({ dialog }, { kind, file }) => {
@@ -107,6 +110,7 @@ async function nextDialog(kind, file) {
 }
 
 const pageErrors = []
+const DONE = new Error('done')
 try {
   const win = await app.firstWindow()
   win.on('pageerror', (e) => pageErrors.push(String(e)))
@@ -118,6 +122,30 @@ try {
   const menu = async (target, item) => {
     await target.click({ button: 'right' })
     await win.locator('.ctx-menu .menu-item', { hasText: item }).first().click()
+  }
+
+  const addMysql = async () => {
+    await win.locator('.side-tools button[title="새 연결"]').click()
+    await win.locator('.driver-card', { hasText: 'MySQL' }).click()
+    await win.locator('.dialog .field', { hasText: '이름' }).locator('input').fill('mysql-test')
+    await win.locator('.dialog .field', { hasText: '호스트' }).locator('input').fill('127.0.0.1')
+    await win.locator('.dialog .field', { hasText: '포트' }).locator('input').fill('33061')
+    await win.locator('.dialog input[type=password]').fill('dboard_test')
+    await submit()
+    await win.waitForSelector('.tree-row.conn-row:has-text("mysql-test")')
+  }
+  const allServers = async () => {
+    await servers(win, submit)
+    const myRow = win.locator('.tree-row.conn-row', { hasText: 'mysql-test' }).first()
+    await menu(myRow, '서버 상태…')
+    check('[MySQL] server status cards', await until(async () => (await win.locator('.dialog .stat-card').count()) >= 3, 15000))
+    await shot(win, '21-stats.png')
+    await win.keyboard.press('Escape')
+    await menu(myRow, '사용자·권한…')
+    check('[MySQL] users listed', await until(async () => (await win.locator('.dialog .users-list .compare-row').count()) >= 1, 15000))
+    await win.locator('.dialog .users-list .compare-row', { hasText: 'root' }).first().click()
+    check('[MySQL] user grants', await until(async () => (await win.locator('.dialog .compare-changes li').count()) >= 1, 15000))
+    await win.keyboard.press('Escape')
   }
 
   await win.waitForSelector('.welcome', { timeout: 20000 })
@@ -134,6 +162,12 @@ try {
   await submit()
   await win.waitForSelector('.tree-row.conn-row')
   check('connection saved', (await win.locator('.tree-row.conn-row').innerText()).includes('shop'))
+  if (process.env.DBOARD_E2E_SERVERS === 'only') {
+    await addMysql()
+    await allServers()
+    check('no page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
+    throw DONE
+  }
 
   await win.locator('.tree-row.conn-row').click()
   await win.waitForSelector('.tree-row[data-key^="d:"]')
@@ -398,6 +432,95 @@ try {
   check('manual: rollback discards', await until(async () => (await ed.locator('.tbtn.commit .count').count()) === 0) && sql('SELECT COUNT(*) AS n FROM tx_test')[0].n === 1)
   await ed.locator('.tbtn.tx-mode').click()
   check('back to auto-commit', (await ed.locator('.tbtn.tx-mode').innerText()).includes('자동 커밋'))
+
+  // Editing a query result in place
+  {
+    const write = async (q) => {
+      await ed.locator('.cm-content').click()
+      await win.keyboard.press('Control+a')
+      await win.keyboard.insertText(q)
+      await win.keyboard.press('Escape')
+    }
+    const query = async (q) => {
+      await write(q)
+      await win.keyboard.press('Control+Enter')
+    }
+    const at = (r, c) => ed.locator('.result-view .g-row').nth(r).locator('.g-cell').nth(c)
+    const inDb = () => sql('SELECT name FROM customers WHERE id = 5')[0].name
+    const original = inDb()
+    await query('SELECT id, name, upper(name) AS up FROM customers WHERE id BETWEEN 4 AND 6 ORDER BY id')
+    await until(async () => (await ed.locator('.result-view .g-row').count()) === 3)
+    await at(1, 1).dblclick()
+    check('result edit: double-click opens the cell', await until(async () => (await ed.locator('.result-view .g-editor').count()) === 1, 5000))
+    await win.keyboard.press('Control+a')
+    await win.keyboard.type("Edited '5'")
+    await win.keyboard.press('Enter')
+    check('result edit: marked, not saved yet', await until(async () => (await ed.locator('.result-view .g-cell.edited').count()) === 1) && inDb() === original)
+    await win.keyboard.press('Control+s')
+    await win.waitForSelector('.dialog .preview-sql')
+    check('result edit: SQL preview', await until(async () => (await win.locator('.dialog .preview-sql').innerText()).includes("'Edited ''5'''")), await win.locator('.dialog .preview-sql').innerText())
+    await shot(win, '09d-result-edit.png')
+    await submit()
+    check('result edit: saved to the DB', await until(() => inDb() === "Edited '5'"), inDb())
+    check('result edit: grid shows the saved value', await until(async () => (await ed.locator('.result-view .g-cell.edited').count()) === 0) && (await at(1, 1).innerText()) === "Edited '5'")
+
+    await at(1, 1).dblclick()
+    await win.keyboard.press('Control+a')
+    await win.keyboard.type('unsaved')
+    await win.keyboard.press('Enter')
+    await until(async () => (await ed.locator('.result-view .g-cell.edited').count()) === 1)
+    await ed.locator('.cm-content').click()
+    await win.keyboard.press('Control+Enter')
+    check('result edit: asks before a run drops edits', await until(async () => (await win.locator('.dialog', { hasText: '버리고 계속' }).count()) === 1))
+    await win.keyboard.press('Escape')
+    check('result edit: kept after cancelling', await until(async () => (await win.locator('.dialog').count()) === 0) && (await ed.locator('.result-view .g-cell.edited').count()) === 1)
+    await at(1, 1).click()
+    await win.keyboard.press('Control+z')
+    check('result edit: Ctrl+Z', await until(async () => (await ed.locator('.result-view .g-cell.edited').count()) === 0))
+    await at(1, 1).dblclick()
+    await win.keyboard.press('Control+a')
+    await win.keyboard.type('cancelled')
+    await win.keyboard.press('Escape')
+    await win.waitForTimeout(300)
+    check('result edit: Escape drops the typed value', (await ed.locator('.result-view .g-cell.edited').count()) === 0 && (await ed.locator('.result-view .g-editor').count()) === 0)
+    sql('UPDATE customers SET name = ? WHERE id = 5', original)
+
+    await query('SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id ORDER BY o.id LIMIT 4')
+    await until(async () => (await ed.locator('.result-view .g-row').count()) === 4)
+    await at(0, 1).dblclick()
+    check('result edit: a JOIN says why not', await until(async () => (await win.locator('.toast', { hasText: '표 하나를 그대로 조회한 결과만' }).count()) === 1))
+
+    // Completion: WITH columns, no columns where a table goes
+    await write('WITH recent AS (SELECT id, total AS amount FROM orders) SELECT * FROM recent WHERE ')
+    await win.keyboard.type('am', { delay: 40 })
+    check('autocomplete columns of WITH', await until(async () => (await win.locator('.cm-tooltip-autocomplete li', { hasText: 'amount' }).count()) === 1, 4000))
+    await write('SELECT * FROM orders o JOIN ')
+    await win.keyboard.press('Control+Space')
+    await until(async () => (await joinHint.count()) > 0, 4000)
+    check('no columns right after JOIN', (await win.locator('.cm-tooltip-autocomplete li', { hasText: 'ordered_at' }).count()) === 0)
+    await win.keyboard.press('Escape')
+
+    // The user's own code template
+    await win.locator('.titlebar button[title="설정"]').click()
+    await win.locator('.dialog button', { hasText: '코드 템플릿' }).click()
+    await win.locator('.dialog button', { hasText: '템플릿 추가' }).click()
+    await win.locator('.dialog .tpl-row input').fill('1bad')
+    await win.locator('.dialog .tpl-row textarea').fill('SELECT *\nFROM orders WHERE total > ${금액}')
+    await submit()
+    check('template: bad name is refused', await until(async () => (await win.locator('.toast', { hasText: '템플릿 이름은' }).count()) === 1) && (await win.locator('.dialog .tpl-row').count()) === 1)
+    await win.locator('.dialog .tpl-row input').fill('큰주문')
+    await shot(win, '09e-templates.png')
+    await submit()
+    await until(async () => (await win.locator('.dialog').count()) === 0)
+    await write('')
+    await win.keyboard.type('큰주')
+    await win.keyboard.press('Control+Space')
+    const mine = win.locator('.cm-tooltip-autocomplete li', { hasText: '큰주문' })
+    check('template: own one is offered', await until(async () => (await mine.count()) === 1, 4000))
+    await mine.first().click()
+    check('template: own one expands', await until(async () => /^SELECT \*\s+FROM orders WHERE total > 금액$/.test((await edText()).trim())), JSON.stringify(await edText()))
+    await win.keyboard.press('Escape')
+  }
   await ed.locator('.cm-content').click()
 
   await win.keyboard.press('Control+a')
@@ -533,14 +656,7 @@ try {
   await win.locator('.tab-side').click()
   check('show side panel', await until(async () => (await win.locator('.side .tree').count()) === 1))
 
-  await win.locator('.side-tools button[title="새 연결"]').click()
-  await win.locator('.driver-card', { hasText: 'MySQL' }).click()
-  await win.locator('.dialog .field', { hasText: '이름' }).locator('input').fill('mysql-test')
-  await win.locator('.dialog .field', { hasText: '호스트' }).locator('input').fill('127.0.0.1')
-  await win.locator('.dialog .field', { hasText: '포트' }).locator('input').fill('33061')
-  await win.locator('.dialog input[type=password]').fill('dboard_test')
-  await submit()
-  await win.waitForSelector('.tree-row.conn-row:has-text("mysql-test")')
+  await addMysql()
   const stored = fs.readFileSync(path.join(userData, 'connections.json'), 'utf8')
   check('password encrypted at rest', !stored.includes('dboard_test') && /"password": "[A-Za-z0-9+/=]{20,}"/.test(stored))
 
@@ -818,19 +934,7 @@ try {
   await win.locator('.tab-pane:visible .filter-box input').fill('')
   await win.locator('.tab-pane:visible .filter-box input').press('Enter')
 
-  if (process.env.DBOARD_E2E_SERVERS === '1') {
-    await servers(win, submit)
-    const myRow = win.locator('.tree-row.conn-row', { hasText: 'mysql-test' }).first()
-    await menu(myRow, '서버 상태…')
-    check('[MySQL] server status cards', await until(async () => (await win.locator('.dialog .stat-card').count()) >= 3, 15000))
-    await shot(win, '21-stats.png')
-    await win.keyboard.press('Escape')
-    await menu(myRow, '사용자·권한…')
-    check('[MySQL] users listed', await until(async () => (await win.locator('.dialog .users-list .compare-row').count()) >= 1, 15000))
-    await win.locator('.dialog .users-list .compare-row', { hasText: 'root' }).first().click()
-    check('[MySQL] user grants', await until(async () => (await win.locator('.dialog .compare-changes li').count()) >= 1, 15000))
-    await win.keyboard.press('Escape')
-  }
+  if (process.env.DBOARD_E2E_SERVERS === '1') await allServers()
 
   {
     await win.locator('.tab', { hasText: 'orders' }).click()
@@ -1028,7 +1132,7 @@ try {
   await duckEd.locator('.cm-content').click()
   await win.keyboard.insertText("CREATE TABLE fruit (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, price DECIMAL(8,2));\nINSERT INTO fruit VALUES (1, '사과', 1.5), (2, '배', 2);\nSELECT * FROM fruit ORDER BY id;")
   await win.keyboard.press('Alt+x')
-  check('duckdb: script runs', await until(async () => (await duckEd.locator('.result-view .g-row').count()) === 2, 20000), await duckEd.locator('.log-error').first().innerText().catch(() => ''))
+  check('duckdb: script runs', await until(async () => (await duckEd.locator('.result-view .g-row').count()) === 2, 20000), await logError(duckEd))
   await shot(win, '23-duckdb-editor.png')
   await win.keyboard.press('Control+w')
   const duckKey = (k) => `.tree-row[data-key^="${k}"]`
@@ -1111,7 +1215,7 @@ try {
     await fEd.locator('.cm-content').click()
     await win.keyboard.insertText('SELECT p.name, v.n FROM people p JOIN visits v ON v.person_id = p.id ORDER BY p.id')
     await win.keyboard.press('Control+Enter')
-    check('files: join csv and json', await until(async () => (await fEd.locator('.result-view .g-row').count()) === 2, 20000) && (await fEd.locator('.result-view .g-row').first().innerText()).includes('Kim'), await fEd.locator('.log-error').first().innerText().catch(() => ''))
+    check('files: join csv and json', await until(async () => (await fEd.locator('.result-view .g-row').count()) === 2, 20000) && (await fEd.locator('.result-view .g-row').first().innerText()).includes('Kim'), await logError(fEd))
     await shot(win, '51-files-query.png')
     await win.keyboard.press('Control+w')
 
@@ -1275,8 +1379,8 @@ try {
 
   check('no page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
 } catch (e) {
-  check('e2e run', false, e instanceof Error ? e.stack ?? e.message : String(e))
-  try {
+  if (e !== DONE) check('e2e run', false, e instanceof Error ? e.stack ?? e.message : String(e))
+  if (e !== DONE) try {
     const w = await app.firstWindow()
     await shot(w, 'zz-failure.png')
   } catch {}
@@ -1288,7 +1392,7 @@ async function servers(win, submit) {
   const conns = [
     { kind: 'MySQL', name: 'my8', host: '127.0.0.1', port: '33061', user: 'root', pw: 'dboard_test', db: 'dboard_test' },
     { kind: 'MariaDB', name: 'maria', host: '127.0.0.1', port: '33062', user: 'root', pw: 'dboard_test', db: 'dboard_test' },
-    { kind: 'PostgreSQL', name: 'pg17', host: '127.0.0.1', port: '54321', user: 'postgres', pw: 'dboard_test', db: 'dboard_test' },
+    { kind: 'PostgreSQL', name: 'pg17', host: '127.0.0.1', port: '15432', user: 'postgres', pw: 'dboard_test', db: 'dboard_test' },
     { kind: 'SQL Server', name: 'mssql', host: '127.0.0.1', port: '14331', user: 'sa', pw: 'Dboard_test1!', db: 'master' },
     { kind: 'Oracle', name: 'ora', host: '127.0.0.1', port: '15211', user: 'system', pw: 'dboard_test', db: 'FREEPDB1', dbLabel: '서비스 이름' },
     { kind: 'ClickHouse', name: 'chouse', host: '127.0.0.1', port: '18123', user: 'dboard', pw: 'dboard_test', db: 'dboard_test' },
@@ -1317,7 +1421,7 @@ async function servers(win, submit) {
     if (c.db && c.kind !== 'SQL Server' && c.kind !== 'PostgreSQL') await ed.locator('.ctx-pick select').nth(1).selectOption(c.db).catch(() => {})
     const tbl = 'e2e_' + c.name.replace(/\W/g, '')
     const ddl = c.kind === 'SQL Server'
-      ? `IF OBJECT_ID('${tbl}') IS NOT NULL DROP TABLE ${tbl};\nGO\nCREATE TABLE ${tbl} (id INT IDENTITY PRIMARY KEY, name NVARCHAR(50));\nGO\nINSERT INTO ${tbl} (name) VALUES (N'가'), (N'나');`
+      ? `IF OBJECT_ID('${tbl}') IS NOT NULL DROP TABLE ${tbl};\nGO\nCREATE TABLE ${tbl} (id INT IDENTITY PRIMARY KEY, name NVARCHAR(50));\nGO\nINSERT INTO ${tbl} (name) VALUES (N'가'), (N'나');\nGO`
       : c.kind === 'Oracle'
         ? `BEGIN\n  EXECUTE IMMEDIATE 'DROP TABLE ${tbl}';\nEXCEPTION WHEN OTHERS THEN NULL;\nEND;\n/\nCREATE TABLE ${tbl} (id NUMBER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, name VARCHAR2(50));\nINSERT INTO ${tbl} (name) VALUES ('가');\nINSERT INTO ${tbl} (name) VALUES ('나');`
       : c.kind === 'Firebird'
@@ -1330,9 +1434,26 @@ async function servers(win, submit) {
     await ed.locator('.cm-content').click()
     await win.keyboard.insertText(ddl + `\nSELECT * FROM ${tbl} ORDER BY id;`)
     await win.keyboard.press('Alt+x')
-    check(`[${c.kind}] script runs`, await until(async () => (await ed.locator('.result-view .g-row').count()) === 2, 20000), await ed.locator('.log-error').first().innerText().catch(() => ''))
+    check(`[${c.kind}] script runs`, await until(async () => (await ed.locator('.result-view .g-row').count()) === 2, 20000), await logError(ed))
     await shot(win, `20-${c.name}-editor.png`)
-    if (c.kind === 'ClickHouse') check('[ClickHouse] no manual commit button', (await ed.locator('.tbtn.tx-mode').count()) === 0)
+    if (c.kind === 'ClickHouse') {
+      check('[ClickHouse] no manual commit button', (await ed.locator('.tbtn.tx-mode').count()) === 0)
+      check('[ClickHouse] result is not editable', (await ed.locator('.result-bar button', { hasText: '고치기' }).count()) === 0)
+    } else {
+      await ed.locator('.result-view .g-row').first().locator('.g-cell').nth(1).dblclick()
+      await ed.locator('.g-editor').fill("고침'1")
+      await ed.locator('.g-editor').press('Enter')
+      await until(async () => (await ed.locator('.g-cell.edited').count()) === 1)
+      await win.keyboard.press('Control+s')
+      await win.waitForSelector('.dialog .preview-sql')
+      await submit()
+      await until(async () => (await win.locator('.dialog').count()) === 0 && (await ed.locator('.g-cell.edited').count()) === 0)
+      await ed.locator('.cm-content').click()
+      await win.keyboard.press('Control+a')
+      await win.keyboard.insertText(`SELECT name FROM ${tbl} ORDER BY id`)
+      await win.keyboard.press('Control+Enter')
+      check(`[${c.kind}] result edit is saved`, await until(async () => (await ed.locator('.result-view .g-row').first().locator('.g-cell').first().innerText()) === "고침'1", 8000), await logError(ed))
+    }
     await closeTab(win)
   }
   const oraRow = win.locator('.tree-row.conn-row', { hasText: 'ora' }).first()
@@ -1393,7 +1514,7 @@ async function servers(win, submit) {
     const danger = win.locator('.dialog', { hasText: '한꺼번에 지우거나 바꾸는 명령' })
     check(`[${c.kind}] asks before a bulk delete`, await until(async () => (await danger.count()) === 1, 10000))
     await danger.locator('button', { hasText: '실행' }).click()
-    check(`[${c.kind}] one result tab per command`, await until(async () => (await ed.locator('.result-tabs .rtab', { hasText: '결과' }).count()) === c.results, 20000), await ed.locator('.log-error').first().innerText().catch(() => ''))
+    check(`[${c.kind}] one result tab per command`, await until(async () => (await ed.locator('.result-tabs .rtab', { hasText: '결과' }).count()) === c.results, 20000), await logError(ed))
     await ed.locator('.result-tabs .rtab', { hasText: '결과' }).last().click()
     check(`[${c.kind}] commands run`, await until(async () => (await ed.locator('.result-view .g-row').count()) === 2, 10000))
     await shot(win, `25-${c.name}-editor.png`)

@@ -562,6 +562,10 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; user-sel
 .seg button.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(16, 24, 40, 0.1), 0 0 0 1px var(--line); }
 .form-grid { display: grid; gap: 12px; align-content: start; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.tpl-section { display: grid; gap: 10px; align-content: start; }
+.tpl-section > .btn { justify-self: start; }
+.tpl-row { display: grid; grid-template-columns: 130px minmax(0, 1fr) auto; gap: 8px; align-items: start; }
+.tpl-row textarea { width: 100%; resize: vertical; font-size: 12.5px; }
 .two.fit { grid-template-columns: minmax(0, 1fr) auto; }
 .three { display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 12px; align-items: end; }
 .checks { display: grid; gap: 6px; padding-bottom: 4px; }

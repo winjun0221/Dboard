@@ -82,6 +82,11 @@ export interface Tx {
   insertMany(ref: TableRef, columns: string[], rows: Cell[][]): Promise<number>
 }
 
+let places = 0
+
+/** Statements that leave the connection's settings and tables as they are */
+const KEEPS_PLACE = new Set(['SELECT', 'WITH', 'VALUES', 'TABLE', 'SHOW', 'EXPLAIN', 'DESCRIBE', 'DESC', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'REPLACE', 'COMMIT', 'END', 'BEGIN', 'START', 'SAVEPOINT', 'RELEASE'])
+
 /** One DB connection, one operation at a time (queued); the SQL Server driver cannot send two requests concurrently */
 export abstract class Session {
   abstract readonly dialect: Dialect
@@ -95,6 +100,13 @@ export abstract class Session {
   private txOpen = false
   /** Inside transaction() (keeps the Oracle driver from autocommitting each statement) */
   protected inTransaction = false
+  /** Changes whenever a table name could mean another table than before (USE, SET, DDL, rollback, new connection) */
+  place = ++places
+  /** Transaction the user opened with SQL while on autocommit; 'off' = they turned autocommit off */
+  private userTx: false | 'open' | 'off' = false
+  private localSettings = false
+  /** Uncommitted work went away with a reopened connection; the next commit must say so */
+  private txLost = false
 
   protected lock<T>(fn: () => Promise<T>): Promise<T> {
     this.queued++
@@ -160,19 +172,73 @@ export abstract class Session {
       } else if (this.dialect === 'mssql') {
         if (!on) await this.execRaw('IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION', [])
         await this.execRaw(`SET IMPLICIT_TRANSACTIONS ${on ? 'ON' : 'OFF'}`, [])
-      } else if (!on && this.txOpen) {
+      } else if (on) this.txOpen = this.userTx !== false
+      else if (this.txOpen) {
         await this.execRaw('ROLLBACK', [])
         this.txOpen = false
       }
+      if (!on) {
+        this.userTx = false
+        this.txLost = false
+        this.movePlace()
+      }
       this.manual = on
     })
+  }
+
+  /** The driver replaced the connection underneath (its transaction, temp tables and settings are gone) */
+  protected connectionReplaced() {
+    this.txLost = this.txOpen
+    this.txOpen = false
+    this.userTx = false
+    this.movePlace()
+  }
+
+  movePlace() {
+    this.place = ++places
+    this.localSettings = false
+  }
+
+  /** Follow what an editor statement did to the connection (also called when it failed: a batch may have run halfway) */
+  private note(sql: string, ok: boolean) {
+    const d = this.dialect
+    if (!features(d).sql) return
+    const m = mask(sql, d)
+    const kw = firstKeyword(sql, d)
+    const partial = /\bTO\b/i.test(m)
+    const ends = (kw === 'COMMIT' || kw === 'END' || kw === 'ABORT' || kw === 'ROLLBACK') && !partial
+    const batchMoves = d === 'mssql' && /\b(USE|SET|EXEC|EXECUTE|CREATE|ALTER|DROP|ROLLBACK)\b/i.test(m)
+    if (!KEEPS_PLACE.has(kw) || batchMoves || /\b(set_config|search_path)\b/i.test(m) || (ends && this.localSettings)) {
+      this.movePlace()
+      if (/^\s*SET\s+LOCAL\b/i.test(m)) this.localSettings = true
+    }
+    if (!ok) return
+    const auto = /\bSET\b[^;]*\bautocommit\s*=\s*(\w+)/i.exec(m)
+    if (d === 'mysql' && auto) this.userTx = /^(0|off|false)$/i.test(auto[1]) ? 'off' : false
+    if (this.userTx === 'off') return
+    if (ends) {
+      if (!/\bAND\s+CHAIN\b/i.test(m)) this.userTx = false
+    } else if (kw === 'BEGIN' || kw === 'START' || (kw === 'SAVEPOINT' && d === 'sqlite') || (d === 'firebird' && /^\s*SET\s+TRANSACTION\b/i.test(m))) this.userTx = d === 'oracle' ? false : 'open'
+    // MySQL DDL commits the open transaction
+    else if (d === 'mysql' && ['CREATE', 'ALTER', 'DROP', 'TRUNCATE', 'RENAME'].includes(kw)) this.userTx = false
   }
 
   /**
    * Editor execution. In manual commit, PostgreSQL/SQLite/DuckDB open a transaction;
    * PostgreSQL wraps each statement in a SAVEPOINT so an error does not abort the whole transaction
    */
-  runManaged(sql: string, maxRows: number) {
+  async runManaged(sql: string, maxRows: number): Promise<StatementResult[]> {
+    let ok = false
+    try {
+      const r = await this.runInTx(sql, maxRows)
+      ok = true
+      return r.map((x) => ({ ...x, place: this.place }))
+    } finally {
+      this.note(sql, ok)
+    }
+  }
+
+  private runInTx(sql: string, maxRows: number) {
     if (!this.manual || (this.dialect !== 'postgres' && this.dialect !== 'sqlite' && this.dialect !== 'duckdb')) return this.run(sql, maxRows)
     return this.lock(async () => {
       const kw = firstKeyword(sql, this.dialect)
@@ -203,6 +269,11 @@ export abstract class Session {
   endTransaction(commit: boolean) {
     return this.lock(async () => {
       const word = commit ? 'COMMIT' : 'ROLLBACK'
+      if (!commit || this.localSettings) this.movePlace()
+      const lost = this.txLost
+      this.txLost = false
+      if (lost && commit) throw new Error(t('취소할 때 연결을 새로 열어서, 그 전에 커밋하지 않은 작업은 되돌려졌어요. 그 뒤의 작업은 한 번 더 눌러야 커밋돼요.'))
+      if (this.userTx === 'open') this.userTx = false
       if (this.dialect === 'mssql') await this.execRaw(`IF @@TRANCOUNT > 0 ${word} TRANSACTION`, [])
       else if (this.dialect === 'mysql' || this.dialect === 'oracle' || this.dialect === 'firebird') await this.execRaw(word, [])
       else if (this.dialect === 'clickhouse') return
@@ -260,6 +331,69 @@ export abstract class Session {
       }
     })
   }
+
+  /**
+   * Row edits on an editor connection: `check` only reads, then `change` writes. On autocommit they get their own transaction.
+   * Inside the user's transaction they join it (undone up to a savepoint on failure) and stay uncommitted
+   */
+  async edit<T>(check: (tx: Tx) => Promise<void>, change: (tx: Tx) => Promise<T>): Promise<{ value: T; committed: boolean }> {
+    if (!(await this.inUserTx())) {
+      return { value: await this.transaction(async (tx) => { await check(tx); return change(tx) }), committed: true }
+    }
+    return this.lock(async () => {
+      const tx: Tx = {
+        exec: (s, p) => this.execRaw(s, p ?? []),
+        query: (s, p) => this.queryRaw(s, p ?? [], 64),
+        insertMany: (ref, cols, rows) => this.insertManyRaw(ref, cols, rows),
+      }
+      const own = this.dialect === 'postgres' || this.dialect === 'sqlite' || this.dialect === 'duckdb'
+      if (this.manual && own && !this.txOpen) {
+        await this.execRaw('BEGIN', [])
+        this.txOpen = true
+      }
+      const sp = savepoint(this.dialect)
+      const undo = async () => {
+        if (!sp) return
+        await this.execRaw(sp.undo, []).catch(() => undefined)
+        if (sp.release) await this.execRaw(sp.release, []).catch(() => undefined)
+      }
+      // PostgreSQL: a failed read would abort the user's transaction too. SQL Server: the first read opens the transaction SAVE needs
+      const late = this.dialect === 'mssql'
+      if (sp && !late) await this.execRaw(sp.set, [])
+      try {
+        await check(tx)
+      } catch (e) {
+        if (!late) await undo()
+        throw e
+      }
+      if (sp && late) await this.execRaw(sp.set, [])
+      try {
+        const value = await change(tx)
+        if (sp?.release) await this.execRaw(sp.release, [])
+        return { value, committed: false }
+      } catch (e) {
+        await undo()
+        throw e
+      }
+    })
+  }
+
+  private async inUserTx(): Promise<boolean> {
+    if (this.manual) return true
+    if (this.dialect === 'mssql') {
+      // 2 = IMPLICIT_TRANSACTIONS
+      const r = (await this.query('SELECT @@TRANCOUNT, @@OPTIONS & 2')).rows[0]
+      return Number(r?.[0]) > 0 || Number(r?.[1]) > 0
+    }
+    return this.userTx !== false
+  }
+}
+
+/** SAVEPOINT syntax per DB (DuckDB has none) */
+function savepoint(d: Dialect): { set: string; undo: string; release: string } | null {
+  if (d === 'duckdb') return null
+  if (d === 'mssql') return { set: 'SAVE TRANSACTION dboard_edit', undo: 'ROLLBACK TRANSACTION dboard_edit', release: '' }
+  return { set: 'SAVEPOINT dboard_edit', undo: 'ROLLBACK TO SAVEPOINT dboard_edit', release: d === 'oracle' ? '' : 'RELEASE SAVEPOINT dboard_edit' }
 }
 
 export interface MetaOptions {
