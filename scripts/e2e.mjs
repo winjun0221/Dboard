@@ -1,6 +1,6 @@
 // Launches the real app and checks the main flows end to end
 // Usage: npm run e2e (screenshots go to E2E_OUT); DBOARD_E2E_SERVERS=1 also tests the Docker servers from npm run test:db, =only tests nothing else
-// DBOARD_E2E_PART=1 and =2 are the halves of the local checks
+// DBOARD_E2E_PART=1, =2 and =3 (query builder, dashboards) are the parts of the local checks
 // =only:sql, only:more, only:nosql and only:ssh are parts of it that can run at the same time (each with its own E2E_OUT)
 import { _electron as electron } from 'playwright-core'
 import { spawn } from 'node:child_process'
@@ -196,7 +196,7 @@ try {
   await win.locator('.tree-row[data-key^="d:"]', { hasText: 'main' }).click()
   await win.locator('.tree-row[data-key^="f:"][data-key$=":table"]').click()
   await win.waitForSelector('.tree-row[data-key^="t:"]')
-  if (PART === '2') {
+  if (PART === '2' || PART === '3') {
     // What part 1 leaves behind for the checks below
     sql("CREATE TABLE tx_test (v TEXT)")
     sql("INSERT INTO tx_test VALUES ('a')")
@@ -1009,6 +1009,44 @@ try {
     await win.locator('.tab-pane:visible .filter-box input').fill('')
     await win.locator('.tab-pane:visible .filter-box input').press('Enter')
   }
+  const builderAndDashboards = async () => {
+    await menu(win.locator('.tree-row', { hasText: /^orders$/ }).first(), '쿼리 빌더로 열기')
+    const qb = win.locator('.tab-pane:visible .qb-view')
+    await qb.waitFor()
+    check('query builder opens with the table', await until(async () => (await qb.locator('.qb-box').count()) === 1 && (await qb.locator('.qb-col').count()) >= 5))
+    await qb.locator('.qb-bar button', { hasText: '표 추가' }).click()
+    await win.locator('.ctx-menu .menu-item', { hasText: /^customers$/ }).click()
+    check('query builder: foreign key auto join', await until(async () => (await qb.locator('.qb-box').count()) === 2 && (await qb.locator('.qb-bottom .seg button', { hasText: '조인 (1)' }).count()) === 1))
+    await qb.locator('.qb-box', { hasText: 'customers' }).locator('.qb-col', { hasText: /^name/ }).locator('input').check()
+    await qb.locator('.qb-box', { hasText: 'orders' }).locator('.qb-col', { hasText: /^total/ }).locator('input').check()
+    await qb.locator('.qb-panel select[aria-label="집계"]').nth(1).selectOption('SUM')
+    await qb.locator('.qb-panel select[aria-label="정렬"]').nth(1).selectOption('DESC')
+    await qb.locator('.qb-bottom .seg button', { hasText: 'SQL' }).click()
+    const qbSql = await qb.locator('.qb-sql pre').innerText()
+    check('query builder: SQL', /JOIN "main"\."customers" "c" ON "o"\."customer_id" = "c"\."id"|JOIN "main"\."customers" "c" ON "c"\."id" = "o"\."customer_id"/.test(qbSql) && qbSql.includes('SUM("o"."total")') && qbSql.includes('GROUP BY "c"."name"'), qbSql.replace(/\n/g, ' '))
+    await qb.locator('.qb-bar button', { hasText: '실행' }).click()
+    const custCount = sql('SELECT COUNT(DISTINCT customer_id) AS n FROM orders')[0].n
+    check('query builder: run shows grouped rows', await until(async () => (await qb.locator('.qb-result .g-row').count()) === Math.min(custCount, 200), 10000), String(await qb.locator('.qb-result .g-row').count()))
+    await shot(win, '46-query-builder.png')
+
+    await qb.locator('.qb-result .result-bar button', { hasText: '차트' }).click()
+    check('chart: bars drawn', await until(async () => (await qb.locator('.chart-box svg path').count()) === Math.min(custCount, 200)))
+    await qb.locator('.chart-bar .seg button', { hasText: '원' }).click()
+    check('chart: pie with Other', await until(async () => (await qb.locator('.chart-box svg path').count()) === Math.min(custCount, 8) && (await qb.locator('.chart-legend > span').count()) === Math.min(custCount, 8)))
+    await shot(win, '47-chart.png')
+    const chartPng = path.join(out, 'chart.png')
+    await nextDialog('save', chartPng)
+    await qb.locator('.chart-bar button', { hasText: 'PNG' }).click()
+    check('chart: save PNG', await until(() => fs.existsSync(chartPng) && fs.readFileSync(chartPng).subarray(1, 4).toString() === 'PNG'))
+    await dashboards(win, qb)
+    await win.locator('.tab', { hasText: '쿼리 빌더' }).click()
+    await win.keyboard.press('Control+w')
+  }
+  if (PART === '3') {
+    await builderAndDashboards()
+    check('no page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
+    throw DONE
+  }
   if (PART === '1') {
     check('no page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
     throw DONE
@@ -1119,35 +1157,7 @@ try {
   }
 
   {
-    await menu(win.locator('.tree-row', { hasText: /^orders$/ }).first(), '쿼리 빌더로 열기')
-    const qb = win.locator('.tab-pane:visible .qb-view')
-    await qb.waitFor()
-    check('query builder opens with the table', await until(async () => (await qb.locator('.qb-box').count()) === 1 && (await qb.locator('.qb-col').count()) >= 5))
-    await qb.locator('.qb-bar button', { hasText: '표 추가' }).click()
-    await win.locator('.ctx-menu .menu-item', { hasText: /^customers$/ }).click()
-    check('query builder: foreign key auto join', await until(async () => (await qb.locator('.qb-box').count()) === 2 && (await qb.locator('.qb-bottom .seg button', { hasText: '조인 (1)' }).count()) === 1))
-    await qb.locator('.qb-box', { hasText: 'customers' }).locator('.qb-col', { hasText: /^name/ }).locator('input').check()
-    await qb.locator('.qb-box', { hasText: 'orders' }).locator('.qb-col', { hasText: /^total/ }).locator('input').check()
-    await qb.locator('.qb-panel select[aria-label="집계"]').nth(1).selectOption('SUM')
-    await qb.locator('.qb-panel select[aria-label="정렬"]').nth(1).selectOption('DESC')
-    await qb.locator('.qb-bottom .seg button', { hasText: 'SQL' }).click()
-    const qbSql = await qb.locator('.qb-sql pre').innerText()
-    check('query builder: SQL', /JOIN "main"\."customers" "c" ON "o"\."customer_id" = "c"\."id"|JOIN "main"\."customers" "c" ON "c"\."id" = "o"\."customer_id"/.test(qbSql) && qbSql.includes('SUM("o"."total")') && qbSql.includes('GROUP BY "c"."name"'), qbSql.replace(/\n/g, ' '))
-    await qb.locator('.qb-bar button', { hasText: '실행' }).click()
-    const custCount = sql('SELECT COUNT(DISTINCT customer_id) AS n FROM orders')[0].n
-    check('query builder: run shows grouped rows', await until(async () => (await qb.locator('.qb-result .g-row').count()) === Math.min(custCount, 200), 10000), String(await qb.locator('.qb-result .g-row').count()))
-    await shot(win, '46-query-builder.png')
-
-    await qb.locator('.qb-result .result-bar button', { hasText: '차트' }).click()
-    check('chart: bars drawn', await until(async () => (await qb.locator('.chart-box svg path').count()) === Math.min(custCount, 200)))
-    await qb.locator('.chart-bar .seg button', { hasText: '원' }).click()
-    check('chart: pie with Other', await until(async () => (await qb.locator('.chart-box svg path').count()) === Math.min(custCount, 8) && (await qb.locator('.chart-legend > span').count()) === Math.min(custCount, 8)))
-    await shot(win, '47-chart.png')
-    const chartPng = path.join(out, 'chart.png')
-    await nextDialog('save', chartPng)
-    await qb.locator('.chart-bar button', { hasText: 'PNG' }).click()
-    check('chart: save PNG', await until(() => fs.existsSync(chartPng) && fs.readFileSync(chartPng).subarray(1, 4).toString() === 'PNG'))
-    await win.keyboard.press('Control+w')
+    if (PART !== '2') await builderAndDashboards()
 
     const before = sql('SELECT COUNT(*) AS n FROM customers')[0].n
     const emailsBefore = sql('SELECT COUNT(DISTINCT email) AS e FROM customers')[0].e
@@ -1480,7 +1490,7 @@ try {
 } finally {
   await app.close().catch(() => {})
 }
-if (!SERVERS.startsWith('only') && PART !== '1') await closedApp().catch((e) => check('background schedule: run', false, String(e)))
+if (!SERVERS.startsWith('only') && (PART === '' || PART === '2')) await closedApp().catch((e) => check('background schedule: run', false, String(e)))
 
 /** The app is closed: what happens when Windows starts it for a schedule */
 async function closedApp() {
@@ -1517,6 +1527,122 @@ async function closedApp() {
   } finally {
     await bg.close().catch(() => {})
   }
+}
+
+/** Starts from a chart of a query builder result */
+async function dashboards(win, qb) {
+  const dlg = win.locator('.dialog')
+  const submit = async () => {
+    await dlg.last().locator('button[type=submit]').click()
+    await until(async () => (await dlg.count()) === 0)
+  }
+  const dv = win.locator('.dash-view:visible')
+  const tile = (name) => dv.locator('.dash-tile', { hasText: name })
+  const order = () => dv.locator('.dash-head b').allInnerTexts()
+  const saved = () => JSON.parse(fs.readFileSync(path.join(userData, 'dashboards.json'), 'utf8')).dashboards
+  const write = async (q) => {
+    await win.locator('.tile-sql .cm-content').click()
+    await win.keyboard.press('Control+a')
+    await win.keyboard.insertText(q)
+  }
+
+  await qb.locator('.chart-bar button', { hasText: '대시보드에 추가' }).click()
+  await dlg.locator('.field', { hasText: '차트 제목' }).locator('input').fill('고객별 합계')
+  await dlg.locator('.field', { hasText: '새 대시보드 이름' }).locator('input').fill('매출 현황')
+  await submit()
+  check('dashboard: added from a chart and opened', await until(async () => (await win.locator('.tab.dash.on', { hasText: '매출 현황' }).count()) === 1 && (await tile('고객별 합계').locator('svg[role=img] path').count()) === 8))
+  check('dashboard: keeps the chart kind and columns', saved()[0].tiles[0].chart.kind === 'pie' && saved()[0].tiles[0].chart.ys.length === 1, JSON.stringify(saved()[0].tiles[0].chart))
+
+  await dv.locator('.dash-bar button', { hasText: '차트 추가' }).click()
+  await dlg.locator('.field', { hasText: '제목' }).locator('input').fill('주문 수')
+  await write('DELETE FROM orders')
+  await dlg.locator('.tile-target button', { hasText: '실행' }).click()
+  check('dashboard: a changing statement is refused', await until(async () => (await dlg.locator('.banner.error').innerText().catch(() => '')).includes('조회하는 문장만')) && sql('SELECT COUNT(*) AS n FROM orders')[0].n > 0)
+  await write('SELECT COUNT(*) AS 주문 FROM ')
+  await win.keyboard.type('ord', { delay: 40 })
+  await win.locator('.cm-tooltip-autocomplete li', { hasText: 'orders' }).first().waitFor()
+  await win.keyboard.press('Escape')
+  check('dialog: Esc closes only the completion list', await until(async () => (await win.locator('.cm-tooltip-autocomplete').count()) === 0) && (await dlg.count()) === 1)
+  await win.keyboard.type('ers')
+  await win.keyboard.press('Control+Enter')
+  await dlg.locator('.tile-preview .seg button', { hasText: '숫자' }).click()
+  const orders = sql('SELECT COUNT(*) AS n FROM orders')[0].n
+  check('dashboard: number preview', await until(async () => (await dlg.locator('.chart-number b').innerText().catch(() => '')) === orders.toLocaleString()))
+  await shot(win, '56-dashboard-dialog.png')
+  await submit()
+  check('dashboard: number tile', await until(async () => (await tile('주문 수').locator('.chart-number b').innerText().catch(() => '')) === orders.toLocaleString()))
+
+  for (const [name, q, kind] of [['상태별 주문', 'SELECT status, COUNT(*) AS n FROM orders GROUP BY status', '막대'], ['최근 주문', 'SELECT id, status, total FROM orders ORDER BY id DESC LIMIT 20', '표']]) {
+    await dv.locator('.dash-bar button', { hasText: '차트 추가' }).click()
+    await dlg.locator('.field', { hasText: '제목' }).locator('input').fill(name)
+    await write(q)
+    await win.keyboard.press('Control+Enter')
+    await dlg.locator('.tile-preview .chart-bar').waitFor()
+    await dlg.locator('.tile-preview .seg button', { hasText: kind }).click()
+    await submit()
+  }
+  check('dashboard: bar and table tiles', await until(async () => (await tile('상태별 주문').locator('svg[role=img] path').count()) === 4 && (await tile('상태별 주문').locator('svg[role=img] text', { hasText: /^[a-z]+$/ }).count()) === 4 && (await tile('최근 주문').locator('tbody tr').count()) === 20))
+
+  // Move and resize
+  await tile('주문 수').locator('.dash-head').dragTo(tile('고객별 합계').locator('.dash-head'), { targetPosition: { x: 20, y: 10 } })
+  check('dashboard: drag to move', await until(async () => (await order())[0] === '주문 수' && saved()[0].tiles[0].title === '주문 수'), String(await order()))
+  const grip = await tile('상태별 주문').locator('.dash-size').boundingBox()
+  await win.mouse.move(grip.x + 8, grip.y + 8)
+  await win.mouse.down()
+  await win.mouse.move(grip.x - 200, grip.y - 40, { steps: 5 })
+  await win.mouse.up()
+  const size = () => saved()[0].tiles.find((x) => x.title === '상태별 주문')
+  check('dashboard: drag to resize', await until(() => size().w < 6 && size().h === 6), JSON.stringify([size().w, size().h]))
+  await tile('주문 수').locator('.dash-size').press('ArrowDown')
+  check('dashboard: resize by keyboard', await until(() => saved()[0].tiles[0].h === 5))
+  await shot(win, '57-dashboard.png')
+  await win.emulateMedia({ colorScheme: 'dark' })
+  await shot(win, '58-dashboard-dark.png')
+  await win.emulateMedia({ colorScheme: null })
+
+  // By hand, then by itself every 10 s
+  const count = () => tile('주문 수').locator('.chart-number b').innerText()
+  sql("INSERT INTO orders (customer_id, status, total, ordered_at) SELECT customer_id, status, total, ordered_at FROM orders LIMIT 1")
+  await dv.locator('.dash-bar button', { hasText: '새로고침' }).click()
+  check('dashboard: refresh', await until(async () => (await count()) === (orders + 1).toLocaleString()))
+  await dv.locator('select[aria-label="자동 새로 고침"]').selectOption('10')
+  sql('DELETE FROM orders WHERE id = (SELECT MAX(id) FROM orders)')
+  check('dashboard: refreshes by itself', await until(async () => (await count()) === orders.toLocaleString(), 15000))
+  await dv.locator('select[aria-label="자동 새로 고침"]').selectOption('0')
+
+  // A failing query keeps the others going, and says why
+  await tile('최근 주문').locator('button[title="차트 메뉴"]').click()
+  await win.locator('.ctx-menu .menu-item', { hasText: '고치기…' }).click()
+  await dlg.locator('.tile-preview tbody tr').first().waitFor()
+  await write('SELECT * FROM no_such_table')
+  await submit()
+  check('dashboard: error in one tile only', await until(async () => (await tile('최근 주문').locator('.dash-error').innerText().catch(() => '')).includes('no_such_table')) && (await count()) === orders.toLocaleString())
+  await tile('최근 주문').click({ button: 'right', position: { x: 60, y: 60 } })
+  await win.locator('.ctx-menu .menu-item', { hasText: '빼기' }).click()
+  check('dashboard: tile removed', await until(() => saved()[0].tiles.length === 3))
+
+  await win.keyboard.press('Control+w')
+  await win.locator('.titlebar .menu-btn, .titlebar button', { hasText: '보기' }).first().click()
+  await win.locator('.ctx-menu .menu-item', { hasText: '매출 현황' }).click()
+  check('dashboard: opened again from the menu', await until(async () => (await dv.locator('.dash-tile').count()) === 3 && (await count().catch(() => '')) === orders.toLocaleString()))
+
+  // From a SQL editor result into the existing one
+  await win.keyboard.press('Control+]')
+  const ed = win.locator('.tab-pane:visible .editor-tab')
+  await ed.locator('.cm-content').click()
+  await win.keyboard.insertText('SELECT city, COUNT(*) AS n FROM customers GROUP BY city')
+  await win.keyboard.press('Control+Enter')
+  await ed.locator('.result-bar button', { hasText: '차트' }).click()
+  await ed.locator('.chart-bar button', { hasText: '대시보드에 추가' }).click()
+  check('dashboard: suggests the open one and the table name', (await dlg.locator('select').locator('option:checked').innerText()) === '매출 현황' && (await dlg.locator('.field', { hasText: '차트 제목' }).locator('input').inputValue()) === 'customers')
+  await dlg.locator('.check input').uncheck()
+  await submit()
+  check('dashboard: added from the SQL editor', await until(() => saved()[0].tiles.length === 4 && saved()[0].tiles[3].chart.x === 'city'), JSON.stringify(saved()[0].tiles[3]))
+  await win.keyboard.press('Control+w')
+  await win.locator('.tab.dash').click()
+  await dv.locator('.dash-bar button', { hasText: '지우기' }).click()
+  await submit()
+  check('dashboard: deleted with its tab', await until(async () => saved().length === 0 && (await win.locator('.tab.dash').count()) === 0))
 }
 
 /** Edit, add and delete in a Redis key / MongoDB collection, then the explorer menus */

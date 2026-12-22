@@ -19,6 +19,7 @@ export class SqliteSession extends Session {
   readonly dialect = 'sqlite' as const
   private engine: SqliteEngine | null = null
   private worker: Worker | null = null
+  private readOnly = false
   private pending = new Map<number, Pending>()
   private seq = 0
 
@@ -108,9 +109,16 @@ export class SqliteSession extends Session {
     if (!w) return
     this.worker = null
     this.failAll(new Error(t('취소했어요')))
-    await w.terminate()
+    // A thread inside one long step (an aggregate, a sort) only ends after it, and node:sqlite has no interrupt: go on without it
+    await Promise.race([w.terminate(), new Promise((r) => setTimeout(r, 1000))])
     this.connectionReplaced()
     await this.startWorker()
+    if (this.readOnly) await this.applyReadOnly()
+  }
+
+  async applyReadOnly() {
+    this.readOnly = true
+    await this.call('exec', ['PRAGMA query_only = ON', []])
   }
 
   async close(): Promise<void> {

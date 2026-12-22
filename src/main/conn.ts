@@ -239,7 +239,7 @@ export class Manager {
   }
 
   /** Editor tab connection: on DB change use USE if possible, otherwise reopen; schema via search_path */
-  async editorSession(connId: string, tabKey: string, db: string, schema: string): Promise<Session> {
+  async editorSession(connId: string, tabKey: string, db: string, schema: string, readOnly = false): Promise<Session> {
     const live = this.get(connId)
     const want = db || live.defaultDb
     let e = this.editors.get(tabKey)
@@ -277,6 +277,7 @@ export class Manager {
     const p = (async () => {
       const s = await live.open(want)
       try {
+        if (readOnly) await s.applyReadOnly()
         if (want && live.mod.dialect !== 'postgres') await s.useDatabase(want)
         if (schema) await s.setSchema(schema)
       } catch (err) {

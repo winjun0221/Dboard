@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  Database, Eye, FileCode2, History, PanelLeftClose, PanelLeftOpen, Plus, SquareTerminal, Table2, X, Network, Blocks, ListChecks } from 'lucide-react'
+  Database, Eye, FileCode2, History, PanelLeftClose, PanelLeftOpen, Plus, SquareTerminal, Table2, X, Network, Blocks, LayoutDashboard, ListChecks } from 'lucide-react'
 import { resolveLang, setLang, getLang, t } from './i18n'
 import { api, errorText, useSettings } from './api'
 import { UiProvider, useUi } from './ui'
@@ -19,6 +19,7 @@ import { EditorTabView } from './views/EditorTab'
 import { TableTabView } from './views/TableTab'
 import { ErView } from './views/ErView'
 import { QueryBuilderView } from './views/QueryBuilderView'
+import { DashboardView } from './views/DashboardView'
 import { Welcome } from './views/Welcome'
 import { SettingsDialog } from './dialogs/SettingsDialog'
 import { displayName } from '../../shared/dialect'
@@ -45,7 +46,7 @@ export default function App() {
 export function tabTitle(tab: Tab): string {
   if (tab.kind === 'er') return t('ER: {name}', { name: tab.focus ?? (tab.schema || tab.db) })
   if (tab.kind === 'qb') return t('쿼리 빌더: {name}', { name: tab.model?.tables[0]?.ref.table ?? (tab.schema || tab.db) })
-  return tab.kind === 'editor' ? tab.title : tab.newTable ? t('새 표') : displayName(tab.ref)
+  return tab.kind === 'editor' || tab.kind === 'dash' ? tab.title : tab.newTable ? t('새 표') : displayName(tab.ref)
 }
 
 const SIDE_KEY = 'dboard.side.hidden'
@@ -191,7 +192,7 @@ function Shell() {
             {sideHidden && <button className="tab-side" title={t('옆 칸 보이기 (Ctrl+B)')} onClick={toggleSide}><PanelLeftOpen /></button>}
             {ws.tabs.map((tab) => {
               const c = ws.conn(tab.connId)
-              const Icon = tab.kind === 'editor' ? SquareTerminal : tab.kind === 'er' ? Network : tab.kind === 'qb' ? Blocks : tab.objKind === 'view' ? Eye : Table2
+              const Icon = tab.kind === 'editor' ? SquareTerminal : tab.kind === 'er' ? Network : tab.kind === 'qb' ? Blocks : tab.kind === 'dash' ? LayoutDashboard : tab.objKind === 'view' ? Eye : Table2
               const on = ws.active === tab.id
               // Connection color; red for production DBs without one
               const tint = c?.color || (c?.production ? '#e5484d' : '')
@@ -216,7 +217,7 @@ function Shell() {
                     { label: t('닫기'), icon: X, hint: 'Ctrl+W', onClick: () => void ws.closeTab(tab.id) },
                     { label: t('다른 탭 모두 닫기'), onClick: () => ws.closeOthers(tab.id) },
                   ])}
-                  title={`${tabTitle(tab)} — ${c?.name ?? ''}`}
+                  title={c ? `${tabTitle(tab)} — ${c.name}` : tabTitle(tab)}
                   style={tint ? { ['--tint' as string]: tint } : undefined}
                 >
                   <Icon />
@@ -233,7 +234,7 @@ function Shell() {
             {showWelcome ? <Welcome actions={actions} /> : null}
             {ws.tabs.map((tab) => (
               <div key={tab.id} className="tab-pane" style={{ display: ws.active === tab.id ? 'flex' : 'none' }}>
-                {tab.kind === 'editor' ? <EditorTabView tab={tab} /> : tab.kind === 'er' ? <ErView tab={tab} active={ws.active === tab.id} /> : tab.kind === 'qb' ? <QueryBuilderView tab={tab} /> : <TableTabView tab={tab} active={ws.active === tab.id} />}
+                {tab.kind === 'editor' ? <EditorTabView tab={tab} /> : tab.kind === 'er' ? <ErView tab={tab} active={ws.active === tab.id} /> : tab.kind === 'qb' ? <QueryBuilderView tab={tab} /> : tab.kind === 'dash' ? <DashboardView tab={tab} active={ws.active === tab.id} /> : <TableTabView tab={tab} active={ws.active === tab.id} />}
               </div>
             ))}
           </div>

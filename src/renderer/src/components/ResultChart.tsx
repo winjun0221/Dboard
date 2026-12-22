@@ -2,36 +2,17 @@
 // Colors are an ordered categorical palette (8 colors passing color-blind and lightness checks, styles.css --series-1..8) in column order, up to 8 with no reuse
 // Multiple series get a legend, hover shows a value tooltip, and a button returns to the table, so color is not the only cue
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { BarChart3, ChartLine, ChartPie, ChartScatter, Download } from 'lucide-react'
+import { BarChart3, ChartLine, ChartPie, ChartScatter, Download, Hash, LayoutDashboard, Table2 } from 'lucide-react'
+import { cellNumber as num, CHART_ROWS as MAX_ROWS, columnKeys, MAX_SERIES, newChart, numericColumns, pickColumns, type ChartConfig } from '../../../shared/dashboard'
 import { isBin, type Cell, type ResultColumn } from '../../../shared/types'
 import { api, errorText } from '../api'
 import { useUi } from '../ui'
 import { t } from '../i18n'
 
-export type ChartKind = 'bar' | 'line' | 'pie' | 'scatter'
-const MAX_ROWS = 500
-const MAX_SERIES = 8
 const MAX_SLICES = 8
+const TABLE_ROWS = 200
 
-const num = (v: Cell): number | null => {
-  if (v === null || isBin(v) || typeof v === 'boolean') return null
-  const n = typeof v === 'number' ? v : Number(String(v).trim())
-  return Number.isFinite(n) && String(v).trim() !== '' ? n : null
-}
 const label = (v: Cell) => (v === null ? 'NULL' : isBin(v) ? '0x…' : String(v))
-
-export function numericColumns(rows: Cell[][], n: number): boolean[] {
-  return Array.from({ length: n }, (_, c) => {
-    let have = 0
-    let ok = 0
-    for (const r of rows.slice(0, MAX_ROWS)) {
-      if (r[c] === null) continue
-      have++
-      if (num(r[c]) !== null) ok++
-    }
-    return have > 0 && ok / have >= 0.9
-  })
-}
 
 export function niceTicks(lo: number, hi: number, count = 5): number[] {
   if (lo === hi) {
@@ -49,41 +30,54 @@ export function niceTicks(lo: number, hi: number, count = 5): number[] {
 
 const fmt = (n: number) => (Math.abs(n) >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M' : Math.abs(n) >= 1e4 ? (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k' : n.toLocaleString(undefined, { maximumFractionDigits: 2 }))
 const short = (s: string, n = 14) => (s.length > n ? s.slice(0, n - 1) + '…' : s)
+/** Rough width at 11px; Hangul and CJK are about twice as wide */
+const labelWidth = (s: string) => [...s].reduce((w, c) => w + (c > '\u1100' ? 11 : 6.3), 0)
 const color = (i: number) => `var(--series-${(i % MAX_SERIES) + 1})`
 
-export function ResultChart({ columns, rows, name }: { columns: ResultColumn[]; rows: Cell[][]; name: string }) {
+export function ResultChart({ columns, rows, name, chart, onChart, onAdd, bare }: {
+  columns: ResultColumn[]
+  rows: Cell[][]
+  name: string
+  /** Dashboard tile: settings kept by the caller, with the number and table forms too */
+  chart?: ChartConfig
+  onChart?: (c: ChartConfig) => void
+  /** "Add to dashboard" with the current settings */
+  onAdd?: (c: ChartConfig) => void
+  /** Without the toolbar */
+  bare?: boolean
+}) {
   const ui = useUi()
   const box = useRef<HTMLDivElement>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const [size, setSize] = useState({ w: 800, h: 360 })
   const numeric = useMemo(() => numericColumns(rows, columns.length), [rows, columns.length])
-  // Initial pick: x = first non-numeric column (else first column), y = remaining numeric columns (up to 8)
-  const firstX = Math.max(0, numeric.findIndex((n) => !n))
-  const [kind, setKind] = useState<ChartKind>('bar')
-  const [x, setX] = useState(firstX)
-  const [ys, setYs] = useState<number[]>(() => numeric.map((n, i) => (n && i !== firstX ? i : -1)).filter((i) => i >= 0).slice(0, MAX_SERIES))
+  const keys = useMemo(() => columnKeys(columns), [columns])
+  const [own, setOwn] = useState<ChartConfig>(() => newChart())
+  const cfg = chart ?? own
+  const kind = cfg.kind
+  const change = (p: Partial<ChartConfig>) => (onChart ?? setOwn)({ ...cfg, ...p })
+  const { x, ys: series } = useMemo(() => pickColumns(keys, numeric, cfg), [keys, numeric, cfg])
   const [hover, setHover] = useState<{ i: number; left: number; top: number } | null>(null)
 
   useEffect(() => {
     const el = box.current
     if (!el) return
-    const ro = new ResizeObserver(() => setSize({ w: Math.max(320, el.clientWidth), h: Math.max(220, el.clientHeight) }))
+    const ro = new ResizeObserver(() => setSize({ w: Math.max(bare ? 140 : 320, el.clientWidth), h: Math.max(bare ? 60 : 220, el.clientHeight) }))
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [bare, kind])
 
   const data = rows.slice(0, MAX_ROWS)
-  const series = ys.filter((i) => i < columns.length && i !== x)
   const cats = data.map((r) => label(r[x]))
   const W = size.w
   const H = size.h
-  const pad = { l: 56, r: 16, t: 12, b: 40 }
+  const pad = bare ? { l: 46, r: 12, t: 10, b: 26 } : { l: 56, r: 16, t: 12, b: 40 }
   const pw = W - pad.l - pad.r
   const ph = H - pad.t - pad.b
   const values = series.flatMap((s) => data.map((r) => num(r[s]))).filter((v): v is number => v !== null)
   const lo = Math.min(0, ...values)
   const hi = Math.max(0, ...values)
-  const ticks = niceTicks(lo, hi)
+  const ticks = niceTicks(lo, hi, Math.max(2, Math.min(5, Math.floor(ph / 28))))
   const y0 = ticks[0]
   const y1 = ticks[ticks.length - 1]
   const yAt = (v: number) => pad.t + ph - ((v - y0) / (y1 - y0 || 1)) * ph
@@ -93,7 +87,8 @@ export function ResultChart({ columns, rows, name }: { columns: ResultColumn[]; 
   const xAtNum = (v: number) => pad.l + ((v - xt[0]) / (xt[xt.length - 1] - xt[0] || 1)) * pw
   const band = pw / Math.max(1, data.length)
   const xAt = (i: number) => pad.l + band * i + band / 2
-  const labelEvery = Math.max(1, Math.ceil(data.length / Math.max(1, Math.floor(pw / 80))))
+  // As many labels as fit without touching
+  const labelEvery = Math.max(1, Math.ceil((cats.reduce((w, c) => Math.max(w, labelWidth(short(c))), 0) + 8) / band))
 
   const savePng = async () => {
     const svg = svgRef.current
@@ -126,7 +121,7 @@ export function ResultChart({ columns, rows, name }: { columns: ResultColumn[]; 
     }
   }
 
-  const toggleY = (i: number) => setYs((cur) => (cur.includes(i) ? cur.filter((v) => v !== i) : [...cur, i].slice(-MAX_SERIES)))
+  const toggleY = (i: number) => change({ ys: (series.includes(i) ? series.filter((v) => v !== i) : [...series, i].slice(-MAX_SERIES)).map((v) => keys[v]) })
 
   // Pie: first series sorted descending, from the 9th slice on grouped as "Other"
   const pie = useMemo(() => {
@@ -160,33 +155,40 @@ export function ResultChart({ columns, rows, name }: { columns: ResultColumn[]; 
   }
 
   const legend = kind === 'pie' ? pie.map((p, i) => ({ name: p.name, i })) : series.map((s, i) => ({ name: columns[s].name, i }))
+  const drawn = kind !== 'number' && kind !== 'table'
+  const kinds = [
+    ['bar', BarChart3, t('막대')], ['line', ChartLine, t('선')], ['pie', ChartPie, t('원')], ['scatter', ChartScatter, t('점')],
+    ...(chart ? [['number', Hash, t('숫자|view')], ['table', Table2, t('표|view')]] as const : []),
+  ] as const
   const empty = !series.length ? t('숫자 열을 하나 이상 골라 주세요') : !values.length ? t('그릴 숫자가 없어요') : ''
 
   return (
     <div className="chart-view">
-      <div className="chart-bar toolbar">
+      {!bare && <div className="chart-bar toolbar">
         <div className="seg" role="tablist" aria-label={t('차트 종류')}>
-          {([['bar', BarChart3, t('막대')], ['line', ChartLine, t('선')], ['pie', ChartPie, t('원')], ['scatter', ChartScatter, t('점')]] as const).map(([k, Icon, lab]) => (
-            <button key={k} type="button" role="tab" aria-selected={kind === k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}><Icon />{lab}</button>
+          {kinds.map(([k, Icon, lab]) => (
+            <button key={k} type="button" role="tab" aria-selected={kind === k} className={kind === k ? 'on' : ''} onClick={() => change({ kind: k })}><Icon />{lab}</button>
           ))}
         </div>
-        <label className="chart-pick">{kind === 'pie' ? t('이름') : t('가로축')}
-          <select value={x} onChange={(e) => setX(Number(e.target.value))} aria-label={t('가로축 열')}>
+        {drawn && <label className="chart-pick">{kind === 'pie' ? t('이름') : t('가로축')}
+          <select value={x} onChange={(e) => change({ x: keys[Number(e.target.value)], ys: cfg.ys && series.map((i) => keys[i]) })} aria-label={t('가로축 열')}>
             {columns.map((c, i) => <option key={i} value={i}>{c.name}</option>)}
           </select>
-        </label>
-        <span className="chart-ys" aria-label={t('값 열')}>
+        </label>}
+        {kind !== 'table' && <span className="chart-ys" aria-label={t('값 열')}>
           {columns.map((c, i) => numeric[i] && i !== x && (
             <label key={i} className={`chart-y ${series.includes(i) ? 'on' : ''}`}>
               <input type="checkbox" checked={series.includes(i)} onChange={() => toggleY(i)} />
-              {series.includes(i) && kind !== 'pie' && <span className="sw" style={{ background: color(series.indexOf(i)) }} />}{c.name}
+              {series.includes(i) && drawn && kind !== 'pie' && <span className="sw" style={{ background: color(series.indexOf(i)) }} />}{c.name}
             </label>
           ))}
-        </span>
+        </span>}
         <span className="spacer" />
-        {rows.length > MAX_ROWS && <span className="muted small">{t('앞 {n}행만 그려요', { n: MAX_ROWS })}</span>}
-        <button type="button" className="tbtn" onClick={() => void savePng()} disabled={!!empty}><Download />PNG</button>
-      </div>
+        {drawn && rows.length > MAX_ROWS && <span className="muted small">{t('앞 {n}행만 그려요', { n: MAX_ROWS })}</span>}
+        {onAdd && <button type="button" className="tbtn" onClick={() => onAdd({ kind, x: keys[x] ?? '', ys: series.map((i) => keys[i]) })} title={t('이 차트를 대시보드에 넣어 두고 저절로 새로 고치기')}><LayoutDashboard />{t('대시보드에 추가')}</button>}
+        {drawn && <button type="button" className="tbtn" onClick={() => void savePng()} disabled={!!empty}><Download />PNG</button>}
+      </div>}
+      {kind === 'number' ? <NumberView columns={columns} row={rows[0]} ys={series} /> : kind === 'table' ? <TableView columns={columns} rows={rows} numeric={numeric} /> : <>
       {legend.length > 1 && (
         <div className="chart-legend">
           {legend.map((l) => <span key={l.i + l.name}><span className="sw" style={{ background: color(l.i) }} />{l.name}</span>)}
@@ -277,6 +279,37 @@ export function ResultChart({ columns, rows, name }: { columns: ResultColumn[]; 
           </div>
         )}
       </div>
+      </>}
+    </div>
+  )
+}
+
+/** First row as large figures; without a numeric column, its first value as text */
+function NumberView({ columns, row, ys }: { columns: ResultColumn[]; row?: Cell[]; ys: number[] }) {
+  if (!row) return <div className="center-fill muted">{t('결과가 없어요')}</div>
+  const list = (ys.length ? ys : [0]).map((i) => ({ name: columns[i]?.name ?? '', v: num(row[i]), text: label(row[i]) }))
+  return (
+    <div className={`chart-numbers ${list.length > 1 ? 'many' : ''}`}>
+      {list.map((x, i) => (
+        <div key={i} className="chart-number">
+          <b title={x.text}>{x.v === null ? x.text : x.v.toLocaleString(undefined, { maximumFractionDigits: 2 })}</b>
+          <span className="muted">{x.name}</span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function TableView({ columns, rows, numeric }: { columns: ResultColumn[]; rows: Cell[][]; numeric: boolean[] }) {
+  return (
+    <div className="chart-table">
+      <table>
+        <thead><tr>{columns.map((c, i) => <th key={i} className={numeric[i] ? 'num' : ''}>{c.name}</th>)}</tr></thead>
+        <tbody>
+          {rows.slice(0, TABLE_ROWS).map((r, k) => <tr key={k}>{columns.map((_c, i) => <td key={i} className={`${numeric[i] ? 'num' : ''} ${r[i] === null ? 'null' : ''}`}>{short(label(r[i]), 200)}</td>)}</tr>)}
+        </tbody>
+      </table>
+      {rows.length > TABLE_ROWS && <p className="muted small">{t('앞 {n}행만 보여요', { n: TABLE_ROWS })}</p>}
     </div>
   )
 }

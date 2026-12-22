@@ -19,12 +19,13 @@ import { MasterLock } from './master'
 import { entryName, inBackground, SCHEDULED_ARG, schtasks, WinSchedule } from './winsched'
 import { insertFake, previewFake } from './fakedata'
 import { Manager, type Resolved } from './conn'
+import { DashSessions } from './dashboard'
 import { setSqliteWorkerCode } from './drivers/sqlite'
 import { forgetEntraLogins, setBrowserOpener, setTokenVault } from './drivers/mssql-auth'
 import { setSspiBindingPath } from './drivers/sspi'
 import {
   allowFile, checkBool, checkCell, checkChanges, checkResultChanges, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
-  checkFakeSpec, checkTask, checkName, checkNosqlAction, checkNosqlChanges, checkObject, checkOneOf, checkPickedFile, checkRef, checkRowId, checkSecrets, checkSort, checkSql, checkTabKey, checkTemplates, checkText, checkUserAction, validateForConnect,
+  checkFakeSpec, checkTask, checkDashboard, checkName, checkNosqlAction, checkNosqlChanges, checkObject, checkOneOf, checkPickedFile, checkRef, checkRowId, checkSecrets, checkSort, checkSql, checkTabKey, checkTemplates, checkText, checkUserAction, validateForConnect,
 } from './guard'
 import * as dump from './dump'
 import { compareSchemas } from './compare'
@@ -122,6 +123,7 @@ async function syncBackground(verify = false): Promise<void> {
 
 const hostKeys = store.hostKeys()
 const manager = new Manager(hostKeys)
+const dash = new DashSessions(manager)
 
 const DEFAULT_SETTINGS: AppSettings = { theme: 'system', language: 'auto', zoom: 0, autoUpdate: true, maxRows: 500, pageSize: 200, editorFontSize: 13, confirmDangerous: true, queryParams: true, templates: [], autoLockMinutes: 0 }
 
@@ -817,6 +819,10 @@ const handlers: Handlers = {
     store.deleteTask(checkId(id))
     await syncBackground().catch(() => undefined)
   },
+  dashboards: async () => store.dashboards(),
+  saveDashboard: async (d) => store.saveDashboard(checkDashboard(d)),
+  deleteDashboard: async (id) => store.deleteDashboard(checkId(id)),
+  dashQuery: async (tabKey, slot, id, db, schema, sql) => dash.query(checkTabKey(tabKey), checkInt(slot, 0, 7), checkConnId(id), checkName(db), checkName(schema), checkSql(sql)),
   taskBackground: async () => (master.enabled() ? t('마스터 비밀번호를 켜 두면 저장된 비밀번호를 읽을 수 없어서 DBoard가 켜져 있을 때만 실행해요') : backgroundError),
   pickTaskFile: async (name, ext) => {
     const e = checkOneOf(ext, ['csv', 'xlsx', 'json', 'md', 'html', 'xml', 'txt', 'sql'] as const)
@@ -935,6 +941,7 @@ const handlers: Handlers = {
     if (transfers.has(k)) transferCancels.add(k)
     await manager.cancel(k)
     await manager.cancel(k + '-src')
+    await dash.cancel(k)
   },
   commitTx: async (tabKey) => {
     await (await manager.existingEditor(checkTabKey(tabKey)))?.endTransaction(true)
@@ -997,7 +1004,10 @@ const handlers: Handlers = {
     fs.writeFileSync(file, bin ? Buffer.from(v.bin, 'hex') : v === null ? '' : String(v))
     return file
   },
-  closeSession: async (tabKey) => manager.closeEditor(checkTabKey(tabKey)),
+  closeSession: async (tabKey) => {
+    const k = checkTabKey(tabKey)
+    await Promise.all([manager.closeEditor(k), dash.close(k)])
+  },
   history: async (search, limit) => store.history(checkText(search ?? '', 1000), checkInt(limit, 1, 1000)),
   clearHistory: async () => store.clearHistory(),
 

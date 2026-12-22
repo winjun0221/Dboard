@@ -6,7 +6,7 @@ import {
   AlignLeft, CheckCheck, CircleAlert, CircleCheck, CircleCheckBig, Database, FolderTree, GitCommitHorizontal, History, ListTree, LoaderCircle, Lock, Play,
   PlaySquare, Save, ShieldAlert, Square, Undo2, Pin, X, SpellCheck } from 'lucide-react'
 import { dialectOf, type DriverKind, type ExplainResult, type StatementResult, type TableRef } from '../../../shared/types'
-import { bindParams, findParams, firstKeyword, isDangerous, isReadOnlyQuery, splitSql, statementAt, tableNames } from '../../../shared/sql'
+import { bindParams, findParams, firstKeyword, isDangerous, isReadOnlyQuery, splitSql, statementAt, tableNames, referencedTables } from '../../../shared/sql'
 import { spaceOf } from '../../../shared/sqlassist'
 import { defaultPlace, features } from '../../../shared/features'
 import { api, errorText, useCompletion, useDatabases, useExtras, useSchemas } from '../api'
@@ -14,6 +14,7 @@ import { recordTableUse, tableBoosts } from '../tableUse'
 import type { CompletionAssist } from '../components/sqlComplete'
 import { loadText, saveText, setDirty, useWs, type EditorTab } from '../ws'
 import { useUi } from '../ui'
+import { useAddToDashboard } from '../dashboards'
 import { t, tx } from '../i18n'
 import { fmtNum, formatMs } from '../format'
 import { SqlEditor, type NameInfo, type SqlEditorHandle } from '../components/SqlEditor'
@@ -90,6 +91,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     onRows: (i, result) => setRuns((list) => list.map((x, k) => (k === i ? { ...x, result } : x))),
     onUncommitted: () => { if (manual) setPending((n) => n + 1) },
   })
+  const addToDash = useAddToDashboard(conn, tab.db, tab.schema)
   // Redis/MongoDB: no formatting, explain, check, or re-run export
   const sqlDb = features(d).sql
   const dbs = useDatabases(tab.connId, isOn)
@@ -497,6 +499,8 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     }
   }
   const resultTabs = runs.map((r, i) => ({ r, i })).filter((x) => x.r.result?.columns)
+  /** The first table's name, otherwise the start of the query */
+  const dashTitle = (sql: string) => referencedTables(sql, d)[0] ?? sql.replace(/\s+/g, ' ').slice(0, 40)
   const resultLabel = (i: number) => t('결과 {n}', { n: resultTabs.findIndex((x) => x.i === i) + 1 })
   const namedResults = () => [
     ...resultTabs.map(({ r, i }) => ({ label: resultLabel(i), result: r.result! })),
@@ -644,7 +648,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
           ) : typeof view === 'string' && view.startsWith('pin:') && pinned.some((p) => `pin:${p.id}` === view) ? (
             (() => {
               const p = pinned.find((x) => `pin:${x.id}` === view)!
-              return <ResultView key={view} result={p.result} name={conn.name} dialect={d} fetchAll={null} exportAll={null} label={p.label} compareWith={namedResults().filter((x) => x.result !== p.result)} />
+              return <ResultView key={view} result={p.result} name={conn.name} dialect={d} fetchAll={null} exportAll={null} label={p.label} onDash={addToDash(p.sql, p.label)} compareWith={namedResults().filter((x) => x.result !== p.result)} />
             })()
           ) : typeof view !== 'number' || !runs[view]?.result ? (
             <div className="run-log">
@@ -673,6 +677,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
           ) : (
             <ResultView key={view} result={runs[view].result!} name={conn.name} dialect={d} fetchAll={fetchAllFor(view)} exportAll={exportAllFor(view)}
               label={resultLabel(view)}
+              onDash={addToDash(runs[view].sql, dashTitle(runs[view].sql))}
               editing={conn.readOnly !== true && features(d).editRows && runs[view].result!.place !== undefined ? edits.editingFor(view, runs[view].sql, runs[view].result!) : undefined}
               onPin={() => {
                 const r = runs[view as number]

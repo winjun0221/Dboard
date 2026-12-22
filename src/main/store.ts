@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { t } from '../shared/i18n'
 import { isSecretName, needsPassword, type ConnectionConfig, type ConnectionInfo, type HistoryEntry, type SavedTask, type SecretName, type SecretsInput } from '../shared/types'
+import { MAX_DASHBOARDS, type Dashboard } from '../shared/dashboard'
 import type { HostKeys } from './tunnel'
 
 export interface Crypto {
@@ -176,6 +177,24 @@ export class Store {
 
   deleteTask(id: string) {
     this.writeJson('tasks.json', { version: 1, tasks: this.tasks().filter((x) => x.id !== id) })
+  }
+
+  dashboards(): Dashboard[] {
+    const v = this.readJson<{ dashboards?: Dashboard[] }>('dashboards.json', {})
+    return Array.isArray(v.dashboards) ? v.dashboards.filter((x) => x && typeof x.id === 'string' && Array.isArray(x.tiles)) : []
+  }
+
+  saveDashboard(d: Dashboard): Dashboard {
+    const list = this.dashboards()
+    if (d.id && !list.some((x) => x.id === d.id)) throw new Error(t('지워진 대시보드예요'))
+    if (!d.id && list.length >= MAX_DASHBOARDS) throw new Error(t('대시보드가 너무 많아요'))
+    const next = { ...d, id: d.id || crypto.randomUUID() }
+    this.writeJson('dashboards.json', { version: 1, dashboards: d.id ? list.map((x) => (x.id === d.id ? next : x)) : [...list, next] })
+    return next
+  }
+
+  deleteDashboard(id: string) {
+    this.writeJson('dashboards.json', { version: 1, dashboards: this.dashboards().filter((x) => x.id !== id) })
   }
 
   setFolder(ids: string[], folder: string) {

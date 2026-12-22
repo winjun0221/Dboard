@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Database, Eye, FolderTree, Lock, ShieldAlert, SquareTerminal, Table2, Network } from 'lucide-react'
+import { ChevronRight, Database, Eye, FolderTree, LayoutDashboard, Lock, ShieldAlert, SquareTerminal, Table2, Network } from 'lucide-react'
 import { api } from '../api'
 import { useWs } from '../ws'
 import { t } from '../i18n'
@@ -14,7 +14,7 @@ export function StatusBar() {
   const connecting = !!tab && ws.connecting.has(tab.connId)
 
   const crumbs: { icon: typeof Database; text: string }[] = []
-  if (tab && conn) {
+  if (tab && conn && tab.kind !== 'dash') {
     const db = tab.kind === 'table' ? tab.ref.db : tab.db
     const schema = tab.kind === 'table' ? tab.ref.schema : tab.schema
     if (db && conn.driver !== 'sqlite') crumbs.push({ icon: Database, text: db })
@@ -38,6 +38,8 @@ export function StatusBar() {
               </span>
             ))}
           </>
+        ) : tab?.kind === 'dash' ? (
+          <span className="crumb"><LayoutDashboard />{tab.title}</span>
         ) : (
           <span className="crumb muted">{t('열린 탭이 없어요')}</span>
         )}

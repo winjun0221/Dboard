@@ -3,6 +3,7 @@ import type { LangSetting } from './i18n'
 import type { FakeSpec } from './fakedata'
 import type { LintIssue } from './sqllint'
 import type { TaskSchedule } from './schedule'
+import type { Dashboard } from './dashboard'
 
 /** Connection kind. mariadb uses the mysql driver; MySQL/PostgreSQL-compatible DBs (TiDB, CockroachDB, ...) connect as the same kind */
 /** files = folder of CSV/Parquet/JSON/Excel exposed as views in an in-memory DuckDB (dialect duckdb) */
@@ -879,6 +880,11 @@ export interface Api {
   listTasks(): Promise<SavedTask[]>
   saveTask(task: SavedTask): Promise<SavedTask>
   deleteTask(id: string): Promise<void>
+  dashboards(): Promise<Dashboard[]>
+  saveDashboard(d: Dashboard): Promise<Dashboard>
+  deleteDashboard(id: string): Promise<void>
+  /** Runs a tile's query in a read-only session of the dashboard tab (slot = one of a few per place); cancelSql(tabKey) stops all of them, closeSession(tabKey) closes them */
+  dashQuery(tabKey: string, slot: number, connId: string, db: string, schema: string, sql: string): Promise<StatementResult>
   /** Why tasks set to run while the app is closed don't (null = they do) */
   taskBackground(): Promise<string | null>
   /** Run (the UI connects the needed connections first); cancel via tabKey */
@@ -965,7 +971,7 @@ export interface Api {
 export const API_METHODS = [
   'listConnections', 'saveConnection', 'deleteConnection', 'duplicateConnection', 'moveConnection', 'setConnectionFolder', 'exportConnections', 'importConnections', 'testConnection', 'connect',
   'disconnect', 'connectedIds', 'pickDbFile', 'engineStatus', 'installEngine', 'pickKeyFile', 'pickCertFile', 'sshConfigHosts', 'forgetHostKey', 'forgetEntraLogins',
-  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'saveDoc', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'taskBackground', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
+  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'saveDoc', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'dashboards', 'saveDashboard', 'deleteDashboard', 'dashQuery', 'taskBackground', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
   'runSql', 'resultSource', 'applyResultEdits', 'checkSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'schemaForeignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
   'tableData', 'countRows', 'applyChanges', 'nosqlChange', 'nosqlAction', 'nosqlDoc', 'nosqlValue', 'nosqlSaveDoc',
   'saveCsv', 'exportQueryCsv', 'exportTableCsv', 'pickCsv', 'previewCsv', 'importCsv', 'exportDump', 'pickSqlFile', 'runSqlFile',

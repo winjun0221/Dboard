@@ -5,6 +5,7 @@ import { referencedTables } from '../../../shared/sql'
 import { Grid, type GridHandle, type Sel } from './Grid'
 import { RecordView, StatsText, selectionStats } from './GridExtras'
 import { ResultChart } from './ResultChart'
+import type { ChartConfig } from '../../../shared/dashboard'
 import { ResultDiffDialog, type NamedResult } from '../dialogs/ResultDiffDialog'
 import { ValueDialog } from '../dialogs/ValueDialog'
 import { ExportDialog } from '../dialogs/ExportDialog'
@@ -14,11 +15,13 @@ import { t } from '../i18n'
 import { cellCopy, compareCells, fmtNum, formatMs, isNumericType } from '../format'
 import { countPending, type ResultEditing } from '../resultEditing'
 
-export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlite', label, onPin, compareWith, editing }: {
+export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlite', label, onPin, compareWith, editing, onDash }: {
   result: StatementResult
   name: string
   label?: string
   onPin?: () => void
+  /** Adds the chart to a dashboard; missing if the query can't be one */
+  onDash?: (c: ChartConfig) => void
   compareWith?: NamedResult[]
   /** Missing where a result cannot be edited at all (pinned, plan, read-only connection) */
   editing?: ResultEditing
@@ -188,7 +191,7 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
         <button className="tbtn" onClick={doExport} title={t('CSV·엑셀·JSON 등으로 내보내기')}><Download />{t('내보내기')}</button>
       </div>
       {chart ? (
-        <ResultChart columns={columns} rows={order.map((i) => result.rows[i])} name="chart" />
+        <ResultChart columns={columns} rows={order.map((i) => result.rows[i])} name="chart" onAdd={onDash} />
       ) : record ? (
         <RecordView columns={columns} row={recRow} rowCount={rowCount} cell={cell} label={(r) => (r >= base ? '+' : String(r + 1))} cellClass={(r, c) => rowClass(r) || cellClass(r, c)} onRow={(r) => setRecRow(Math.max(0, Math.min(rowCount - 1, r)))} onOpen={openValue} />
       ) : (

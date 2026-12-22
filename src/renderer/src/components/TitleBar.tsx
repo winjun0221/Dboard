@@ -1,7 +1,7 @@
 import { useRef, useState, type MouseEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  AlignLeft, CircleCheckBig, CircleHelp, DatabaseBackup, ExternalLink, ListTree, Undo2, FilePlay, ScrollText, History, Info, Keyboard, LogOut, PanelLeft, Play, PlaySquare, Plus, RefreshCw, Settings, Square, SquareTerminal, X, Database, FolderOpen, Save, Activity, FileCode2, Download, Upload, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users,
+  AlignLeft, CircleCheckBig, CircleHelp, DatabaseBackup, ExternalLink, ListTree, Undo2, FilePlay, ScrollText, History, Info, Keyboard, LogOut, PanelLeft, Play, PlaySquare, Plus, RefreshCw, Settings, Square, SquareTerminal, X, Database, FolderOpen, Save, Activity, FileCode2, Download, Upload, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, LayoutDashboard, Users,
 } from 'lucide-react'
 import { dialectOf, type AppSettings, type DriverKind } from '../../../shared/types'
 import { features } from '../../../shared/features'
@@ -19,6 +19,7 @@ import { SessionsDialog } from '../dialogs/SessionsDialog'
 import { CompareDialog } from '../dialogs/CompareDialog'
 import { TransferDialog } from '../dialogs/TransferDialog'
 import { useServerTools } from './Navigator'
+import { useDashboards, useNewDashboard } from '../dashboards'
 
 type MenuName = 'file' | 'view' | 'sql' | 'help'
 
@@ -35,6 +36,9 @@ export function TitleBar({ actions }: { actions: ShellActions }) {
   openRef.current = open
   const activeTab = ws.tabs.find((x) => x.id === ws.active)
   const activeConn = activeTab ? ws.conn(activeTab.connId) : undefined
+
+  const dashboards = useDashboards()
+  const newDashboard = useNewDashboard()
 
   const setTheme = async (theme: AppSettings['theme']) => {
     try {
@@ -57,7 +61,7 @@ export function TitleBar({ actions }: { actions: ShellActions }) {
     }
   }
 
-  const here = activeTab
+  const here = activeTab && activeTab.kind !== 'dash'
     ? activeTab.kind !== 'table'
       ? { connId: activeTab.connId, db: activeTab.db, schema: activeTab.schema, table: undefined }
       : { connId: activeTab.connId, db: activeTab.ref.db, schema: activeTab.ref.schema, table: activeTab.ref.table }
@@ -123,6 +127,10 @@ export function TitleBar({ actions }: { actions: ShellActions }) {
           { label: t('스크립트'), icon: FileCode2, checked: !actions.sideHidden && ws.panel === 'scripts', onClick: () => { ws.setPanel('scripts'); if (actions.sideHidden) actions.toggleSide() } },
           { label: t('실행 기록'), icon: History, checked: !actions.sideHidden && ws.panel === 'history', onClick: () => { ws.setPanel('history'); if (actions.sideHidden) actions.toggleSide() } },
           { label: actions.sideHidden ? t('옆 칸 보이기') : t('옆 칸 숨기기'), icon: PanelLeft, hint: 'Ctrl+B', onClick: actions.toggleSide },
+          'sep',
+          { section: t('대시보드|list') },
+          ...(dashboards.data ?? []).map((d) => ({ label: d.name, icon: LayoutDashboard, onClick: () => void ws.openDash(d) })),
+          { label: t('새 대시보드…'), icon: Plus, onClick: newDashboard },
           'sep',
           { section: t('테마') },
           { label: t('Windows 설정 따라가기'), checked: ws.settings.theme === 'system', onClick: () => void setTheme('system') },

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { History, Keyboard, Plus, Settings, SquareTerminal } from 'lucide-react'
+import { History, Keyboard, LayoutDashboard, Plus, Settings, SquareTerminal } from 'lucide-react'
 import { DRIVER_KINDS } from '../../../shared/types'
 import { api } from '../api'
 import { useWs } from '../ws'
@@ -9,6 +9,7 @@ import { DRIVER_LABEL, connSummary } from '../format'
 import { DriverBadge } from '../components/DriverBadge'
 import { ShortcutsDialog } from '../dialogs/ShortcutsDialog'
 import type { ShellActions } from '../App'
+import { useDashboards, useNewDashboard } from '../dashboards'
 
 export function Welcome({ actions }: { actions: ShellActions }) {
   const ws = useWs()
@@ -17,9 +18,12 @@ export function Welcome({ actions }: { actions: ShellActions }) {
   const open = async (id: string) => {
     if (await ws.ensureConnected(id)) ws.openEditor(id)
   }
+  const dashboards = useDashboards().data ?? []
+  const newDashboard = useNewDashboard()
   const starts = [
     { key: 'new-conn', icon: Plus, label: t('새 연결'), hint: '', onClick: () => ws.editConnection() },
     { key: 'new-sql', icon: SquareTerminal, label: t('새 SQL 편집기'), hint: 'Ctrl+]', onClick: actions.newEditor },
+    { key: 'new-dash', icon: LayoutDashboard, label: t('새 대시보드'), hint: '', onClick: newDashboard },
     { key: 'history', icon: History, label: t('실행 기록'), hint: '', onClick: () => { ws.setPanel('history'); if (actions.sideHidden) actions.toggleSide() } },
     { key: 'keys', icon: Keyboard, label: t('단축키'), hint: '', onClick: () => ui.open((close) => <ShortcutsDialog onClose={close} />) },
     { key: 'settings', icon: Settings, label: t('설정'), hint: 'Ctrl+,', onClick: () => actions.openSettings() },
@@ -47,6 +51,20 @@ export function Welcome({ actions }: { actions: ShellActions }) {
                 </button>
               ))}
             </div>
+            {dashboards.length > 0 && (
+              <>
+                <h3 className="section-title wl-dash">{t('대시보드|list')}</h3>
+                <div className="wl-list">
+                  {dashboards.map((d) => (
+                    <button key={d.id} className="wl-item dash" onClick={() => void ws.openDash(d)}>
+                      <LayoutDashboard />
+                      <span className="wl-label ellipsis">{d.name}</span>
+                      <span className="conn-host">{t('차트 {n}개', { n: d.tiles.length })}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </section>
 
           <section>

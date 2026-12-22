@@ -992,6 +992,50 @@ select.cell-input { padding: 0 2px; }
 .qb-view.has-result .qb-panel { max-height: 120px; }
 .qb-result { min-height: 260px; }
 .qb-result .chart-box { min-height: 200px; }
+
+/* Dashboard */
+.dash-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.dash-bar { background: var(--surface); }
+.dash-scroll { flex: 1; min-height: 0; overflow: auto; padding: 10px; container-type: inline-size; }
+/* Row unit and gap are also in DashboardView.tsx (resizing) */
+.dash-cells { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: 30px; gap: 10px; }
+.dash-tile { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); overflow: hidden; }
+.dash-tile.dragging { opacity: 0.45; }
+.dash-head { display: flex; align-items: center; gap: 6px; height: 30px; flex: none; padding: 0 3px 0 10px; font-size: 12.5px; cursor: grab; }
+.dash-head b { min-width: 0; }
+.dash-head .spacer { flex: 1; }
+.dash-head > svg.spin { width: 13px; height: 13px; flex: none; color: var(--muted); }
+.dash-head .small { flex: none; }
+.dash-warn svg { width: 14px; height: 14px; color: var(--warn); display: block; }
+.dash-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dash-body .chart-box { min-height: 0; }
+.dash-body .center-fill { min-height: 0; padding: 0 12px; text-align: center; }
+.dash-error { flex: 1; min-height: 0; overflow: auto; display: flex; gap: 8px; padding: 8px 12px; color: var(--danger); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.dash-error svg { width: 15px; height: 15px; flex: none; margin-top: 1px; }
+.dash-size { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; padding: 0; border: 0; background: none; cursor: nwse-resize; touch-action: none; }
+.dash-size::after { content: ''; position: absolute; right: 4px; bottom: 4px; width: 7px; height: 7px; border-right: 2px solid var(--line-strong); border-bottom: 2px solid var(--line-strong); border-radius: 0 0 3px 0; }
+.dash-size:hover::after { border-color: var(--accent); }
+.dash-empty { flex: 1; display: grid; place-content: center; justify-items: center; gap: 8px; text-align: center; padding: 20px; }
+.dash-empty > svg { width: 34px; height: 34px; color: var(--muted); }
+.dash-empty p { max-width: 420px; margin: 0 0 6px; }
+@container (max-width: 640px) { .dash-tile { grid-column: 1 / -1 !important; } }
+.chart-numbers { flex: 1; min-height: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-evenly; gap: 4px 20px; padding: 0 14px 10px; overflow: auto; container-type: size; }
+.chart-number { display: grid; justify-items: center; min-width: 0; max-width: 100%; }
+.chart-number b { font-size: clamp(20px, min(46cqh, 15cqw), 64px); line-height: 1.15; font-weight: 650; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-numbers.many .chart-number b { font-size: clamp(16px, min(34cqh, 9cqw), 40px); }
+.chart-number span { font-size: 12px; }
+.chart-table { flex: 1; min-height: 0; overflow: auto; font-size: 12.5px; }
+.chart-table table { border-collapse: collapse; min-width: 100%; }
+.chart-table th { position: sticky; top: 0; background: var(--surface-2); text-align: left; font-weight: 600; color: var(--text-2); }
+.chart-table th, .chart-table td { padding: 4px 10px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; }
+.chart-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.chart-table td.null { color: var(--muted); }
+.chart-table p { margin: 6px 10px; }
+.tile-target { display: flex; align-items: center; gap: 8px; }
+.tile-target .spacer { flex: 1; }
+.tile-sql { height: 130px; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.tile-preview { height: 300px; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.wl-dash { margin-top: 18px; }
 .rtab.pinned { display: inline-flex; align-items: center; padding: 0; }
 .rtab.pinned .rtab-main { display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; color: inherit; font: inherit; padding: 0 4px 0 10px; height: 100%; cursor: pointer; }
 .rtab.pinned .rtab-x { border: 0; background: transparent; color: var(--muted); padding: 0 6px; cursor: pointer; display: inline-flex; align-items: center; }

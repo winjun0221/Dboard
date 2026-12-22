@@ -4,6 +4,7 @@ import path from 'node:path'
 import { t } from '../shared/i18n'
 import { GEN_KINDS, type ColumnGen, type FakeSpec } from '../shared/fakedata'
 import type { TaskSchedule } from '../shared/schedule'
+import { GRID_COLS, MAX_TILES, TILE_KINDS, TILE_MAX_H, TILE_MIN, type Dashboard } from '../shared/dashboard'
 import {
   CSV_DELIMITERS, DRIVER_KINDS, EXPORT_FORMATS, type Cell, type ConnectionConfig, type CsvReadOptions, type CsvWriteOptions, type DataQuery, type ImportOptions,
   type DumpObject, type DumpOptions, type NosqlAction, type NosqlChange, type NosqlValue, REDIS_NEW_TYPES, type ResultChanges, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type CodeTemplate, MAX_TEMPLATE_SQL, MAX_TEMPLATES, TEMPLATE_NAME, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS, MSSQL_AUTHS } from '../shared/types'
@@ -299,6 +300,27 @@ export function checkTask(v: unknown): SavedTask {
   const e = checkObject(o.compare)
   const ap = checkObject(e.apply ?? {})
   return { ...base, compare: { srcConn: checkId(e.srcConn), src: checkRef(e.src), dstConn: checkId(e.dstConn), dst: checkRef(e.dst), key: names(e.key ?? [], 100), apply: { insert: ap.insert === true, update: ap.update === true, delete: ap.delete === true } } }
+}
+
+export function checkDashboard(v: unknown): Dashboard {
+  const o = checkObject(v)
+  if (!Array.isArray(o.tiles) || o.tiles.length > MAX_TILES) throw new Error(t('대시보드 하나에는 차트를 {n}개까지 넣을 수 있어요', { n: MAX_TILES }))
+  return {
+    id: o.id ? checkId(o.id) : '',
+    name: checkText(o.name, 200).trim() || t('대시보드'),
+    refresh: o.refresh === 0 ? 0 : checkInt(o.refresh, 5, 86_400),
+    tiles: o.tiles.map((x) => {
+      const e = checkObject(x)
+      const c = checkObject(e.chart)
+      if (c.ys !== null && (!Array.isArray(c.ys) || c.ys.length > 100)) throw new Error(t('잘못된 요청'))
+      return {
+        id: checkId(e.id), title: checkText(e.title, 200).trim(), connId: checkId(e.connId), db: checkName(e.db), schema: checkName(e.schema),
+        sql: checkText(e.sql, 1_000_000),
+        chart: { kind: checkOneOf(c.kind, TILE_KINDS), x: checkText(c.x, 1000), ys: c.ys === null ? null : (c.ys as unknown[]).map((y) => checkText(y, 1000)) },
+        w: checkInt(e.w, TILE_MIN.w, GRID_COLS), h: checkInt(e.h, TILE_MIN.h, TILE_MAX_H),
+      }
+    }),
+  }
 }
 
 export function checkSecrets(v: unknown): SecretsInput {

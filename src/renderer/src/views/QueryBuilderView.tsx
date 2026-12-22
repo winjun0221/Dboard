@@ -8,6 +8,7 @@ import { api, errorText } from '../api'
 import { ResultView } from '../components/ResultView'
 import { Tabs } from '../components/Dialog'
 import { useWs, type QbTab } from '../ws'
+import { useAddToDashboard } from '../dashboards'
 import { useUi } from '../ui'
 import { t } from '../i18n'
 
@@ -31,6 +32,7 @@ export function QueryBuilderView({ tab }: { tab: QbTab }) {
 
   const objects = useQuery({ queryKey: ['objects', tab.connId, tab.db, tab.schema], queryFn: () => api.objects(tab.connId, tab.db, tab.schema), enabled: ws.connected.has(tab.connId) })
   const colQs = useQueries({ queries: m.tables.map((x) => ({ queryKey: ['columns', tab.connId, x.ref.db, x.ref.schema, x.ref.table], queryFn: () => api.columns(tab.connId, x.ref), enabled: ws.connected.has(tab.connId) })) })
+  const addToDash = useAddToDashboard(conn, tab.db, tab.schema)
   const colsOf = (alias: string): ColumnInfo[] => colQs[m.tables.findIndex((x) => x.alias === alias)]?.data ?? []
   const sql = useMemo(() => buildQuery(d, m), [d, m])
 
@@ -280,7 +282,7 @@ export function QueryBuilderView({ tab }: { tab: QbTab }) {
           )}
         </div>
         {error && <div className="banner error">{error}</div>}
-        {result && <div className="qb-result"><ResultView result={result} name="query" dialect={d} fetchAll={null} exportAll={null} /></div>}
+        {result && <div className="qb-result"><ResultView result={result} name="query" dialect={d} fetchAll={null} exportAll={null} onDash={addToDash(result.sql, tab.model?.tables[0]?.ref.table ?? t('쿼리 빌더'))} /></div>}
       </div>
     </div>
   )

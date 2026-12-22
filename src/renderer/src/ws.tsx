@@ -1,6 +1,7 @@
 // Workspace state: connections, connection status, open tabs; tabs and editor text persist in localStorage
 import { emptyModel, newAlias, type QbModel } from '../../shared/querybuilder'
 import { defaultPlace } from '../../shared/features'
+import type { Dashboard } from '../../shared/dashboard'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { usesDuckdb, type AppSettings, type ConnectionInfo, type DriverKind, type ObjectKind, type SecretsInput, type SqlFile, type TableRef } from '../../shared/types'
@@ -20,7 +21,11 @@ export type TableTab = { kind: 'table'; id: string; connId: string; ref: TableRe
 /** focus: only that table and its directly linked tables */
 export type ErTab = { kind: 'er'; id: string; connId: string; db: string; schema: string; focus?: string }
 export type QbTab = { kind: 'qb'; id: string; connId: string; db: string; schema: string; model?: QbModel }
-export type Tab = EditorTab | TableTab | ErTab | QbTab
+/** Belongs to no single connection (connId is '') */
+export type DashTab = { kind: 'dash'; id: string; connId: ''; dashId: string; title: string }
+export type Tab = EditorTab | TableTab | ErTab | QbTab | DashTab
+type TabPatch = Partial<EditorTab> | Partial<TableTab> | Partial<ErTab> | Partial<QbTab> | Partial<DashTab>
+const TAB_KINDS = ['editor', 'table', 'er', 'qb', 'dash']
 export type Panel = 'nav' | 'history' | 'scripts' | 'tasks'
 
 interface Ws {
@@ -44,7 +49,9 @@ interface Ws {
   /** If table is given, start with it on the canvas */
   openQb(connId: string, db: string, schema: string, table?: string): void
   openNewTable(connId: string, db: string, schema: string): void
-  updateTab(id: string, patch: Partial<EditorTab> | Partial<TableTab> | Partial<ErTab> | Partial<QbTab>): void
+  /** Opens its tab, then connects what its tiles use */
+  openDash(d: Dashboard): Promise<void>
+  updateTab(id: string, patch: TabPatch): void
   reorder(ids: string[]): void
   editConnection(info?: ConnectionInfo, driver?: DriverKind): void
   settings: AppSettings
@@ -75,7 +82,7 @@ const textKey = (id: string) => 'dboard.editor.' + id
 function loadTabs(): { tabs: Tab[]; active: string | null; seq: number } {
   try {
     const v = JSON.parse(localStorage.getItem(TABS_KEY) ?? '') as { tabs: Tab[]; active: string | null; seq: number }
-    if (Array.isArray(v.tabs)) return { tabs: v.tabs.filter((x) => x && (x.kind === 'editor' || x.kind === 'table' || x.kind === 'er' || x.kind === 'qb')), active: v.active ?? null, seq: v.seq ?? 0 }
+    if (Array.isArray(v.tabs)) return { tabs: v.tabs.filter((x) => x && TAB_KINDS.includes(x.kind)), active: v.active ?? null, seq: v.seq ?? 0 }
   } catch {
     // First run
   }
@@ -138,7 +145,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!connections.length && !qc.getQueryData(['connections'])) return
     const ids = new Set(connections.map((c) => c.id))
-    setTabs((list) => (list.some((x) => !ids.has(x.connId)) ? list.filter((x) => ids.has(x.connId)) : list))
+    setTabs((list) => (list.some((x) => x.connId && !ids.has(x.connId)) ? list.filter((x) => !x.connId || ids.has(x.connId)) : list))
   }, [connections, qc])
 
   const conn = useCallback((id: string) => connections.find((c) => c.id === id), [connections])
@@ -202,7 +209,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
   const setActive = useCallback((id: string) => {
     setActiveState(id)
     const tab = tabs.find((x) => x.id === id)
-    if (tab) setLastConnId(tab.connId)
+    if (tab?.connId) setLastConnId(tab.connId)
   }, [tabs])
 
   const closeTab = useCallback(async (id: string) => {
@@ -214,8 +221,8 @@ export function WsProvider({ children }: { children: ReactNode }) {
       if (!ok) return
       dirtyTabs.delete(id)
     }
+    if (tab.kind !== 'table' && tab.kind !== 'er') void api.closeSession(id).catch(() => undefined)
     if (tab.kind === 'editor') {
-      void api.closeSession(id).catch(() => undefined)
       try {
         localStorage.removeItem(textKey(id))
       } catch {
@@ -228,7 +235,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
   }, [tabs, active, ui])
 
   const closeOthers = useCallback((id: string) => {
-    for (const x of tabs) if (x.id !== id && x.kind === 'editor') void api.closeSession(x.id).catch(() => undefined)
+    for (const x of tabs) if (x.id !== id && x.kind !== 'table' && x.kind !== 'er') void api.closeSession(x.id).catch(() => undefined)
     setTabs(tabs.filter((x) => x.id === id))
     setActiveState(id)
   }, [tabs])
@@ -259,7 +266,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
       return
     }
     const cur = tabs.find((x) => x.id === active)
-    const connId = cur?.connId ?? lastConnId ?? connections[0]?.id
+    const connId = cur?.connId || lastConnId || connections[0]?.id
     if (!connId) {
       ui.notify(t('먼저 접속 정보를 만들어 주세요'), 'warn')
       return
@@ -310,7 +317,16 @@ export function WsProvider({ children }: { children: ReactNode }) {
     setLastConnId(connId)
   }, [])
 
-  const updateTab = useCallback((id: string, patch: Partial<EditorTab> | Partial<TableTab> | Partial<ErTab> | Partial<QbTab>) => {
+  const openDash = useCallback(async (d: Dashboard) => {
+    const found = tabs.find((x) => x.kind === 'dash' && x.dashId === d.id)
+    const id = found?.id ?? 'da-' + randomKey()
+    if (!found) setTabs((list) => [...list, { kind: 'dash', id, connId: '', dashId: d.id, title: d.name }])
+    setActiveState(id)
+    // One after another: each may ask for a password
+    for (const c of new Set(d.tiles.map((x) => x.connId))) if (connections.some((x) => x.id === c)) await ensureConnected(c)
+  }, [tabs, connections, ensureConnected])
+
+  const updateTab = useCallback((id: string, patch: TabPatch) => {
     setTabs((list) => list.map((x) => (x.id === id ? ({ ...x, ...patch } as Tab) : x)))
   }, [])
 
@@ -343,8 +359,8 @@ export function WsProvider({ children }: { children: ReactNode }) {
 
   const ws = useMemo<Ws>(() => ({
     connections, conn, connected, connecting, ensureConnected, disconnect, tabs, active, setActive, closeTab, closeOthers,
-    openEditor, openScript, openTable, openNewTable, openEr, openQb, updateTab, reorder, editConnection, settings, panel, setPanel, lastConnId,
-  }), [connections, conn, connected, connecting, ensureConnected, disconnect, tabs, active, setActive, closeTab, closeOthers, openEditor, openScript, openTable, openNewTable, openEr, openQb, updateTab, reorder, editConnection, settings, panel, lastConnId])
+    openEditor, openScript, openTable, openNewTable, openEr, openQb, openDash, updateTab, reorder, editConnection, settings, panel, setPanel, lastConnId,
+  }), [connections, conn, connected, connecting, ensureConnected, disconnect, tabs, active, setActive, closeTab, closeOthers, openEditor, openScript, openTable, openNewTable, openEr, openQb, openDash, updateTab, reorder, editConnection, settings, panel, lastConnId])
 
   return <WsContext.Provider value={ws}>{children}</WsContext.Provider>
 }

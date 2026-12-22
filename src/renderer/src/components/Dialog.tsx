@@ -21,7 +21,8 @@ export function Dialog({ title, icon: Icon, onClose, onSubmit, submitLabel = t('
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      // Already used inside, e.g. to close the editor's completion list
+      if (e.key !== 'Escape' || e.defaultPrevented) return
       const all = document.querySelectorAll('.dialog')
       if (all[all.length - 1] === ref.current && !busy) onClose()
     }
