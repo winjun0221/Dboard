@@ -14,6 +14,7 @@ const GROUPS = [
       ['Ctrl+F', tk('찾기')],
       ['Ctrl+Shift+F', tk('SQL 정렬')],
       ['Ctrl+Shift+E', tk('실행 계획')],
+      ['Alt+E', tk('실제 실행 계획 (실행해서 재기)')],
       ['Ctrl+S · Ctrl+Shift+S', tk('SQL 파일로 저장 · 다른 이름으로')],
       [tk('Ctrl+클릭'), tk('표 이름: 데이터 열기 (올려 두면 열 목록)')],
       ['sel · cnt · ins · upd · del + Tab', tk('코드 템플릿')],

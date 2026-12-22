@@ -2,6 +2,7 @@
 import type { LangSetting } from './i18n'
 import type { FakeSpec } from './fakedata'
 import type { LintIssue } from './sqllint'
+import type { PlanNode } from './plan'
 import type { RoutineInfo } from './routine'
 import type { TaskSchedule } from './schedule'
 import type { DashFile, Dashboard } from './dashboard'
@@ -161,6 +162,12 @@ export interface ResultColumn {
 export interface ExplainResult {
   text: string | null
   result: StatementResult | null
+  /** The statement was really run, so the steps have times and row counts */
+  actual?: boolean
+  /** Steps of an answer that is not indented text (JSON, XML) */
+  nodes?: PlanNode[]
+  /** Total times, missing indexes */
+  summary?: string[]
 }
 
 export interface StatementResult {
@@ -966,7 +973,7 @@ export interface Api {
   resultSource(connId: string, tabKey: string, place: number, sql: string, columns: string[]): Promise<ResultSource>
   /** Saves result edits on the editor's own connection (same transaction, same temp tables and search path) */
   applyResultEdits(connId: string, tabKey: string, place: number, ref: TableRef, changes: ResultChanges, manual: boolean, sql: string, maxRows: number): Promise<ResultEditDone>
-  explain(connId: string, tabKey: string, db: string, schema: string, sql: string, manual: boolean): Promise<ExplainResult>
+  explain(connId: string, tabKey: string, db: string, schema: string, sql: string, manual: boolean, analyze?: boolean): Promise<ExplainResult>
   foreignKeys(connId: string, ref: TableRef): Promise<ForeignKeyInfo[]>
   schemaForeignKeys(connId: string, db: string, schema: string): Promise<SchemaForeignKey[]>
   partitions(connId: string, ref: TableRef): Promise<TablePartitions>

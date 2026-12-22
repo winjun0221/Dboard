@@ -133,7 +133,7 @@ export function SqlEditor({ initial, driver, schema, assist, templates, fontSize
   onRunScript?: () => void
   /** Ctrl+Shift+F format, Ctrl+Shift+E explain plan */
   onFormat?: () => void
-  onExplain?: () => void
+  onExplain?: (actual: boolean) => void
   onSave?: (as: boolean) => void
   onOpenName?: (name: string) => boolean
   onHoverName?: (name: string) => Promise<NameInfo | null>
@@ -223,7 +223,9 @@ export function SqlEditor({ initial, driver, schema, assist, templates, fontSize
             { key: 'Alt-x', run: (v) => { closeCompletion(v); cb.current.onRunScript?.(); return true } },
             { key: 'Alt-X', run: (v) => { closeCompletion(v); cb.current.onRunScript?.(); return true } },
             { key: 'Mod-Shift-f', run: (v) => { closeCompletion(v); cb.current.onFormat?.(); return !!cb.current.onFormat } },
-            { key: 'Mod-Shift-e', run: (v) => { closeCompletion(v); cb.current.onExplain?.(); return !!cb.current.onExplain } },
+            { key: 'Mod-Shift-e', run: (v) => { closeCompletion(v); cb.current.onExplain?.(false); return !!cb.current.onExplain } },
+            { key: 'Alt-e', run: (v) => { closeCompletion(v); cb.current.onExplain?.(true); return !!cb.current.onExplain } },
+            { key: 'Alt-E', run: (v) => { closeCompletion(v); cb.current.onExplain?.(true); return !!cb.current.onExplain } },
             { key: 'Mod-s', run: (v) => { closeCompletion(v); cb.current.onSave?.(false); return !!cb.current.onSave } },
             { key: 'Mod-Shift-s', run: (v) => { closeCompletion(v); cb.current.onSave?.(true); return !!cb.current.onSave } },
           ])),

@@ -35,7 +35,7 @@ import { erModel } from './er'
 import { transferData } from './transfer'
 import * as search from './search'
 import { userSql } from '../shared/users'
-import { checkStatements, explain } from './explain'
+import { checkStatements, explain, explainActual } from './explain'
 import { EXTENSIONS } from './export'
 import * as ops from './ops'
 import { importNosql, previewNosql } from './nosqlfile'
@@ -993,12 +993,14 @@ const handlers: Handlers = {
       await manager.closeEditor(key)
     }
   },
-  explain: async (id, tabKey, db, schema, sql, manual) => {
+  explain: async (id, tabKey, db, schema, sql, manual, analyze) => {
     const cid = checkConnId(id)
     const live = manager.get(cid)
+    const text = checkSql(sql)
+    if (analyze === true && live.config.readOnly === true && !isReadOnlyQuery(text, live.mod.dialect)) throw new Error(t('읽기 전용 접속이라 데이터나 구조를 바꾸는 문장은 실행할 수 없어요'))
     const s = await manager.editorSession(cid, checkTabKey(tabKey), checkName(db), checkName(schema))
     await s.setManualCommit(checkBool(manual ?? false) && features(live.mod.dialect).transactions)
-    return explain(s, checkSql(sql))
+    return analyze === true ? explainActual(s, text) : explain(s, text)
   },
   partitions: async (id, ref) => {
     const live = manager.get(checkConnId(id))

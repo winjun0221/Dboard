@@ -21,7 +21,7 @@ import { defaultPlace, duckCatalog, features } from '../src/shared/features'
 import { isPlsql, mask, splitSql, statementAt } from '../src/shared/sql'
 import { userSql } from '../src/shared/users'
 import type { TableDesign } from '../src/shared/types'
-import { parsePlan } from '../src/renderer/src/components/PlanGraph'
+import { parsePlan } from '../src/shared/plan'
 import { config, exercise, memoryKeys, resolved } from './exercise'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dboard-33-'))

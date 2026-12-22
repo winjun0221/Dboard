@@ -29,26 +29,28 @@ export interface Features {
   sql: boolean
   /** Rename tables (not Firebird) */
   renameTable: boolean
+  /** Plans of a statement that is really run (times and row counts per step) */
+  actualPlan: boolean
   /** Procedures and functions with arguments to run */
   routines: boolean
 }
 
-const BASE: Features = { transactions: true, transactionalDdl: true, editRows: true, rowid: '', foreignKeys: true, server: true, cancelQuery: true, renameView: true, schemaPicker: false, autoIncrement: true, designIndexes: true, locks: true, sql: true, renameTable: true, routines: true }
+const BASE: Features = { transactions: true, transactionalDdl: true, editRows: true, rowid: '', foreignKeys: true, server: true, cancelQuery: true, renameView: true, schemaPicker: false, autoIncrement: true, designIndexes: true, locks: true, sql: true, renameTable: true, routines: true, actualPlan: true }
 
-const NOSQL: Features = { transactions: false, transactionalDdl: false, editRows: false, rowid: '', foreignKeys: false, server: false, cancelQuery: false, renameView: false, schemaPicker: false, autoIncrement: false, designIndexes: false, locks: false, sql: false, renameTable: false, routines: false }
+const NOSQL: Features = { transactions: false, transactionalDdl: false, editRows: false, rowid: '', foreignKeys: false, server: false, cancelQuery: false, renameView: false, schemaPicker: false, autoIncrement: false, designIndexes: false, locks: false, sql: false, renameTable: false, routines: false, actualPlan: false }
 
 export const FEATURES: Record<Dialect, Features> = {
-  sqlite: { ...BASE, rowid: '_rowid_', server: false, renameView: false, locks: false, routines: false },
+  sqlite: { ...BASE, rowid: '_rowid_', server: false, renameView: false, locks: false, routines: false, actualPlan: false },
   mysql: { ...BASE, transactionalDdl: false },
   postgres: { ...BASE, schemaPicker: true },
   mssql: { ...BASE, cancelQuery: false },
   oracle: { ...BASE, transactionalDdl: false, rowid: 'ROWID', schemaPicker: true },
-  clickhouse: { ...BASE, transactions: false, transactionalDdl: false, editRows: false, foreignKeys: false, autoIncrement: false, designIndexes: false, locks: false, routines: false },
+  clickhouse: { ...BASE, transactions: false, transactionalDdl: false, editRows: false, foreignKeys: false, autoIncrement: false, designIndexes: false, locks: false, routines: false, actualPlan: false },
   duckdb: { ...BASE, rowid: 'rowid', server: false, schemaPicker: true, autoIncrement: false, locks: false },
   redis: { ...NOSQL },
   mongodb: { ...NOSQL },
   // Firebird: DDL is transactional, no table/view rename, no system table for lock waits
-  firebird: { ...BASE, locks: false, renameView: false, renameTable: false },
+  firebird: { ...BASE, locks: false, renameView: false, renameTable: false, actualPlan: false },
 }
 
 export const features = (d: Dialect): Features => FEATURES[d]

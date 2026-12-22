@@ -385,6 +385,38 @@ export abstract class Session {
     })
   }
 
+  /** Really runs statements but always undoes them: in a transaction of its own, or up to a savepoint inside the user's */
+  async dryRun<T>(fn: (tx: DryTx) => Promise<T>): Promise<T> {
+    const d = this.dialect
+    const joined = (await this.inUserTx()) && (d !== 'mssql' || Number((await this.query('SELECT @@TRANCOUNT')).rows[0]?.[0]) > 0)
+    const sp = savepoint(d)
+    return this.lock(async () => {
+      const tx: DryTx = {
+        run: (s, n) => this.runRaw(s, n),
+        exec: (s) => this.execRaw(s, []),
+        query: (s) => this.queryRaw(s, [], 64),
+        drain: async (s) => void (await this.streamRaw(s, () => undefined, async () => undefined)),
+      }
+      const mine = !joined || ((d === 'postgres' || d === 'sqlite' || d === 'duckdb') && this.manual && !this.txOpen)
+      if (!mine && !sp) throw new Error(t('커밋하지 않은 작업이 있어서 실제로 실행해 볼 수 없어요 (이 DB는 일부만 되돌리지 못해요). 커밋하거나 롤백한 뒤 다시 해 주세요.'))
+      const begin = mine ? beginSql(d) : sp!.set
+      if (begin) await this.execRaw(begin, [])
+      const before = this.inTransaction
+      this.inTransaction = true
+      try {
+        return await fn(tx)
+      } finally {
+        this.inTransaction = before
+        if (d === 'mssql') await this.execRaw(mine ? 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION' : `IF @@TRANCOUNT > 0 AND XACT_STATE() = 1 ${sp!.undo}`, []).catch(() => undefined)
+        else if (mine) await this.execRaw('ROLLBACK', []).catch(() => undefined)
+        else {
+          await this.execRaw(sp!.undo, []).catch(() => undefined)
+          if (sp!.release) await this.execRaw(sp!.release, []).catch(() => undefined)
+        }
+      }
+    })
+  }
+
   private async inUserTx(): Promise<boolean> {
     if (this.manual) return true
     if (this.dialect === 'mssql') {
@@ -397,6 +429,15 @@ export abstract class Session {
 }
 
 /** SAVEPOINT syntax per DB (DuckDB has none) */
+/** What a statement that is going to be undone may use */
+export interface DryTx {
+  run(sql: string, maxRows: number): Promise<StatementResult[]>
+  exec(sql: string): Promise<number | null>
+  query(sql: string): Promise<Rows>
+  /** Reads every row and throws it away */
+  drain(sql: string): Promise<void>
+}
+
 function savepoint(d: Dialect): { set: string; undo: string; release: string } | null {
   if (d === 'duckdb') return null
   if (d === 'mssql') return { set: 'SAVE TRANSACTION dboard_edit', undo: 'ROLLBACK TRANSACTION dboard_edit', release: '' }

@@ -8,7 +8,7 @@ import * as ops from '../src/main/ops'
 import { searchData, searchNames } from '../src/main/search'
 import { readJson, readXlsx } from '../src/main/tabular'
 import { userSql } from '../src/shared/users'
-import { parsePlan } from '../src/renderer/src/components/PlanGraph'
+import { parsePlan } from '../src/shared/plan'
 import { config, memoryKeys, resolved } from './exercise'
 
 function xlsx(): Uint8Array {

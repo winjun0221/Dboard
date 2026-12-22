@@ -6,7 +6,9 @@ export interface EditorActions {
   cancel(): void
   running: boolean
   format(): void
-  explain(): void
+  /** actual: really run the statement and measure it */
+  explain(actual: boolean): void
+  canMeasure: boolean
   commit(): void
   rollback(): void
   toggleManual(): void

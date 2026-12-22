@@ -1,7 +1,7 @@
 import { useRef, useState, type MouseEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  AlignLeft, CircleCheckBig, CircleHelp, DatabaseBackup, ExternalLink, ListChecks, ListTree, Undo2, FilePlay, ScrollText, History, Info, Keyboard, LogOut, PanelLeft, Play, PlaySquare, Plus, RefreshCw, Settings, Square, SquareTerminal, X, Database, FolderOpen, Save, Activity, FileCode2, Download, Upload, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, LayoutDashboard, Users,
+  AlignLeft, CircleCheckBig, CircleHelp, DatabaseBackup, ExternalLink, ListChecks, ListTree, Undo2, FilePlay, ScrollText, History, Info, Keyboard, LogOut, PanelLeft, Play, PlaySquare, Plus, RefreshCw, Settings, Square, SquareTerminal, X, Database, FolderOpen, Save, Activity, FileCode2, Download, Upload, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, LayoutDashboard, Users, Timer,
 } from 'lucide-react'
 import { dialectOf, type AppSettings, type DriverKind } from '../../../shared/types'
 import { features } from '../../../shared/features'
@@ -150,7 +150,8 @@ export function TitleBar({ actions }: { actions: ShellActions }) {
           { label: t('실행'), icon: Play, hint: 'Ctrl+Enter', disabled: !ed || ed.running, onClick: () => ed?.run('current') },
           { label: t('스크립트 실행'), icon: PlaySquare, hint: 'Alt+X', disabled: !ed || ed.running, onClick: () => ed?.run('script') },
           { label: t('실행 취소'), icon: Square, disabled: !ed?.running, onClick: () => ed?.cancel() },
-          { label: t('실행 계획'), icon: ListTree, hint: 'Ctrl+Shift+E', disabled: !ed || ed.running, onClick: () => ed?.explain() },
+          { label: t('실행 계획'), icon: ListTree, hint: 'Ctrl+Shift+E', disabled: !ed || ed.running, onClick: () => ed?.explain(false) },
+          { label: t('실제 실행 계획'), icon: Timer, hint: 'Alt+E', disabled: !ed?.canMeasure || ed.running, onClick: () => ed?.explain(true) },
           { label: t('SQL 정렬'), icon: AlignLeft, hint: 'Ctrl+Shift+F', disabled: !ed, onClick: () => ed?.format() },
           { label: t('작업으로 저장·예약…'), icon: ListChecks, disabled: !ed, onClick: () => ed?.saveTask() },
           'sep',

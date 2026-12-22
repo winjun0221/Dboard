@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { format as formatSql } from 'sql-formatter'
 import {
   AlignLeft, CheckCheck, CircleAlert, CircleCheck, CircleCheckBig, Database, FolderTree, GitCommitHorizontal, History, ListChecks, ListTree, LoaderCircle, Lock, Play,
-  PlaySquare, Save, ShieldAlert, Square, Undo2, Pin, X, SpellCheck } from 'lucide-react'
+  PlaySquare, RefreshCw, Save, Timer, ShieldAlert, Square, Undo2, Pin, X, SpellCheck } from 'lucide-react'
 import { dialectOf, type DriverKind, type ExplainResult, type StatementResult, type TableRef } from '../../../shared/types'
 import { bindParams, findParams, firstKeyword, isDangerous, isReadOnlyQuery, splitSql, statementAt, tableNames, referencedTables } from '../../../shared/sql'
 import { spaceOf } from '../../../shared/sqlassist'
@@ -19,7 +19,8 @@ import { t, tx } from '../i18n'
 import { fmtNum, formatMs } from '../format'
 import { SqlEditor, type NameInfo, type SqlEditorHandle } from '../components/SqlEditor'
 import { ResultView } from '../components/ResultView'
-import { PlanGraph, parsePlan } from '../components/PlanGraph'
+import { PlanGraph } from '../components/PlanGraph'
+import { parsePlan } from '../../../shared/plan'
 import { Splitter, usePaneSize, clamp } from '../components/Splitter'
 import { DriverBadge } from '../components/DriverBadge'
 import { registerActions, registerEditor, type EditorActions } from '../editors'
@@ -72,7 +73,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   // Pinned results survive re-runs (dropped when the editor tab closes)
   const [pinned, setPinned] = useState<{ id: number; label: string; sql: string; result: StatementResult }[]>([])
   const pinSeq = useRef(0)
-  const [plan, setPlan] = useState<{ sql: string; result?: ExplainResult; error?: string } | null>(null)
+  const [plan, setPlan] = useState<{ sql: string; actual: boolean; result?: ExplainResult; error?: string } | null>(null)
   const [planAsText, setPlanAsText] = useState(false)
   /** Data-changing statements not yet committed in manual-commit mode */
   const [pending, setPending] = useState(0)
@@ -96,6 +97,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   const sqlTask = useSqlTask()
   // Redis/MongoDB: no formatting, explain, check, or re-run export
   const sqlDb = features(d).sql
+  const planNodes = useMemo(() => plan?.result?.nodes ?? (plan?.result?.text ? parsePlan(plan.result.text, d) : []), [plan, d])
   const dbs = useDatabases(tab.connId, isOn)
   const pickSchema = features(d).schemaPicker
   const wantSchemas = isOn && pickSchema && !!tab.db
@@ -156,7 +158,10 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       run: (mode) => actions.current?.run(mode),
       cancel: () => actions.current?.cancel(),
       format: () => actions.current?.format(),
-      explain: () => actions.current?.explain(),
+      explain: (actual) => actions.current?.explain(actual),
+      get canMeasure() {
+        return actions.current?.canMeasure ?? false
+      },
       commit: () => actions.current?.commit(),
       rollback: () => actions.current?.rollback(),
       toggleManual: () => actions.current?.toggleManual(),
@@ -413,23 +418,38 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     }
   }
 
-  /** Explain the selection (first statement) or cursor statement without executing it */
-  const showPlan = async () => {
-    if (!sqlDb) return
+  /** Plan of the selection (first statement), cursor statement, or the one already shown. `actual` really runs it and undoes what it changed */
+  const showPlan = async (actual: boolean, again?: string) => {
+    if (!sqlDb || (actual && !features(d).actualPlan)) return
     if (running) return
     ed.current?.closePopups()
-    const sql = piecesFor('current')[0]
-    if (!sql) {
+    const picked = again ?? piecesFor('current')[0]
+    if (!picked) {
       ui.notify(t('실행 계획을 볼 SQL이 없어요'), 'warn')
       return
+    }
+    const sql = again ?? (await withParams([picked]))?.[0]
+    if (!sql) return
+    if (actual && !isReadOnlyQuery(sql, d)) {
+      if (conn.readOnly === true) {
+        ui.notify(t('읽기 전용 접속이라 데이터나 구조를 바꾸는 문장은 실행할 수 없어요'), 'error')
+        return
+      }
+      // MySQL refuses these anyway, with the reason
+      if (d !== 'mysql' && !(await ui.confirm({
+        title: conn.production === true ? t('운영 DB') : t('실제 실행 계획'),
+        message: t('데이터를 바꾸는 문장이에요. 실제로 실행해서 시간을 잰 다음 모두 되돌려요. 그동안 다른 사람이 같은 행을 기다릴 수 있고, 시퀀스 번호처럼 트랜잭션 밖에 있는 것은 되돌아가지 않아요. 계속할까요?'),
+        confirm: t('실행하고 되돌리기'),
+        danger: conn.production === true,
+      }))) return
     }
     if (!(await ws.ensureConnected(tab.connId))) return
     setRunning(true)
     setStarted(performance.now())
     try {
-      setPlan({ sql, result: await api.explain(tab.connId, tab.id, tab.db, tab.schema, sql, manual) })
+      setPlan({ sql, actual, result: await api.explain(tab.connId, tab.id, tab.db, tab.schema, sql, manual, actual) })
     } catch (e) {
-      setPlan({ sql, error: errorText(e) })
+      setPlan({ sql, actual, error: errorText(e) })
     } finally {
       setRunning(false)
       setView('plan')
@@ -494,7 +514,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   }
 
   actions.current = {
-    run: (mode) => void run(mode), cancel: () => void cancel(), running, format: formatText, explain: () => void showPlan(),
+    run: (mode) => void run(mode), cancel: () => void cancel(), running, format: formatText, explain: (actual) => void showPlan(actual), canMeasure: features(d).actualPlan,
     commit: () => void endTx(true), rollback: () => void endTx(false), toggleManual: () => void toggleManual(), manual, pending, save: (as) => void saveFile(as), saveTask: () => void saveTask(),
   }
 
@@ -548,7 +568,8 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
         {sqlDb && (
           <>
           <button className="tbtn" onClick={formatText} title={t('SQL 줄 맞추기 — 고른 부분 또는 전체 (Ctrl+Shift+F)')}><AlignLeft />{t('정렬')}</button>
-          <button className="tbtn" onClick={() => void showPlan()} disabled={running} title={t('실행하지 않고 실행 계획만 보기 (Ctrl+Shift+E)')}><ListTree />{t('실행 계획')}</button>
+          <button className="tbtn" onClick={() => void showPlan(false)} disabled={running} title={t('실행하지 않고 실행 계획만 보기 (Ctrl+Shift+E)')}><ListTree />{t('실행 계획')}</button>
+          {features(d).actualPlan && <button className="tbtn icon" onClick={() => void showPlan(true)} disabled={running} aria-label={t('실제 실행 계획')} title={t('실제 실행 계획 — 문장을 실행해서 단계마다 걸린 시간과 행 수 재기 (Alt+E)')}><Timer /></button>}
           <button className="tbtn" onClick={() => void checkText()} disabled={running || checking} title={t('실행하지 않고 서버에 물어 문법·표·열·권한 오류를 미리 찾기 — 고른 부분 또는 전체')}>{checking ? <LoaderCircle className="spin" /> : <SpellCheck />}{t('검사')}</button>
           </>
         )}
@@ -625,7 +646,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
             onRun={() => void run('current')}
             onRunScript={() => void run('script')}
             onFormat={formatText}
-            onExplain={() => void showPlan()}
+            onExplain={(actual) => void showPlan(actual)}
           />
         </div>
         <Splitter dir="row" onReset={resetEditorH} onDrag={(_x, y) => {
@@ -649,7 +670,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
             <button className={`rtab ${view === 'log' ? 'on' : ''}`} onClick={() => setView('log')}>
               {t('실행 로그')}{errors > 0 && <span className="count err">{errors}</span>}
             </button>
-            {plan && <button className={`rtab ${view === 'plan' ? 'on' : ''}`} onClick={() => setView('plan')} title={plan.sql}><ListTree />{t('실행 계획')}</button>}
+            {plan && <button className={`rtab ${view === 'plan' ? 'on' : ''}`} onClick={() => setView('plan')} title={plan.sql}>{plan.actual ? <Timer /> : <ListTree />}{plan.actual ? t('실제 실행 계획') : t('실행 계획')}</button>}
             <span className="spacer" />
             {runs.length > 0 && !running && <span className="muted small">{t('{n}개 문장 · {time}', { n: new Set(runs.map((r) => r.sql)).size, time: formatMs(elapsed) })}</span>}
           </div>
@@ -657,15 +678,23 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
             <div className="plan-view">
               <div className="plan-head">
                 <code className="plan-sql ellipsis">{plan.sql.replace(/\s+/g, ' ').slice(0, 300)}</code>
-                {plan.result?.text && (
+                {features(d).actualPlan && (
+                  <div className="seg">
+                    <button type="button" className={!plan.actual ? 'on' : ''} disabled={running} title={t('실행하지 않고 DB가 짐작한 계획')} onClick={() => plan.actual && void showPlan(false, plan.sql)}>{t('예상')}</button>
+                    <button type="button" className={plan.actual ? 'on' : ''} disabled={running} title={t('실행해서 잰 계획')} onClick={() => !plan.actual && void showPlan(true, plan.sql)}>{t('실제')}</button>
+                  </div>
+                )}
+                {plan.actual && <button type="button" className="tbtn icon" disabled={running} title={t('다시 재기')} aria-label={t('다시 재기')} onClick={() => void showPlan(true, plan.sql)}><RefreshCw /></button>}
+                {planNodes.length > 0 && (
                   <div className="seg">
                     <button type="button" className={!planAsText ? 'on' : ''} onClick={() => setPlanAsText(false)}>{t('그림')}</button>
                     <button type="button" className={planAsText ? 'on' : ''} onClick={() => setPlanAsText(true)}>{t('글')}</button>
                   </div>
                 )}
               </div>
+              {!!plan.result?.summary?.length && <div className="plan-summary">{plan.result.summary.map((x, i) => <span key={i}>{x}</span>)}</div>}
               {plan.error ? <pre className="log-error plan-error">{plan.error}</pre>
-                : plan.result?.text && !planAsText && parsePlan(plan.result.text, d).length > 0 ? <PlanGraph roots={parsePlan(plan.result.text, d)} />
+                : planNodes.length > 0 && !planAsText ? <PlanGraph roots={planNodes} />
                 : plan.result?.text !== null && plan.result?.text !== undefined ? <pre className="plan-text">{plan.result.text || t('(계획이 비어 있어요)')}</pre>
                   : plan.result?.result ? <ResultView result={plan.result.result} name={conn.name} dialect={d} fetchAll={null} exportAll={null} /> : null}
             </div>
