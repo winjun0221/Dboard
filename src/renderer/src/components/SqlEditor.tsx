@@ -15,7 +15,7 @@ import { forceLinting, linter, lintGutter, type Diagnostic } from '@codemirror/l
 import { lintSql, type LintIssue } from '../../../shared/sqllint'
 import { dialectOf, type DriverKind } from '../../../shared/types'
 import { nosqlLanguage } from './nosqlComplete'
-import { assistSources, columnCompletion, templateCompletion, type AssistState, type CompletionAssist } from './sqlComplete'
+import { assistSources, templateCompletion, type AssistState, type CompletionAssist } from './sqlComplete'
 import { t } from '../i18n'
 
 function nameAt(view: EditorView, pos: number): string | null {
@@ -65,7 +65,6 @@ const language = (driver: DriverKind, schema: Record<string, string[]> | undefin
     ? nosqlLanguage(driver, schema)
     : [
       sql({ dialect: DIALECT[driver], schema: sqlNamespace(DIALECT[driver], schema, assist), upperCaseKeywords: true }),
-      DIALECT[driver].language.data.of({ autocomplete: columnCompletion(schema, dialectOf(driver)) }),
       DIALECT[driver].language.data.of({ autocomplete: templateCompletion(dialectOf(driver)) }),
       ...extra.map((source) => DIALECT[driver].language.data.of({ autocomplete: source })),
       ]

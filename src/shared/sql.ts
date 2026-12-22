@@ -29,9 +29,16 @@ const Q_CLOSE: Record<string, string> = { '[': ']', '{': '}', '<': '>', '(': ')'
 export function mask(src: string, d: Dialect): string {
   if (isNosql(d)) return maskNosql(src, d)
   const out = src.split('')
-  const blank = (a: number, b: number) => {
+  scanQuoted(src, d, (_kind, a, b) => {
     for (let k = a; k < b && k < out.length; k++) out[k] = ' '
-  }
+  })
+  return out.join('')
+}
+
+export type QuotedKind = 'comment' | 'string' | 'name'
+
+/** Reports every comment, string and quoted name in order */
+export function scanQuoted(src: string, d: Dialect, on: (kind: QuotedKind, from: number, to: number) => void) {
   const pgLike = d === 'postgres' || d === 'duckdb'
   let i = 0
   const n = src.length
@@ -44,14 +51,14 @@ export function mask(src: string, d: Dialect): string {
       const close = Q_CLOSE[open] ?? open
       const end = src.indexOf(close + "'", i + 3)
       const j = end < 0 ? n : end + 2
-      blank(i, j)
+      on('string', i, j)
       i = j
       continue
     }
     if ((c === '-' && c2 === '-') || ((d === 'mysql' || d === 'clickhouse') && c === '#')) {
       let j = i
       while (j < n && src[j] !== '\n') j++
-      blank(i, j)
+      on('comment', i, j)
       i = j
       continue
     }
@@ -68,7 +75,7 @@ export function mask(src: string, d: Dialect): string {
           j += 2
         } else j++
       }
-      blank(i, j)
+      on('comment', i, j)
       i = j
       continue
     }
@@ -78,7 +85,7 @@ export function mask(src: string, d: Dialect): string {
         const tag = m[0]
         const close = src.indexOf(tag, i + tag.length)
         const j = close < 0 ? n : close + tag.length
-        blank(i, j)
+        on('string', i, j)
         i = j
         continue
       }
@@ -106,13 +113,13 @@ export function mask(src: string, d: Dialect): string {
         }
         j++
       }
-      blank(i, Math.min(j, n))
+      // MySQL reads "x" as a string (unless ANSI_QUOTES is set)
+      on(c === "'" || (c === '"' && d === 'mysql') ? 'string' : 'name', i, Math.min(j, n))
       i = j
       continue
     }
     i++
   }
-  return out.join('')
 }
 
 const TX_WORDS = new Set(['TRANSACTION', 'TRAN', 'WORK', 'DEFERRED', 'IMMEDIATE', 'EXCLUSIVE', 'ISOLATION', 'READ', 'DISTRIBUTED', 'FROM', 'AS', 'IS', 'AND', 'OR'])
@@ -313,10 +320,10 @@ export function isReadOnlyQuery(sql: string, d: Dialect): boolean {
 const CLAUSE_END = /^(WHERE|GROUP|ORDER|HAVING|LIMIT|OFFSET|FETCH|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|OUTER|NATURAL|ON|USING|UNION|INTERSECT|EXCEPT|WINDOW|FOR|SET|VALUES|RETURNING|SELECT|WITH)$/i
 const OPEN_CLOSE: Record<string, string> = { '"': '"', '`': '`', '[': ']' }
 
-/** Reads one dotted name from pos (skipping whitespace); strips quotes and keeps only the last part (table name) */
-function readName(src: string, masked: string, pos: number): { name: string; end: number; qualifier: string | null } | null {
+/** Reads one dotted name from pos (skipping whitespace), quotes stripped; path = the parts before the last one ('' for db..table) */
+function readName(src: string, masked: string, pos: number): { name: string; end: number; path: string[] } | null {
   let i = pos
-  let qualifier: string | null = null
+  const path: string[] = []
   // Comments became whitespace in mask, and so did quoted names, so stop at an opening quote in the original text
   while (i < src.length && /\s/.test(masked[i]) && !(src[i] in OPEN_CLOSE)) i++
   let name = ''
@@ -334,28 +341,39 @@ function readName(src: string, masked: string, pos: number): { name: string; end
       i += m[0].length
     }
     if (src[i] !== '.') break
-    qualifier = name
+    path.push(name)
     i++
+    if (src[i] === '.') {
+      path.push('')
+      i++
+    }
   }
-  return name ? { name, end: i, qualifier } : null
+  return name ? { name, end: i, path } : null
 }
 
-/** Table names after FROM/JOIN/UPDATE/INTO/TABLE (incl. lists like FROM a x, b y; schema stripped); autocomplete uses them to pick column names */
-export function referencedTables(sql: string, d: Dialect): string[] {
+export interface TableName {
+  name: string
+  /** Schema/DB parts written before the name, outermost first */
+  path: string[]
+}
+
+/** Table names after FROM/JOIN/UPDATE/INTO/TABLE (incl. lists like FROM a x, b y) */
+export function tableNames(sql: string, d: Dialect): TableName[] {
   const masked = mask(sql, d)
-  const out: string[] = []
+  const out: TableName[] = []
   const seen = new Set<string>()
-  const add = (n: string) => {
-    if (CLAUSE_END.test(n) || seen.has(n.toLowerCase())) return
-    seen.add(n.toLowerCase())
-    out.push(n)
+  const add = (r: TableName) => {
+    const id = [...r.path, r.name].join('\u0000').toLowerCase()
+    if (CLAUSE_END.test(r.name) || seen.has(id)) return
+    seen.add(id)
+    out.push({ name: r.name, path: r.path })
   }
   for (const k of masked.matchAll(/\b(FROM|JOIN|UPDATE|INTO|TABLE)\b/gi)) {
     let i = k.index + k[0].length
     for (;;) {
       const r = readName(sql, masked, i)
       if (!r) break
-      add(r.name)
+      add(r)
       if (k[1].toUpperCase() !== 'FROM') break
       const rest = masked.slice(r.end, r.end + 200)
       const m = /^\s*(?:(?:AS\s+)?([\p{L}\p{N}_$]+))?\s*,/iu.exec(rest)
@@ -366,11 +384,13 @@ export function referencedTables(sql: string, d: Dialect): string[] {
   return out
 }
 
-export interface TableRefText {
-  /** Table name without quotes */
-  name: string
-  /** Schema (or DB) written before the name, if any */
-  qualifier: string | null
+/** Same as tableNames with the schema stripped */
+export function referencedTables(sql: string, d: Dialect): string[] {
+  const seen = new Set<string>()
+  return tableNames(sql, d).map((r) => r.name).filter((n) => !seen.has(n.toLowerCase()) && !!seen.add(n.toLowerCase()))
+}
+
+export interface TableRefText extends TableName {
   alias: string | null
 }
 
@@ -386,7 +406,7 @@ export function fromTables(sql: string, d: Dialect): TableRefText[] {
       const rest = masked.slice(r.end, r.end + 200)
       const a = /^\s+(?:AS\s+)?([\p{L}_][\p{L}\p{N}_$]*)/iu.exec(rest)
       const alias = a && !CLAUSE_END.test(a[1]) && !/^(AS|TABLESAMPLE|PARTITION|NOLOCK)$/i.test(a[1]) ? a[1] : null
-      out.push({ name: r.name, qualifier: r.qualifier, alias })
+      out.push({ name: r.name, path: r.path, alias })
       if (k[1].toUpperCase() !== 'FROM') break
       const after = r.end + (alias && a ? a[0].length : 0)
       const m = /^\s*,/.exec(masked.slice(after, after + 200))

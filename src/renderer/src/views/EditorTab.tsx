@@ -6,7 +6,8 @@ import {
   AlignLeft, CheckCheck, CircleAlert, CircleCheck, CircleCheckBig, Database, FolderTree, GitCommitHorizontal, History, ListTree, LoaderCircle, Lock, Play,
   PlaySquare, Save, ShieldAlert, Square, Undo2, Pin, X, SpellCheck } from 'lucide-react'
 import { dialectOf, type DriverKind, type ExplainResult, type StatementResult, type TableRef } from '../../../shared/types'
-import { bindParams, findParams, firstKeyword, isDangerous, isReadOnlyQuery, referencedTables, splitSql, statementAt } from '../../../shared/sql'
+import { bindParams, findParams, firstKeyword, isDangerous, isReadOnlyQuery, splitSql, statementAt, tableNames } from '../../../shared/sql'
+import { spaceOf } from '../../../shared/sqlassist'
 import { defaultPlace, features } from '../../../shared/features'
 import { api, errorText, useCompletion, useDatabases, useExtras, useSchemas } from '../api'
 import { recordTableUse, tableBoosts } from '../tableUse'
@@ -107,6 +108,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const boost = useMemo(() => tableBoosts(useScope), [useScope, useTick])
   const curSchema = tab.schema || dbs.data?.defaultSchema || ''
+  const here = useMemo(() => ({ db: tab.db || (driver === 'sqlite' ? 'main' : ''), schema: hasSpaces ? curSchema : '' }), [tab.db, driver, hasSpaces, curSchema])
   const spaceList = hasSpaces ? schemas.data : dbs.data?.databases
   const spaces = useMemo(
     () => (spaceList ?? []).filter((x) => x !== (hasSpaces ? curSchema : tab.db)).slice(0, 300),
@@ -122,6 +124,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   const assist = useMemo((): CompletionAssist | undefined => {
     if (!sqlDb) return undefined
     return {
+      here,
       boost,
       spaces,
       spaceKind: hasSpaces ? 'schema' : 'db',
@@ -129,7 +132,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       links: fkLinks.data ?? [],
       routines: (extras.data ?? []).flatMap((x) => (x.kind === 'function' || x.kind === 'procedure' ? [{ name: x.name, kind: x.kind }] : [])),
     }
-  }, [sqlDb, boost, spaces, hasSpaces, loadSpace, fkLinks.data, extras.data])
+  }, [sqlDb, here, boost, spaces, hasSpaces, loadSpace, fkLinks.data, extras.data])
 
   useEffect(() => {
     registerEditor(tab.id, ed.current)
@@ -298,7 +301,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       try {
         const res = await api.runSql(tab.connId, tab.id, tab.db, tab.schema, sql, ws.settings.maxRows, manual)
         for (const r of res) out.push({ sql, result: r, ms: r.ms })
-        if (sqlDb) used.push(...referencedTables(sql, d))
+        if (sqlDb) used.push(...tableNames(sql, d).filter((x) => !spaceOf(d, x.path, here)).map((x) => x.name))
         const kw = firstKeyword(sql, d)
         if (DDL_WORDS.has(kw)) ddl = true
         if (manual) {
