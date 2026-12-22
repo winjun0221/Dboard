@@ -179,7 +179,7 @@ export interface ResultSource {
   ref: TableRef
   key: string[]
   /** Per result column: its table column, or null for an expression */
-  columns: ({ name: string; type: string; pk: boolean; writable: boolean } | null)[]
+  columns: ({ name: string; type: string; pk: boolean; writable: boolean; autoIncrement: boolean } | null)[]
 }
 
 export interface ResultEdit {
@@ -189,9 +189,18 @@ export interface ResultEdit {
   before: Record<string, Cell>
 }
 
+export interface ResultChanges {
+  edits: ResultEdit[]
+  deletes: Omit<ResultEdit, 'values'>[]
+  /** New rows: table column → value (missing columns use the DB default) */
+  inserts: Record<string, Cell>[]
+}
+
 export interface ResultEditDone {
   /** Rows as stored now, in the order of the edits (table column → value) */
   rows: Record<string, Cell>[]
+  /** The query run again after rows were added (their keys and defaults come from the DB); null when it was not or could not be */
+  result: StatementResult | null
   /** False inside a transaction the user still has to commit */
   committed: boolean
 }
@@ -880,7 +889,7 @@ export interface Api {
   /** Table and columns behind a query result; rejects with the reason when it cannot be edited */
   resultSource(connId: string, tabKey: string, place: number, sql: string, columns: string[]): Promise<ResultSource>
   /** Saves result edits on the editor's own connection (same transaction, same temp tables and search path) */
-  applyResultEdits(connId: string, tabKey: string, place: number, ref: TableRef, edits: ResultEdit[], manual: boolean): Promise<ResultEditDone>
+  applyResultEdits(connId: string, tabKey: string, place: number, ref: TableRef, changes: ResultChanges, manual: boolean, sql: string, maxRows: number): Promise<ResultEditDone>
   explain(connId: string, tabKey: string, db: string, schema: string, sql: string, manual: boolean): Promise<ExplainResult>
   foreignKeys(connId: string, ref: TableRef): Promise<ForeignKeyInfo[]>
   schemaForeignKeys(connId: string, db: string, schema: string): Promise<SchemaForeignKey[]>

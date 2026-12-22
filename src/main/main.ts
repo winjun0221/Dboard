@@ -22,7 +22,7 @@ import { setSqliteWorkerCode } from './drivers/sqlite'
 import { forgetEntraLogins, setBrowserOpener, setTokenVault } from './drivers/mssql-auth'
 import { setSspiBindingPath } from './drivers/sspi'
 import {
-  allowFile, checkBool, checkCell, checkChanges, checkResultEdits, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
+  allowFile, checkBool, checkCell, checkChanges, checkResultChanges, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
   checkFakeSpec, checkTask, checkName, checkNosqlAction, checkNosqlChanges, checkObject, checkOneOf, checkPickedFile, checkRef, checkRowId, checkSecrets, checkSort, checkSql, checkTabKey, checkTemplates, checkText, checkUserAction, validateForConnect,
 } from './guard'
 import * as dump from './dump'
@@ -34,7 +34,7 @@ import { userSql } from '../shared/users'
 import { checkStatements, explain } from './explain'
 import { EXTENSIONS } from './export'
 import * as ops from './ops'
-import { applyResultEdits, resultSource } from './resultedit'
+import { applyResultEdits, rerunResult, resultSource } from './resultedit'
 import { Store } from './store'
 import { keyNeedsPassphrase } from './tunnel'
 import * as updater from './updater'
@@ -877,13 +877,16 @@ const handlers: Handlers = {
     const s = await sameEditor(cid, checkTabKey(tabKey), checkInt(place, 0))
     return await resultSource(manager.get(cid), s, checkSql(sql), columns.map((c) => checkText(c, 1000)))
   },
-  applyResultEdits: async (id, tabKey, place, ref, edits, manual) => {
+  applyResultEdits: async (id, tabKey, place, ref, changes, manual, sql, maxRows) => {
     const cid = checkConnId(id)
     checkWritable(cid, t('데이터를 고칠'))
     const live = manager.get(cid)
     if (!features(live.mod.dialect).editRows) throw new Error(t('이 DB는 표 화면에서 행을 고칠 수 없어요. SQL 편집기에서 고쳐 주세요.'))
     const s = await sameEditor(cid, checkTabKey(tabKey), checkInt(place, 0), checkBool(manual) && features(live.mod.dialect).transactions)
-    return applyResultEdits(live, s, checkRef(ref), checkResultEdits(edits))
+    const list = checkResultChanges(changes)
+    const [text, limit] = [checkSql(sql), checkInt(maxRows, 1, 1_000_000)]
+    const done = await applyResultEdits(live, s, checkRef(ref), list)
+    return { ...done, result: list.inserts.length ? await rerunResult(live, s, text, limit) : null }
   },
   cancelSql: async (tabKey) => {
     const k = checkTabKey(tabKey)

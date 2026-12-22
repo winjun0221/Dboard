@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { createAsync, dropAsync } from 'node-firebird'
-import { Manager } from '../src/main/conn'
+import { Manager, type Live } from '../src/main/conn'
 import type { Session } from '../src/main/drivers/base'
-import { buildEdits } from '../src/shared/edit'
-import { applyResultEdits, resultSource } from '../src/main/resultedit'
-import type { Cell, DriverKind, ResultSource, StatementResult } from '../src/shared/types'
+import { buildResultChanges } from '../src/shared/edit'
+import { applyResultEdits, rerunResult, resultSource } from '../src/main/resultedit'
+import type { Cell, DriverKind, ResultEdit, ResultSource, StatementResult, TableRef } from '../src/shared/types'
 import { config, memoryKeys, PASSWORDS, resolved } from './exercise'
 
 const ON = process.env.DBOARD_TEST_DBS === '1'
@@ -31,11 +31,12 @@ const CASES: Case[] = [
 
 const fbServer = (database: string) => ({ host: '127.0.0.1', port: 30501, database, user: 'SYSDBA', password: PASSWORDS.firebird, encoding: 'UTF8' as const })
 const run = async (s: Session, sql: string): Promise<StatementResult> => (await s.runManaged(sql, 500)).at(-1)!
+const save = (live: Live, s: Session, ref: TableRef, edits: ResultEdit[]) => applyResultEdits(live, s, ref, { edits, deletes: [], inserts: [] })
 const names = (r: StatementResult) => (r.columns ?? []).map((c) => c.name)
 
 function edit(src: ResultSource, r: StatementResult, i: number, values: Record<string, Cell>) {
   const cells = Object.fromEntries(Object.entries(values).map(([k, v]) => [src.columns.findIndex((c) => c?.name === k), v]))
-  return buildEdits(src, r.rows, { [i]: cells })[0].edit
+  return buildResultChanges(src, r.rows, { cells: { [i]: cells }, deleted: [], added: [] }).changes.edits[0]
 }
 
 describe.skipIf(!ON)('editing query results (server)', () => {
@@ -58,7 +59,7 @@ describe.skipIf(!ON)('editing query results (server)', () => {
         const r = await run(s, sql)
         expect(r.place).toBe(s.place)
         const src = await resultSource(live, s, sql, names(r))
-        return applyResultEdits(live, s, src.ref, [edit(src, r, i, values)])
+        return save(live, s, src.ref, [edit(src, r, i, values)])
       }
       try {
         await run(s, `CREATE TABLE ${T} (id INT NOT NULL PRIMARY KEY, v VARCHAR(20) NOT NULL, ${c.types})`)
@@ -78,7 +79,7 @@ describe.skipIf(!ON)('editing query results (server)', () => {
         // Changed elsewhere
         const old = await run(s, sql)
         await run(other, `UPDATE ${T} SET v = 'else' WHERE id = 2`)
-        await expect(applyResultEdits(live, s, src.ref, [edit(src, old, 0, { [N('v')]: 'no' }), edit(src, old, 1, { [N('v')]: 'no' })])).rejects.toThrow('다른 곳에서')
+        await expect(save(live, s, src.ref, [edit(src, old, 0, { [N('v')]: 'no' }), edit(src, old, 1, { [N('v')]: 'no' })])).rejects.toThrow('다른 곳에서')
         expect(await seen(other)).toEqual(['one', 'else'])
 
         // Typed BEGIN on autocommit: stays in that transaction
@@ -91,6 +92,21 @@ describe.skipIf(!ON)('editing query results (server)', () => {
           expect((await go({ [N('v')]: 'two' })).committed).toBe(true)
           expect(await seen(other)).toEqual(['two', 'else'])
         }
+
+        // Add, edit and delete in one save
+        const mixed = await run(s, sql)
+        const v = src.columns.findIndex((x) => x?.name === N('v'))
+        const p = buildResultChanges(src, mixed.rows, { cells: { 0: { [v]: 'kept' } }, deleted: [1], added: [{ 0: 7, [v]: 'seven' }, { 0: 8, [v]: 'eight' }] })
+        await expect(applyResultEdits(live, s, src.ref, { ...p.changes, inserts: [...p.changes.inserts, { [N('id')]: 7, [N('v')]: 'again' }] })).rejects.toThrow()
+        const before = await seen(other)
+        expect(before).toHaveLength(2)
+        await applyResultEdits(live, s, src.ref, p.changes)
+        expect(await seen(other)).toEqual(['kept', 'seven', 'eight'])
+        const again = await rerunResult(live, s, sql, 500)
+        expect(again?.rows.map((x) => x[v])).toEqual(['kept', 'seven', 'eight'])
+        expect(again?.place).toBe(s.place)
+        await run(other, `DELETE FROM ${T} WHERE id = 8`)
+        await run(other, `UPDATE ${T} SET v = 'else' WHERE id = 7`)
 
         // Manual commit: a failed save keeps the earlier uncommitted edit
         await s.setManualCommit(true)
@@ -130,7 +146,7 @@ describe.skipIf(!ON)('editing query results (server)', () => {
       const r = await run(s, sql)
       const src = await resultSource(live, s, sql, names(r))
       expect(src.ref.schema).toBe(S)
-      await applyResultEdits(live, s, src.ref, [edit(src, r, 0, { v: 'mine' })])
+      await save(live, s, src.ref, [edit(src, r, 0, { v: 'mine' })])
       expect((await s.query(`SELECT a.v, b.v FROM ${S}.${T} a, public.${T} b`)).rows).toEqual([['mine', 'same']])
     } finally {
       await s.run(`DROP SCHEMA ${S} CASCADE`, 1).catch(() => undefined)
@@ -153,7 +169,7 @@ describe.skipIf(!ON)('editing query results (server)', () => {
       const r = await run(s, `SELECT * FROM ${T}`)
       const src = await resultSource(live, s, `SELECT * FROM ${T}`, names(r))
       expect(src.ref).toEqual({ db: 'tempdb', schema: 'dbo', table: T })
-      await applyResultEdits(live, s, src.ref, [edit(src, r, 0, { v: 'x' })])
+      await save(live, s, src.ref, [edit(src, r, 0, { v: 'x' })])
       expect((await s.query(`SELECT a.v, b.v FROM master.dbo.${T} a, tempdb.dbo.${T} b`)).rows).toEqual([['master', 'x']])
       await run(s, `SELECT 1 AS id INTO #t`)
       await expect(resultSource(live, s, 'SELECT * FROM #t', ['id'])).rejects.toThrow('임시 표')

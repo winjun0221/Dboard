@@ -5,8 +5,8 @@ import { features } from '../shared/features'
 import { t } from '../shared/i18n'
 import { normAny } from '../shared/normalize'
 import { editableSelect, mapColumns, type NamePart } from '../shared/select'
-import { isBin, type Cell, type ColumnInfo, type Dialect, type ResultEdit, type ResultEditDone, type ResultSource, type TableKey, type TableRef } from '../shared/types'
-import { mask } from '../shared/sql'
+import { isBin, type Cell, type ColumnInfo, type Dialect, type ResultChanges, type ResultEditDone, type ResultSource, type StatementResult, type TableKey, type TableRef } from '../shared/types'
+import { isReadOnlyQuery, mask } from '../shared/sql'
 import type { Live } from './conn'
 import type { Session, Tx } from './drivers/base'
 
@@ -103,7 +103,7 @@ export async function resultSource(live: Live, s: Session, sql: string, resultCo
       if (!c) return null
       // A column shown twice is edited in its first place only
       const writable = !c.generated && map.indexOf(name) === i && !(d === 'mssql' && c.autoIncrement)
-      return { name: c.name, type: c.type, pk: c.pk, writable }
+      return { name: c.name, type: c.type, pk: c.pk, writable, autoIncrement: c.autoIncrement }
     }),
   }
 }
@@ -115,14 +115,16 @@ function same(a: Cell, b: Cell, type: string): boolean {
   return Math.fround(Number(a)) === Math.fround(Number(b))
 }
 
-export async function applyResultEdits(live: Live, s: Session, ref: TableRef, edits: ResultEdit[]): Promise<ResultEditDone> {
+export async function applyResultEdits(live: Live, s: Session, ref: TableRef, { edits, deletes, inserts }: ResultChanges): Promise<Omit<ResultEditDone, 'result'>> {
   const d = live.mod.dialect
-  if (!edits.length) return { rows: [], committed: true }
+  const old = [...edits, ...deletes]
+  if (!old.length && !inserts.length) return { rows: [], committed: true }
   const { cols, key } = await tableColumns(live, s, ref)
   const info = new Map(cols.map((c) => [c.name, c]))
-  for (const e of edits) {
-    const names = [...Object.keys(e.values), ...Object.keys(e.before)]
-    if (e.key.length !== key.columns.length || !Object.keys(e.values).length || names.some((n) => !info.has(n))) throw new Error(t('표의 구조가 바뀌었어요. 쿼리를 다시 실행해 주세요.'))
+  const names = [...edits.map((e) => e.values), ...old.map((e) => e.before), ...inserts].flatMap((x) => Object.keys(x))
+  if (names.some((n) => !info.has(n)) || edits.some((e) => !Object.keys(e.values).length)) throw new Error(t('표의 구조가 바뀌었어요. 쿼리를 다시 실행해 주세요.'))
+  for (const e of old) {
+    if (e.key.length !== key.columns.length) throw new Error(t('표의 구조가 바뀌었어요. 쿼리를 다시 실행해 주세요.'))
     // Shown cells hold only the first bytes, so they cannot identify a row
     if (e.key.some((v) => v !== null && isBin(v))) throw new Error(t('기본 키가 바이너리인 행은 결과에서 고칠 수 없어요'))
   }
@@ -130,9 +132,12 @@ export async function applyResultEdits(live: Live, s: Session, ref: TableRef, ed
     const b = selectRow(d, ref, key, keyValues, columns)
     return (await tx.query(b.sql, b.params)).rows
   }
+  const one = (n: number | null) => {
+    if (n !== null && n !== 1) throw new Error(t('한 행만 바뀌어야 하는데 {n}행이 바뀌려고 해서 저장하지 않았어요.', { n }))
+  }
   const done = await s.edit(
     async (tx) => {
-      for (const e of edits) {
+      for (const e of old) {
         const names = Object.keys(e.before)
         const rows = await read(tx, e.key, names)
         if (rows.length !== 1 || names.some((n, i) => !same(rows[0][i], e.before[n], info.get(n)?.type ?? ''))) {
@@ -143,8 +148,15 @@ export async function applyResultEdits(live: Live, s: Session, ref: TableRef, ed
     async (tx) => {
       for (const e of edits) {
         const b = buildChange(d, ref, key, { op: 'update', key: e.key, values: e.values })
-        const n = await tx.exec(b.sql, b.params)
-        if (n !== null && n !== 1) throw new Error(t('한 행만 바뀌어야 하는데 {n}행이 바뀌려고 해서 저장하지 않았어요.', { n }))
+        one(await tx.exec(b.sql, b.params))
+      }
+      for (const e of deletes) {
+        const b = buildChange(d, ref, key, { op: 'delete', key: e.key })
+        one(await tx.exec(b.sql, b.params))
+      }
+      for (const values of inserts) {
+        const b = buildChange(d, ref, key, { op: 'insert', values })
+        await tx.exec(b.sql, b.params)
       }
       const rows: Record<string, Cell>[] = []
       for (const e of edits) {
@@ -157,4 +169,14 @@ export async function applyResultEdits(live: Live, s: Session, ref: TableRef, ed
     },
   )
   return { rows: done.value, committed: done.committed }
+}
+
+/** The same SELECT again, after a save that already succeeded: a failure here only means the user has to run it */
+export async function rerunResult(live: Live, s: Session, sql: string, maxRows: number): Promise<StatementResult | null> {
+  if (!isReadOnlyQuery(sql, live.mod.dialect) || !editableSelect(sql, live.mod.dialect)) return null
+  try {
+    return (await s.runManaged(sql, maxRows)).find((r) => r.columns) ?? null
+  } catch {
+    return null
+  }
 }

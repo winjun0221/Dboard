@@ -1,8 +1,6 @@
 {
   "(이름 없음)": "(no name)",
   "{name}에 기본 키가 없어서 결과에서 바로 고칠 수 없어요": "{name} has no primary key, so its rows cannot be edited in the result",
-  "{n}행을 고쳤어요. 아직 커밋하지 않았어요.": "Changed {n} rows. Not committed yet.",
-  "{table} · {n}행 수정": "{table} · {n} rows changed",
   "결과에서 고친 {n}행을 아직 저장하지 않았어요. 버리고 계속할까요?": "{n} rows edited in the results are not saved. Discard them and continue?",
   "결과의 열과 표의 열이 맞지 않아서 고칠 수 없어요": "The result's columns do not match the table's, so it cannot be edited",
   "기본 키 열({cols})이 결과에 있어야 고칠 수 있어요": "The result must include the primary key ({cols}) to be edited",
@@ -15,7 +13,6 @@
   "여러 문장을 한 배치로 실행한 결과라 고칠 수 없어요. 이 SELECT에 커서를 두고 실행(Ctrl+Enter)하거나 GO로 나눠 주세요.": "This result came from a batch of several statements, so it can't be edited. Put the cursor on this SELECT and run it (Ctrl+Enter), or split the batch with GO.",
   "운영 DB \"{name}\"에 바로 반영돼요 (자동 커밋).": "This applies to the production DB \"{name}\" right away (autocommit).",
   "이 DB는 결과에서 행을 고칠 수 없어요": "Rows cannot be edited in results for this database",
-  "이 결과의 값을 바로 고치기 — 칸을 더블클릭해도 돼요": "Edit values right in this result — or double-click a cell",
   "이 열은 고칠 수 없어요 (계산 열·자동 번호이거나 같은 열이 앞에 또 있어요)": "This column cannot be edited (computed, auto-numbered, or already shown further left)",
   "이름이 같은 템플릿이 있어요: {name}": "Two templates share a name: {name}",
   "임시 표의 결과는 고칠 수 없어요": "Results of temporary tables cannot be edited",

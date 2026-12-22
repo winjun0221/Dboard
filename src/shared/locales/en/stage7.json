@@ -89,5 +89,9 @@
   "문서 고치기…": "Edit document…",
   "문서 복제…": "Duplicate document…",
   "필드 없애기": "Remove field",
-  "추가한 행을 먼저 저장하거나 되돌려 주세요.": "Save or undo the added rows first."
+  "추가한 행을 먼저 저장하거나 되돌려 주세요.": "Save or undo the added rows first.",
+  "이 결과에서 바로 값을 고치고 행을 추가·삭제하기 — 칸을 더블클릭해도 돼요": "Edit values and add or delete rows right in this result — double-clicking a cell works too",
+  "저장한 뒤 쿼리를 다시 실행해서 보여 줘요. 추가한 행이 조회 조건에 맞지 않으면 안 보일 수 있어요.": "The query runs again after saving. Added rows may not show up if they don't match its conditions.",
+  "{n}행을 바꿨어요. 아직 커밋하지 않았어요.": "Changed {n} row(s). Not committed yet.",
+  "추가한 행을 보려면 쿼리를 다시 실행해 주세요.": "Run the query again to see the added rows."
 }

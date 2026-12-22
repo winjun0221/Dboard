@@ -86,7 +86,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
   const driver = conn?.driver ?? 'sqlite'
   const d = dialectOf(driver)
   const edits = useResultEdits({
-    connId: tab.connId, tabId: tab.id, driver, dialect: d, connName: conn?.name ?? '', production: conn?.production === true, manual,
+    connId: tab.connId, tabId: tab.id, driver, dialect: d, connName: conn?.name ?? '', production: conn?.production === true, manual, maxRows: ws.settings.maxRows,
     onRows: (i, result) => setRuns((list) => list.map((x, k) => (k === i ? { ...x, result } : x))),
     onUncommitted: () => { if (manual) setPending((n) => n + 1) },
   })

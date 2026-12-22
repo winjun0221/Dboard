@@ -2,7 +2,7 @@
 import { beginSql, literal, maxParams, placeholder, qualify, quoteIdent } from './dialect'
 import { features } from './features'
 import { t } from './i18n'
-import { isBin, type Cell, type Dialect, type RowChange, type TableKey, type TableRef, type ResultEdit, type ResultSource } from './types'
+import { isBin, type Cell, type Dialect, type RowChange, type TableKey, type TableRef, type ResultChanges, type ResultSource } from './types'
 
 export interface Built {
   sql: string
@@ -126,19 +126,42 @@ export function buildInsertMany(d: Dialect, ref: TableRef, columns: string[], ro
 /** Edited cells of a query result: row → column index → new value */
 export type CellEdits = Record<number, Record<number, Cell>>
 
-/** Edits by table column name, with the key and the values as shown */
-export function buildEdits(source: ResultSource, rows: Cell[][], cells: CellEdits): { row: number; edit: ResultEdit }[] {
-  return Object.keys(cells).map(Number).sort((a, b) => a - b).map((row) => {
-    const before: Record<string, Cell> = {}
-    const values: Record<string, Cell> = {}
-    source.columns.forEach((c, i) => {
-      if (!c) return
-      if (!Object.hasOwn(before, c.name)) before[c.name] = rows[row][i]
-      if (i in cells[row]) values[c.name] = cells[row][i]
-    })
-    return { row, edit: { key: source.key.map((k) => before[k]), values, before } }
-  })
+export interface PendingRows {
+  cells: CellEdits
+  deleted: number[]
+  /** New rows: column index → value */
+  added: Record<number, Cell>[]
 }
+
+/** Changes by table column name, with the key and the values as shown; `rows` = result rows of the edits, in their order */
+export function buildResultChanges(source: ResultSource, rows: Cell[][], p: PendingRows): { changes: ResultChanges; rows: number[] } {
+  const shown = (row: number) => {
+    const before: Record<string, Cell> = {}
+    source.columns.forEach((c, i) => {
+      if (c && !Object.hasOwn(before, c.name)) before[c.name] = rows[row][i]
+    })
+    return { key: source.key.map((k) => before[k]), before }
+  }
+  const named = (cells: Record<number, Cell>): Record<string, Cell> => Object.fromEntries(Object.entries(cells).flatMap(([i, v]) => {
+    const c = source.columns[Number(i)]
+    return c ? [[c.name, v]] : []
+  }))
+  const edited = Object.keys(p.cells).map(Number).filter((r) => !p.deleted.includes(r)).sort((a, b) => a - b)
+  return {
+    changes: {
+      edits: edited.map((r) => ({ ...shown(r), values: named(p.cells[r]) })),
+      deletes: [...p.deleted].sort((a, b) => a - b).map(shown),
+      inserts: p.added.map(named),
+    },
+    rows: edited,
+  }
+}
+
+export const resultChangesAsSql = (d: Dialect, source: ResultSource, c: ResultChanges): string[] => changesAsSql(d, source.ref, { kind: 'pk', columns: source.key }, [
+  ...c.edits.map((e): RowChange => ({ op: 'update', key: e.key, values: e.values })),
+  ...c.deletes.map((e): RowChange => ({ op: 'delete', key: e.key })),
+  ...c.inserts.map((values): RowChange => ({ op: 'insert', values })),
+])
 
 /** Rows with the saved values filled in, wherever the same table column is shown */
 export function patchRows(source: ResultSource, rows: Cell[][], saved: { row: number; values: Record<string, Cell> }[]): Cell[][] {

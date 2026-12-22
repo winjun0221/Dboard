@@ -3,12 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { build } from 'esbuild'
 import { afterEach, describe, expect, it } from 'vitest'
-import { Manager } from '../src/main/conn'
+import { Manager, type Live } from '../src/main/conn'
 import type { Session } from '../src/main/drivers/base'
 import { setSqliteWorkerCode } from '../src/main/drivers/sqlite'
-import { buildEdits, patchRows } from '../src/shared/edit'
-import { applyResultEdits, resultSource } from '../src/main/resultedit'
-import type { Cell, ResultSource, StatementResult } from '../src/shared/types'
+import { buildResultChanges, patchRows, resultChangesAsSql } from '../src/shared/edit'
+import { applyResultEdits, rerunResult, resultSource } from '../src/main/resultedit'
+import type { Cell, ResultEdit, ResultSource, StatementResult, TableRef } from '../src/shared/types'
 import { config, memoryKeys, resolved } from './exercise'
 
 let clean: (() => Promise<void>) | null = null
@@ -39,13 +39,14 @@ async function open(kind: 'sqlite' | 'duckdb') {
 }
 
 const run = async (s: Session, sql: string): Promise<StatementResult> => (await s.runManaged(sql, 500)).at(-1)!
+const save = (live: Live, s: Session, ref: TableRef, edits: ResultEdit[]) => applyResultEdits(live, s, ref, { edits, deletes: [], inserts: [] })
 const names = (r: StatementResult) => (r.columns ?? []).map((c) => c.name)
 const rows = async (s: Session, sql: string) => (await s.query(sql)).rows
 
 /** Edit as the screen does: `values` by table column on result row `i` */
 function edit(src: ResultSource, r: StatementResult, i: number, values: Record<string, Cell>) {
   const cells = Object.fromEntries(Object.entries(values).map(([k, v]) => [src.columns.findIndex((c) => c?.name === k), v]))
-  return buildEdits(src, r.rows, { [i]: cells })[0].edit
+  return buildResultChanges(src, r.rows, { cells: { [i]: cells }, deleted: [], added: [] }).changes.edits[0]
 }
 
 describe('editing query results', () => {
@@ -62,7 +63,7 @@ describe('editing query results', () => {
       expect(src.key).toEqual(['id'])
       expect(src.columns.map((c) => c && [c.name, c.writable])).toEqual([['name', true], ['id', true], ['name', false], ['price', true], null])
 
-      const done = await applyResultEdits(live, s, src.ref, [edit(src, r, 0, { name: "it's" }), edit(src, r, 1, { name: null, price: 9 })])
+      const done = await save(live, s, src.ref, [edit(src, r, 0, { name: "it's" }), edit(src, r, 1, { name: null, price: 9 })])
       expect(done).toMatchObject({ committed: true, rows: [{ id: 1, name: "it's", price: 1.5 }, { id: 2, name: null, price: 9 }] })
       expect(await rows(other, 'SELECT id, name, price FROM items ORDER BY id')).toEqual([[1, "it's", 1.5], [2, null, 9], [3, null, 3.5]])
       // Shown again in both places; the expression keeps its old value until the query runs again
@@ -71,7 +72,7 @@ describe('editing query results', () => {
       // Row changed elsewhere since it was shown: nothing is saved, the valid edit included
       const r2 = await run(s, 'SELECT * FROM items ORDER BY id')
       await run(other, "UPDATE items SET name = 'new' WHERE id = 2")
-      await expect(applyResultEdits(live, s, src.ref, [edit(src, { ...r2, rows: r2.rows.map((x) => [x[1], ...x, null]) }, 0, { price: 100 }), edit(src, { ...r2, rows: r2.rows.map((x) => [x[1], ...x, null]) }, 1, { price: 100 })])).rejects.toThrow('다른 곳에서')
+      await expect(save(live, s, src.ref, [edit(src, { ...r2, rows: r2.rows.map((x) => [x[1], ...x, null]) }, 0, { price: 100 }), edit(src, { ...r2, rows: r2.rows.map((x) => [x[1], ...x, null]) }, 1, { price: 100 })])).rejects.toThrow('다른 곳에서')
       expect(await rows(other, 'SELECT count(*) FROM items WHERE price = 100')).toEqual([[0]])
 
       const why = async (q: string) => resultSource(live, s, q, names(await run(s, q))).then(() => 'ok', (e: Error) => e.message)
@@ -82,6 +83,34 @@ describe('editing query results', () => {
       expect(await why('SELECT DISTINCT * FROM items')).toContain('표 하나를')
       expect(await why('SELECT i.* FROM items i JOIN plain p ON p.a = i.id')).toContain('표 하나를')
       expect(await why('SELECT id, name FROM items')).toBe('ok')
+    })
+
+    it(`${kind}: adds and deletes rows together with edits, or saves none of them`, async () => {
+      const { live, s, other } = await open(kind)
+      await run(s, `CREATE TABLE items (id INTEGER PRIMARY KEY${kind === 'duckdb' ? " DEFAULT 100" : ''}, name VARCHAR(50) NOT NULL, price DOUBLE DEFAULT 9.5)`)
+      await run(s, "INSERT INTO items VALUES (1, 'a', 1.5), (2, 'b', 2.5), (3, 'c', 3.5)")
+      const sql = 'SELECT id, name, price * 2 AS twice, price FROM items ORDER BY id'
+      const r = await run(s, sql)
+      const src = await resultSource(live, s, sql, names(r))
+      const p = buildResultChanges(src, r.rows, { cells: { 0: { 1: 'gone too' }, 2: { 1: 'C' } }, deleted: [1, 0], added: [{ 1: 'new', 2: 'ignored' }, { 0: 50, 1: 'fifty', 3: null }] })
+      expect(p.rows).toEqual([2])
+      expect(resultChangesAsSql(live.mod.dialect, src, p.changes).map((x) => x.split(' ')[0])).toEqual(['UPDATE', 'DELETE', 'DELETE', 'INSERT', 'INSERT'])
+      const bad = { ...p.changes, inserts: [...p.changes.inserts, { id: 50, name: 'twice' }] }
+      await expect(applyResultEdits(live, s, src.ref, bad)).rejects.toThrow()
+      expect(await rows(other, 'SELECT id, name FROM items ORDER BY id')).toEqual([[1, 'a'], [2, 'b'], [3, 'c']])
+
+      expect((await applyResultEdits(live, s, src.ref, p.changes)).rows).toEqual([{ id: 3, name: 'C', price: 3.5 }])
+      const id = kind === 'duckdb' ? 100 : 4
+      expect((await rows(other, 'SELECT * FROM items ORDER BY id')).map((x) => x.map(String))).toEqual([['3', 'C', '3.5'], [String(id), 'new', '9.5'], ['50', 'fifty', 'null']].sort((a, b) => Number(a[0]) - Number(b[0])))
+      const again = await rerunResult(live, s, sql, 500)
+      expect(again?.rows).toHaveLength(3)
+      expect(again?.place).toBe(r.place)
+      expect(await rerunResult(live, s, 'DELETE FROM items', 500)).toBeNull()
+
+      // Deleting a row someone else changed
+      await run(other, "UPDATE items SET name = 'theirs' WHERE id = 3")
+      const del = buildResultChanges(src, again!.rows, { cells: {}, deleted: [0], added: [] }).changes
+      await expect(applyResultEdits(live, s, src.ref, del)).rejects.toThrow('다른 곳에서')
     })
 
     it(`${kind}: a temp table with the same name is the one that changes`, async () => {
@@ -97,7 +126,7 @@ describe('editing query results', () => {
       expect(r.rows).toEqual([[1, 'temp']])
       expect(r.place).toBe(s.place)
       const src = await resultSource(live, s, 'SELECT * FROM t', names(r))
-      await applyResultEdits(live, s, src.ref, [edit(src, r, 0, { v: 'x' })])
+      await save(live, s, src.ref, [edit(src, r, 0, { v: 'x' })])
       expect(await rows(s, 'SELECT v FROM temp.t')).toEqual([['x']])
       expect(await rows(other, 'SELECT v FROM t')).toEqual([['real']])
     })
@@ -109,7 +138,7 @@ describe('editing query results', () => {
       const go = async (v: Cell, i = 0) => {
         const r = await run(s, 'SELECT * FROM t ORDER BY id')
         const src = await resultSource(live, s, 'SELECT * FROM t ORDER BY id', names(r))
-        return applyResultEdits(live, s, src.ref, [edit(src, r, i, { v })])
+        return save(live, s, src.ref, [edit(src, r, i, { v })])
       }
       // Typed BEGIN on autocommit
       await run(s, 'BEGIN')
@@ -152,7 +181,7 @@ describe('editing query results', () => {
       // Still manual: neither a statement nor a result edit may reach the DB by itself
       const r = await run(s, 'SELECT * FROM t')
       const src = await resultSource(live, s, 'SELECT * FROM t', names(r))
-      expect((await applyResultEdits(live, s, src.ref, [edit(src, r, 0, { v: 'b' })])).committed).toBe(false)
+      expect((await save(live, s, src.ref, [edit(src, r, 0, { v: 'b' })])).committed).toBe(false)
       expect(await rows(other, 'SELECT * FROM t')).toEqual([[1, 'a']])
       await expect(s.endTransaction(true)).rejects.toThrow('되돌려졌어요')
       await s.endTransaction(true)
@@ -171,7 +200,7 @@ describe('editing query results', () => {
     const src = await resultSource(live, s, sql, names(r))
     const e = edit(src, r, 0, { points: 11 })
     expect(e).toEqual({ key: ['red'], values: { points: 11 }, before: { constructor: 'red', valueOf: 'x', points: 10 } })
-    const done = await applyResultEdits(live, s, src.ref, [e])
+    const done = await save(live, s, src.ref, [e])
     expect(patchRows(src, r.rows, [{ row: 0, values: done.rows[0] }])).toEqual([['red', 'x', 11]])
     expect(patchRows(src, r.rows, [{ row: 0, values: { points: 12 } }])).toEqual([['red', 'x', 12]])
   })
@@ -185,7 +214,7 @@ describe('editing query results', () => {
     const src = await resultSource(live, s, sql, names(r))
     expect(src.columns.map((c) => c?.writable)).toEqual([true, true, true, false])
     // Changing part of the key: the row is read back under its new key
-    const done = await applyResultEdits(live, s, src.ref, [edit(src, r, 1, { 'my col': 'z', b: 'yy' })])
+    const done = await save(live, s, src.ref, [edit(src, r, 1, { 'my col': 'z', b: 'yy' })])
     expect(done.rows).toEqual([{ a: 1, b: 'yy', 'my col': 'z', g: 2 }])
     expect(await rows(s, 'SELECT b, "my col" FROM "Odd Name" ORDER BY b')).toEqual([['x', 'p'], ['yy', 'z']])
   })

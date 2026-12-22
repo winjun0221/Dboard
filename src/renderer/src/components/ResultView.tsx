@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { BarChart3, Eraser, GitCompareArrows, LoaderCircle, Pin, ClipboardCopy, Download, ListPlus, Pencil, Save, TableProperties, TriangleAlert, Undo2 } from 'lucide-react'
+import { BarChart3, Eraser, GitCompareArrows, LoaderCircle, Pin, ClipboardCopy, Download, ListPlus, Pencil, Plus, Save, TableProperties, Trash2, TriangleAlert, Undo2 } from 'lucide-react'
 import { isBin, type Cell, type Dialect, type SortKey, type StatementResult } from '../../../shared/types'
 import { referencedTables } from '../../../shared/sql'
 import { Grid, type GridHandle, type Sel } from './Grid'
@@ -12,7 +12,7 @@ import { api, errorText } from '../api'
 import { useUi } from '../ui'
 import { t } from '../i18n'
 import { cellCopy, compareCells, fmtNum, formatMs, isNumericType } from '../format'
-import type { ResultEditing } from '../resultEditing'
+import { countPending, type ResultEditing } from '../resultEditing'
 
 export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlite', label, onPin, compareWith, editing }: {
   result: StatementResult
@@ -63,14 +63,22 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
     ui.notify(t('{n}행을 복사했어요', { n: fmtNum(result.rows.length) }), 'success')
   }
 
-  const edited = editing?.state.cells
+  const pending = editing?.state.pending
+  const base = result.rows.length
+  const rowCount = base + (pending?.added.length ?? 0)
+  /** Row on screen → row of the result (added rows come after them) */
+  const at = (r: number) => (r < base ? order[r] : r)
+  const edit = (r: number) => (r < base ? pending?.cells[order[r]] : pending?.added[r - base])
   const cell = (r: number, c: number): Cell => {
-    const row = edited?.[order[r]]
-    return row && c in row ? row[c] : result.rows[order[r]][c]
+    const row = edit(r)
+    return row && c in row ? row[c] : r < base ? result.rows[order[r]][c] : null
   }
+  const deleted = useMemo(() => new Set(pending?.deleted), [pending])
   const source = editing?.state.source
+  const rowClass = (r: number) => (r >= base ? 'added' : deleted.has(order[r]) ? 'deleted' : '')
+  const cellClass = (r: number, c: number) => (Object.hasOwn(edit(r) ?? {}, c) ? 'edited' : r >= base ? 'default' : '')
   const typed = useRef('')
-  const canEdit = (_r: number, c: number) => !!source?.columns[c]?.writable && !editing?.state.saving
+  const canEdit = (r: number, c: number) => !!source?.columns[c]?.writable && !editing?.state.saving && !deleted.has(at(r))
   // The first edit asks the DB which table this is, then opens the cell
   const startEditing = async (r: number, c: number, initial?: string) => {
     if (!editing) return
@@ -86,15 +94,32 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
   const denied = (r: number, c: number, initial?: string) => {
     if (!editing) return
     if (!source) return void startEditing(r, c, initial)
-    if (!editing.state.saving) ui.notify(source.columns[c] ? t('이 열은 고칠 수 없어요 (계산 열·자동 번호이거나 같은 열이 앞에 또 있어요)') : t('식으로 만든 열이라 고칠 수 없어요'), 'warn')
+    if (!editing.state.saving && !deleted.has(at(r))) ui.notify(source.columns[c] ? t('이 열은 고칠 수 없어요 (계산 열·자동 번호이거나 같은 열이 앞에 또 있어요)') : t('식으로 만든 열이라 고칠 수 없어요'), 'warn')
   }
-  const changed = Object.keys(edited ?? {}).length
-  const stats = useMemo(() => selectionStats(sel, cell), [sel, order, edited, result])
+  const addRow = async () => {
+    const src = source ?? await editing?.start()
+    if (!editing || !src) return
+    editing.add()
+    setChart(false)
+    if (record) return setRecRow(rowCount)
+    const free = src.columns.findIndex((c) => c?.writable && !c.autoIncrement)
+    const first = free >= 0 ? free : Math.max(0, src.columns.findIndex((c) => c?.writable))
+    window.setTimeout(() => {
+      grid.current?.select(rowCount, first)
+      grid.current?.edit(rowCount, first)
+    }, 30)
+  }
+  const rowsOf = (s: Sel) => Array.from({ length: s.r1 - s.r0 + 1 }, (_, i) => at(s.r0 + i))
+  const removeRows = async (rows: number[]) => {
+    if (rows.length && (source || await editing?.start())) editing?.remove(rows)
+  }
+  const changed = pending ? countPending(pending) : 0
+  const stats = useMemo(() => selectionStats(sel, cell), [sel, order, pending, result])
   const openValue = (r: number, c: number) => {
     const v = cell(r, c)
     ui.open((close) => (
       <ValueDialog column={columns[c].name} type={columns[c].type} value={v} readOnly={!canEdit(r, c) || (v !== null && isBin(v))} onClose={close}
-        onSubmit={(nv) => { editing?.set([[order[r], c, nv]]); close() }} />
+        onSubmit={(nv) => { editing?.set([[at(r), c, nv]]); close() }} />
     ))
   }
 
@@ -135,6 +160,8 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
         {editing && (source ? (
           <>
             <span className="bar-sep" />
+            <button className="tbtn" onClick={() => void addRow()} disabled={editing.state.saving}><Plus />{t('행 추가')}</button>
+            <button className="tbtn" onClick={() => { const s = grid.current?.selection(); void removeRows(record ? [at(recRow)] : s ? rowsOf(s) : []) }} disabled={editing.state.saving || chart}><Trash2 />{t('행 삭제')}</button>
             <button className="tbtn" onClick={editing.undo} disabled={!editing.state.undo.length || editing.state.saving} title={t('마지막 변경 되돌리기 (Ctrl+Z)')}><Undo2 />{t('되돌리기')}</button>
             <button className="tbtn" onClick={editing.discard} disabled={!changed || editing.state.saving} title={t('저장하지 않은 변경을 모두 버리기')}><Eraser />{t('모두 되돌리기')}</button>
             <button className={`tbtn ${changed ? 'primary' : ''}`} onClick={editing.save} disabled={!changed || editing.state.saving} title={t('실행할 SQL을 미리 보고 저장 (Ctrl+S)')}>
@@ -142,7 +169,7 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
             </button>
           </>
         ) : (
-          <button className="tbtn" onClick={() => void editing.start()} disabled={editing.state.loading} title={t('이 결과의 값을 바로 고치기 — 칸을 더블클릭해도 돼요')}>
+          <button className="tbtn" onClick={() => void editing.start()} disabled={editing.state.loading} title={t('이 결과에서 바로 값을 고치고 행을 추가·삭제하기 — 칸을 더블클릭해도 돼요')}>
             {editing.state.loading ? <LoaderCircle className="spin" /> : <Pencil />}{t('고치기')}
           </button>
         ))}
@@ -163,19 +190,26 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
       {chart ? (
         <ResultChart columns={columns} rows={order.map((i) => result.rows[i])} name="chart" />
       ) : record ? (
-        <RecordView columns={columns} row={recRow} rowCount={result.rows.length} cell={cell} cellClass={(r, c) => (edited?.[order[r]] && c in edited[order[r]] ? 'edited' : '')} onRow={(r) => setRecRow(Math.max(0, Math.min(result.rows.length - 1, r)))} onOpen={openValue} />
+        <RecordView columns={columns} row={recRow} rowCount={rowCount} cell={cell} label={(r) => (r >= base ? '+' : String(r + 1))} cellClass={(r, c) => rowClass(r) || cellClass(r, c)} onRow={(r) => setRecRow(Math.max(0, Math.min(rowCount - 1, r)))} onOpen={openValue} />
       ) : (
       <Grid
         onSelect={setSel}
         handle={grid}
         columns={columns}
-        rowCount={result.rows.length}
+        rowCount={rowCount}
         cell={cell}
-        cellClass={(r, c) => (edited?.[order[r]] && c in edited[order[r]] ? 'edited' : '')}
+        rowLabel={(r) => (r >= base ? '+' : String(r + 1))}
+        textOf={(r, c) => (r >= base && !Object.hasOwn(edit(r) ?? {}, c) ? (source?.columns[c] ? 'DEFAULT' : '') : undefined)}
+        rowClass={rowClass}
+        cellClass={cellClass}
         canEdit={canEdit}
-        onEdit={(r, c, v) => editing?.set([[order[r], c, v]])}
+        onEdit={(r, c, v) => editing?.set([[at(r), c, v]])}
         onEditDenied={editing && denied}
-        onKey={(e) => {
+        onKey={(e, s) => {
+          if (editing && e.key === 'Delete' && s) {
+            void removeRows(rowsOf(s))
+            return true
+          }
           if (!source || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return false
           if (e.key === 'z' || e.key === 'Z') editing?.undo()
           else if (e.key === 's' || e.key === 'S') editing?.save()
@@ -191,9 +225,13 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
           s.r0 === s.r1 && s.c0 === s.c1 && { label: canEdit(s.r0, s.c0) ? t('값 보기·고치기…') : t('값 보기…'), icon: Pencil, onClick: () => openValue(s.r0, s.c0) },
           !!source && { label: t('NULL로'), onClick: () => {
             const list: [number, number, Cell][] = []
-            for (let r = s.r0; r <= s.r1; r++) for (let c = s.c0; c <= s.c1; c++) if (canEdit(r, c)) list.push([order[r], c, null])
+            for (let r = s.r0; r <= s.r1; r++) for (let c = s.c0; c <= s.c1; c++) if (canEdit(r, c)) list.push([at(r), c, null])
             editing?.set(list)
           } },
+          editing && 'sep',
+          editing && { label: t('행 추가'), icon: Plus, onClick: () => void addRow() },
+          editing && { label: t('행 삭제'), icon: Trash2, hint: 'Delete', danger: true, onClick: () => void removeRows(rowsOf(s)) },
+          !!editing && rowsOf(s).some((r) => pending?.cells[r] || deleted.has(r)) && { label: t('이 행 되돌리기'), icon: Undo2, onClick: () => editing.revert(rowsOf(s)) },
           'sep',
           { label: t('내보내기…'), icon: Download, onClick: doExport },
         ])}

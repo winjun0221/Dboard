@@ -6,7 +6,7 @@ import { GEN_KINDS, type ColumnGen, type FakeSpec } from '../shared/fakedata'
 import type { TaskSchedule } from '../shared/schedule'
 import {
   CSV_DELIMITERS, DRIVER_KINDS, EXPORT_FORMATS, type Cell, type ConnectionConfig, type CsvReadOptions, type CsvWriteOptions, type DataQuery, type ImportOptions,
-  type DumpObject, type DumpOptions, type NosqlAction, type NosqlChange, type NosqlValue, REDIS_NEW_TYPES, type ResultEdit, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type CodeTemplate, MAX_TEMPLATE_SQL, MAX_TEMPLATES, TEMPLATE_NAME, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS, MSSQL_AUTHS } from '../shared/types'
+  type DumpObject, type DumpOptions, type NosqlAction, type NosqlChange, type NosqlValue, REDIS_NEW_TYPES, type ResultChanges, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type CodeTemplate, MAX_TEMPLATE_SQL, MAX_TEMPLATES, TEMPLATE_NAME, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS, MSSQL_AUTHS } from '../shared/types'
 
 export function checkDumpOptions(v: unknown): DumpOptions {
   const o = checkObject(v)
@@ -171,12 +171,17 @@ export function checkTemplates(v: unknown): CodeTemplate[] {
   return out
 }
 
-export function checkResultEdits(v: unknown): ResultEdit[] {
-  if (!Array.isArray(v) || v.length > 10_000) throw new Error(t('잘못된 요청'))
-  return v.map((c) => {
-    const o = checkObject(c)
-    return { key: checkCells(o.key, 1000), values: checkValues(o.values), before: checkValues(o.before) }
-  })
+export function checkResultChanges(v: unknown): ResultChanges {
+  const list = <T>(x: unknown, one: (o: Record<string, unknown>) => T): T[] => {
+    if (!Array.isArray(x) || x.length > 10_000) throw new Error(t('잘못된 요청'))
+    return x.map((c) => one(checkObject(c)))
+  }
+  const o = checkObject(v)
+  return {
+    edits: list(o.edits, (e) => ({ key: checkCells(e.key, 1000), values: checkValues(e.values), before: checkValues(e.before) })),
+    deletes: list(o.deletes, (e) => ({ key: checkCells(e.key, 1000), before: checkValues(e.before) })),
+    inserts: list(o.inserts, checkValues),
+  }
 }
 
 export function checkSort(v: unknown): SortKey[] {
