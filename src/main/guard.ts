@@ -297,6 +297,18 @@ export function checkTask(v: unknown): SavedTask {
       },
     }
   }
+  if (kind === 'sql') {
+    const e = checkObject(o.sql)
+    const r = e.result ? checkObject(e.result) : null
+    const options = r && checkCsvWrite(r.options)
+    return {
+      ...base,
+      sql: {
+        connId: checkId(e.connId), db: checkName(e.db ?? ''), schema: checkName(e.schema ?? ''), sql: checkSql(checkText(e.sql, 1_000_000)), atomic: e.atomic === true,
+        result: options && { options, file: checkTaskFile(r!.file, [options.format]) },
+      },
+    }
+  }
   const e = checkObject(o.compare)
   const ap = checkObject(e.apply ?? {})
   return { ...base, compare: { srcConn: checkId(e.srcConn), src: checkRef(e.src), dstConn: checkId(e.dstConn), dst: checkRef(e.dst), key: names(e.key ?? [], 100), apply: { insert: ap.insert === true, update: ap.update === true, delete: ap.delete === true } } }

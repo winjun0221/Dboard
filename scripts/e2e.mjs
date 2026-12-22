@@ -1039,6 +1039,7 @@ try {
     await qb.locator('.chart-bar button', { hasText: 'PNG' }).click()
     check('chart: save PNG', await until(() => fs.existsSync(chartPng) && fs.readFileSync(chartPng).subarray(1, 4).toString() === 'PNG'))
     await dashboards(win, qb)
+    await sqlTasks(win)
     await win.locator('.tab', { hasText: '쿼리 빌더' }).click()
     await win.keyboard.press('Control+w')
   }
@@ -1643,6 +1644,91 @@ async function dashboards(win, qb) {
   await dv.locator('.dash-bar button', { hasText: '지우기' }).click()
   await submit()
   check('dashboard: deleted with its tab', await until(async () => saved().length === 0 && (await win.locator('.tab.dash').count()) === 0))
+}
+
+/** SQL as a task: from the editor, edited in the panel, and from a result */
+async function sqlTasks(win) {
+  const dlg = win.locator('.dialog')
+  const submit = async () => {
+    await dlg.last().locator('button[type=submit]').click()
+    await until(async () => (await dlg.count()) === 0)
+  }
+  const item = (name) => win.locator('.task-item', { has: win.locator('.task-head b', { hasText: name }) })
+  const saved = () => JSON.parse(fs.readFileSync(path.join(userData, 'tasks.json'), 'utf8')).tasks
+  const files = (re) => fs.readdirSync(out).filter((f) => re.test(f))
+  const n = () => sql('SELECT COUNT(*) AS n FROM customers')[0].n
+  const before = n()
+
+  await win.keyboard.press('Control+]')
+  const ed = win.locator('.tab-pane:visible .editor-tab')
+  await ed.locator('.cm-content').click()
+  await win.keyboard.insertText("INSERT INTO customers (name, email) VALUES (:who, 'task1@e2e.kr');\nINSERT INTO customers (id, name) VALUES (1, '겹침');")
+  await ed.locator('.toolbar button[title^="작업으로 저장"]').click()
+  await dlg.locator('input').first().fill("'작업이'")
+  await dlg.locator('button[type=submit]').click()
+  check('sql task: variables are asked first and filled in', await until(async () => (await win.locator('.sql-task .cm-content').innerText().catch(() => '')).includes("VALUES ('작업이', 'task1@e2e.kr')")))
+  await dlg.locator('.field', { hasText: '작업 이름' }).locator('input').fill('고객 넣기')
+  await shot(win, '59-sql-task.png')
+  check('sql task: both or nothing is on', await dlg.locator('.check', { hasText: '모두 성공했을 때만' }).locator('input').isChecked())
+  await submit()
+  await win.locator('.panel-tab', { hasText: '작업' }).click()
+  await item('고객 넣기').locator('button[aria-label$="실행"]').click()
+  check('sql task: asks before changing data', await until(async () => (await dlg.innerText().catch(() => '')).includes('데이터가 바뀌어요')))
+  await submit()
+  check('sql task: a failing statement undoes the first', await until(async () => (await item('고객 넣기').locator('.task-run.fail').innerText().catch(() => '')).includes('2번째 문장(2번째 줄)')) && n() === before, `${before} → ${n()}`)
+
+  // Fixed in the panel, now with a file and a schedule
+  await item('고객 넣기').click({ button: 'right' })
+  await win.locator('.ctx-menu .menu-item', { hasText: '고치기…' }).click()
+  await win.locator('.sql-task .cm-content').click()
+  await win.keyboard.press('Control+a')
+  await win.keyboard.insertText("INSERT OR REPLACE INTO customers (name, email) VALUES ('작업이', 'task1@e2e.kr');\nSELECT name, email FROM customers WHERE email = 'task1@e2e.kr'")
+  await dlg.locator('.seg button', { hasText: '마지막 결과를 파일로' }).click()
+  check('sql task: a file has to be chosen', await dlg.locator('button[type=submit]').isDisabled())
+  await dlg.locator('.seg button', { hasText: 'JSON' }).click()
+  await nextDialog('save', path.join(out, 'sqltask_{date}.json'))
+  await dlg.locator('.row-input button').click()
+  await until(async () => (await dlg.locator('.row-input input').inputValue()).endsWith('sqltask_{date}.json'))
+  await dlg.locator('select[aria-label="예약 종류"]').selectOption('interval')
+  await dlg.locator('.field', { hasText: '간격 (분)' }).locator('input').fill('5')
+  await shot(win, '59-sql-task-file.png')
+  await submit()
+  const made = () => files(/^sqltask_\d{8}-\d{6}\.json$/)
+  check('sql task: runs on schedule and writes the result', await until(async () => made().length > 0 && (await item('고객 넣기').locator('.task-run.ok', { hasText: '(예약)' }).count()) === 1, 30000), String(made()))
+  const rows = JSON.parse(fs.readFileSync(path.join(out, made()[0]), 'utf8'))
+  check('sql task: file content', rows.length === 1 && rows[0].name === '작업이' && n() >= before + 1, JSON.stringify(rows))
+  await item('고객 넣기').click({ button: 'right' })
+  await win.locator('.ctx-menu .menu-item', { hasText: '예약…' }).click()
+  await dlg.locator('select[aria-label="예약 종류"]').selectOption('off')
+  await submit()
+  await until(async () => (await item('고객 넣기').locator('.task-sched').count()) === 0)
+  sql("DELETE FROM customers WHERE email = 'task1@e2e.kr'")
+
+  // From a result's export dialog
+  await ed.locator('.cm-content').click()
+  await win.keyboard.press('Control+a')
+  await win.keyboard.insertText('SELECT id, name FROM customers ORDER BY id LIMIT 3')
+  await win.keyboard.press('Control+Enter')
+  await ed.locator('.result-bar button', { hasText: '내보내기' }).click()
+  await dlg.locator('.seg button', { hasText: 'CSV' }).click()
+  await dlg.locator('.dialog-foot button', { hasText: '작업으로 저장' }).click()
+  await win.locator('.sql-task').waitFor()
+  check('sql task: from a result, saving to a file', (await dlg.locator('.field', { hasText: '작업 이름' }).locator('input').inputValue()) === 'customers' && (await dlg.locator('.seg button.on', { hasText: 'CSV' }).count()) === 1)
+  await nextDialog('save', path.join(out, 'top3.csv'))
+  await dlg.locator('.row-input button').click()
+  await until(async () => (await dlg.locator('.row-input input').inputValue()).endsWith('top3.csv'))
+  await submit()
+  await item('customers').locator('button[aria-label$="실행"]').click()
+  check('sql task: reading needs no question', await until(() => files(/^top3\.csv$/).length === 1) && fs.readFileSync(path.join(out, 'top3.csv'), 'utf8').trim().split(/\r?\n/).length === 4 && (await dlg.count()) === 0)
+  for (const name of ['고객 넣기', 'customers']) {
+    await item(name).click({ button: 'right' })
+    await win.locator('.ctx-menu .menu-item', { hasText: '지우기…' }).click()
+    await submit()
+  }
+  check('sql task: deleted', await until(() => saved().length === 0))
+  await win.locator('.panel-tab', { hasText: '탐색기' }).click()
+  await ed.locator('.cm-content').click()
+  await win.keyboard.press('Control+w')
 }
 
 /** Edit, add and delete in a Redis key / MongoDB collection, then the explorer menus */

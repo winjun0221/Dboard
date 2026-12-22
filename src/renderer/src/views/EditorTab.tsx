@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { format as formatSql } from 'sql-formatter'
 import {
-  AlignLeft, CheckCheck, CircleAlert, CircleCheck, CircleCheckBig, Database, FolderTree, GitCommitHorizontal, History, ListTree, LoaderCircle, Lock, Play,
+  AlignLeft, CheckCheck, CircleAlert, CircleCheck, CircleCheckBig, Database, FolderTree, GitCommitHorizontal, History, ListChecks, ListTree, LoaderCircle, Lock, Play,
   PlaySquare, Save, ShieldAlert, Square, Undo2, Pin, X, SpellCheck } from 'lucide-react'
 import { dialectOf, type DriverKind, type ExplainResult, type StatementResult, type TableRef } from '../../../shared/types'
 import { bindParams, findParams, firstKeyword, isDangerous, isReadOnlyQuery, splitSql, statementAt, tableNames, referencedTables } from '../../../shared/sql'
@@ -26,6 +26,7 @@ import { registerActions, registerEditor, type EditorActions } from '../editors'
 import { useResultEdits } from '../resultEditing'
 import { Dialog } from '../components/Dialog'
 import { ParamsDialog } from '../dialogs/ParamsDialog'
+import { useSqlTask } from '../dialogs/SqlTaskDialog'
 
 const PARAMS_KEY = 'dboard.params'
 
@@ -92,6 +93,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     onUncommitted: () => { if (manual) setPending((n) => n + 1) },
   })
   const addToDash = useAddToDashboard(conn, tab.db, tab.schema)
+  const sqlTask = useSqlTask()
   // Redis/MongoDB: no formatting, explain, check, or re-run export
   const sqlDb = features(d).sql
   const dbs = useDatabases(tab.connId, isOn)
@@ -159,6 +161,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       rollback: () => actions.current?.rollback(),
       toggleManual: () => actions.current?.toggleManual(),
       save: (as) => actions.current?.save(as),
+      saveTask: () => actions.current?.saveTask(),
       get running() {
         return actions.current?.running ?? false
       },
@@ -251,6 +254,34 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
     danger: true,
   })
 
+  /** Asks for the query variables and puts the values in; null = cancelled */
+  const withParams = async (pieces: string[]): Promise<string[] | null> => {
+    if (ws.settings.queryParams === false) return pieces
+    const names = [...new Set(pieces.flatMap((p) => findParams(p, d).map((x) => x.name)))]
+    if (!names.length) return pieces
+    const values = await new Promise<Record<string, string> | null>((resolve) => {
+      ui.open((close) => <ParamsDialog names={names} initial={loadParams()} onClose={() => { resolve(null); close() }} onSubmit={(v) => { resolve(v); close() }} />)
+    })
+    if (!values) return null
+    try {
+      localStorage.setItem(PARAMS_KEY, JSON.stringify({ ...loadParams(), ...values }))
+    } catch {
+      // Still run even if the values cannot be remembered
+    }
+    return pieces.map((p) => bindParams(p, d, values))
+  }
+
+  /** The selection, otherwise the whole text */
+  const saveTask = async () => {
+    const h = ed.current
+    if (!h) return
+    h.closePopups()
+    const text = (h.selection().text.trim() || h.text().trim())
+    if (!text) return ui.notify(t('작업으로 저장할 SQL이 없어요'), 'warn')
+    const bound = await withParams([text])
+    if (bound) sqlTask({ connId: tab.connId, db: tab.db, schema: tab.schema, sql: bound[0], name: tab.file ? tab.title.replace(/\.sql$/i, '') : '' })
+  }
+
   const run = async (mode: 'current' | 'script') => {
     if (running) return
     const h = ed.current
@@ -261,21 +292,9 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       ui.notify(t('실행할 SQL이 없어요'), 'warn')
       return
     }
-    if (ws.settings.queryParams !== false) {
-      const names = [...new Set(pieces.flatMap((p) => findParams(p, d).map((x) => x.name)))]
-      if (names.length) {
-        const values = await new Promise<Record<string, string> | null>((resolve) => {
-          ui.open((close) => <ParamsDialog names={names} initial={loadParams()} onClose={() => { resolve(null); close() }} onSubmit={(v) => { resolve(v); close() }} />)
-        })
-        if (!values) return
-        try {
-          localStorage.setItem(PARAMS_KEY, JSON.stringify({ ...loadParams(), ...values }))
-        } catch {
-          // Still run even if the values cannot be remembered
-        }
-        pieces = pieces.map((p) => bindParams(p, d, values))
-      }
-    }
+    const bound = await withParams(pieces)
+    if (!bound) return
+    pieces = bound
     const writes = pieces.filter((p) => !isReadOnlyQuery(p, d) && !END_WORDS.has(firstKeyword(p, d)))
     if (conn.readOnly === true && writes.length) {
       ui.notify(t('읽기 전용 접속이라 데이터나 구조를 바꾸는 문장은 실행할 수 없어요'), 'error')
@@ -472,7 +491,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
 
   actions.current = {
     run: (mode) => void run(mode), cancel: () => void cancel(), running, format: formatText, explain: () => void showPlan(),
-    commit: () => void endTx(true), rollback: () => void endTx(false), toggleManual: () => void toggleManual(), manual, pending, save: (as) => void saveFile(as),
+    commit: () => void endTx(true), rollback: () => void endTx(false), toggleManual: () => void toggleManual(), manual, pending, save: (as) => void saveFile(as), saveTask: () => void saveTask(),
   }
 
   const dbList = dbs.data?.databases ?? []
@@ -546,6 +565,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
         )}
         <span className="bar-sep" />
         <button className="tbtn icon" title={tab.file ? t('{file}에 저장 (Ctrl+S)', { file: tab.title }) : t('SQL 파일로 저장 (Ctrl+S)')} onClick={() => void saveFile(false)}><Save /></button>
+        <button className="tbtn icon" title={t('작업으로 저장 — 예약해서 실행하거나 결과를 파일로 저장 (고른 부분 또는 전체)')} onClick={() => void saveTask()}><ListChecks /></button>
         <button className="tbtn icon" title={t('실행 기록')} onClick={() => ws.setPanel('history')}><History /></button>
         {running && <span className="busy"><LoaderCircle className="spin" />{t('실행 중… {time}', { time: formatMs(elapsed) })}</span>}
         <span className="spacer" />
@@ -678,6 +698,7 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
             <ResultView key={view} result={runs[view].result!} name={conn.name} dialect={d} fetchAll={fetchAllFor(view)} exportAll={exportAllFor(view)}
               label={resultLabel(view)}
               onDash={addToDash(runs[view].sql, dashTitle(runs[view].sql))}
+              onTask={(options) => sqlTask({ connId: tab.connId, db: tab.db, schema: tab.schema, sql: runs[view as number].sql, name: dashTitle(runs[view as number].sql), options })}
               editing={conn.readOnly !== true && features(d).editRows && runs[view].result!.place !== undefined ? edits.editingFor(view, runs[view].sql, runs[view].result!) : undefined}
               onPin={() => {
                 const r = runs[view as number]

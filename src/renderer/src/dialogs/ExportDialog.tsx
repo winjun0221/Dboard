@@ -8,7 +8,7 @@ import { fmtNum } from '../format'
 const KEY = 'dboard.csv.write'
 const FORMAT_LABEL: Record<ExportFormat, string> = { csv: 'CSV', xlsx: tk('엑셀'), json: 'JSON', md: 'Markdown', html: 'HTML', xml: 'XML', txt: tk('글 (TXT)'), sql: tk('SQL (INSERT)') }
 
-function load(dialect: Dialect, table: string): CsvWriteOptions {
+export function loadExportOptions(dialect: Dialect, table: string): CsvWriteOptions {
   const def: CsvWriteOptions = { format: 'csv', table, dialect, delimiter: ',', header: true, bom: true, nullText: '' }
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<CsvWriteOptions>
@@ -19,41 +19,22 @@ function load(dialect: Dialect, table: string): CsvWriteOptions {
   }
 }
 
-/** Export options: format (CSV, Excel, JSON, Markdown, INSERT) and per-format options. With rerun (truncated result), choose 'fetched rows only / re-run for all' */
-export function ExportDialog({ title, rows, rerun, table = '', dialect = 'sqlite', onClose, onSubmit, onSaveTask }: {
-  title: string
-  rows: number | null
-  rerun?: { allowed: boolean }
-  table?: string
-  dialect?: Dialect
-  onClose: () => void
-  onSubmit: (o: CsvWriteOptions, all: boolean) => Promise<void> | void
-  onSaveTask?: (o: CsvWriteOptions) => void
-}) {
-  const [o, setO] = useState<CsvWriteOptions>(() => load(dialect, table))
-  const [all, setAll] = useState<'fetched' | 'all'>(rerun?.allowed ? 'all' : 'fetched')
-  const set = (p: Partial<CsvWriteOptions>) => setO((x) => ({ ...x, ...p }))
+interface Part {
+  value: CsvWriteOptions
+  onChange: (p: Partial<CsvWriteOptions>) => void
+}
+
+export function FormatField({ value: o, onChange: set }: Part) {
   return (
-    <Dialog title={title} icon={Download} width={500} submitLabel={t('저장할 곳 고르기…')} disabled={o.format === 'sql' && !o.table.trim()} onClose={onClose} footer={onSaveTask && <button type="button" className="btn" disabled={o.format === 'sql' && !o.table.trim()} onClick={() => onSaveTask(o)}><ListChecks />{t('작업으로 저장')}</button>} onSubmit={async () => {
-      try {
-        localStorage.setItem(KEY, JSON.stringify({ ...o, table: undefined, dialect: undefined }))
-      } catch {
-      }
-      await onSubmit(o, all === 'all')
-    }}>
-      <Field label={t('형식')}>
-        <Tabs value={o.format} onChange={(v) => set({ format: v })} tabs={EXPORT_FORMATS.map((f) => ({ value: f, label: t(FORMAT_LABEL[f]) }))} />
-      </Field>
-      {rerun && (
-        <Choice
-          value={all}
-          onChange={setAll}
-          options={([
-            { value: 'all', label: t('쿼리를 다시 실행해서 전부'), desc: rerun.allowed ? t('결과가 많아도 파일에 조금씩 써요') : t('SELECT처럼 읽기만 하는 문장만 다시 실행할 수 있어요') },
-            { value: 'fetched', label: t('가져온 {n}행만', { n: fmtNum(rows ?? 0) }), desc: t('지금 화면에 있는 행') },
-          ] as { value: 'all' | 'fetched'; label: string; desc: string }[]).filter((x) => x.value !== 'all' || rerun.allowed)}
-        />
-      )}
+    <Field label={t('형식')}>
+      <Tabs value={o.format} onChange={(v) => set({ format: v })} tabs={EXPORT_FORMATS.map((f) => ({ value: f, label: t(FORMAT_LABEL[f]) }))} />
+    </Field>
+  )
+}
+
+export function FormatOptions({ value: o, onChange: set }: Part) {
+  return (
+    <>
       {o.format === 'csv' && (
         <div className="two">
           <Field label={t('구분자')}>
@@ -83,6 +64,44 @@ export function ExportDialog({ title, rows, rerun, table = '', dialect = 'sqlite
       {o.format === 'csv' && <Check checked={o.bom} onChange={(v) => set({ bom: v })}>{t('엑셀에서 한글이 안 깨지게 (UTF-8 BOM)')}</Check>}
       {o.format === 'xlsx' && <p className="muted small">{t('숫자는 숫자로, 나머지는 글자로 들어가요. 한 시트에 104만 행까지예요.')}</p>}
       {o.format === 'json' && <p className="muted small">{t('행마다 {열: 값} 객체가 든 배열이에요. 바이너리는 0x… 글자로 들어가요.')}</p>}
+    </>
+  )
+}
+
+/** Export options: format (CSV, Excel, JSON, Markdown, INSERT) and per-format options. With rerun (truncated result), choose 'fetched rows only / re-run for all' */
+export function ExportDialog({ title, rows, rerun, table = '', dialect = 'sqlite', onClose, onSubmit, onSaveTask }: {
+  title: string
+  rows: number | null
+  rerun?: { allowed: boolean }
+  table?: string
+  dialect?: Dialect
+  onClose: () => void
+  onSubmit: (o: CsvWriteOptions, all: boolean) => Promise<void> | void
+  onSaveTask?: (o: CsvWriteOptions) => void
+}) {
+  const [o, setO] = useState<CsvWriteOptions>(() => loadExportOptions(dialect, table))
+  const [all, setAll] = useState<'fetched' | 'all'>(rerun?.allowed ? 'all' : 'fetched')
+  const set = (p: Partial<CsvWriteOptions>) => setO((x) => ({ ...x, ...p }))
+  return (
+    <Dialog title={title} icon={Download} width={500} submitLabel={t('저장할 곳 고르기…')} disabled={o.format === 'sql' && !o.table.trim()} onClose={onClose} footer={onSaveTask && <button type="button" className="btn" disabled={o.format === 'sql' && !o.table.trim()} onClick={() => onSaveTask(o)}><ListChecks />{t('작업으로 저장')}</button>} onSubmit={async () => {
+      try {
+        localStorage.setItem(KEY, JSON.stringify({ ...o, table: undefined, dialect: undefined }))
+      } catch {
+      }
+      await onSubmit(o, all === 'all')
+    }}>
+      <FormatField value={o} onChange={set} />
+      {rerun && (
+        <Choice
+          value={all}
+          onChange={setAll}
+          options={([
+            { value: 'all', label: t('쿼리를 다시 실행해서 전부'), desc: rerun.allowed ? t('결과가 많아도 파일에 조금씩 써요') : t('SELECT처럼 읽기만 하는 문장만 다시 실행할 수 있어요') },
+            { value: 'fetched', label: t('가져온 {n}행만', { n: fmtNum(rows ?? 0) }), desc: t('지금 화면에 있는 행') },
+          ] as { value: 'all' | 'fetched'; label: string; desc: string }[]).filter((x) => x.value !== 'all' || rerun.allowed)}
+        />
+      )}
+      <FormatOptions value={o} onChange={set} />
     </Dialog>
   )
 }

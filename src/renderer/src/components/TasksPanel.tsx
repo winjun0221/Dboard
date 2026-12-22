@@ -1,19 +1,22 @@
-// Side panel "Tasks" tab: saved tasks (export, dump, data transfer, data compare) with run, rename, delete, and last result.
-// Tasks are created via "Save as task" in each dialog (saveTaskFlow)
+// Side panel "Tasks" tab: saved tasks with run, schedule, rename, delete, and last result.
+// Created via "Save as task" in each dialog (saveTaskFlow, SQL: useSqlTask)
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlarmClock, ArrowRightLeft, CircleAlert, CircleCheck, DatabaseBackup, Download, GitCompareArrows, ListChecks, LoaderCircle, PenLine, Play, Power, Square, Trash2, TriangleAlert } from 'lucide-react'
+import { AlarmClock, ArrowRightLeft, CircleAlert, CircleCheck, DatabaseBackup, Download, GitCompareArrows, ListChecks, LoaderCircle, PenLine, Play, Plus, Power, Square, SquarePen, SquareTerminal, Trash2, TriangleAlert } from 'lucide-react'
 import { describeSchedule, nextRun, NO_SCHEDULE, type TaskSchedule } from '../../../shared/schedule'
-import { Check, Dialog, Field } from './Dialog'
-import { taskConns, type SavedTask, type TaskKind } from '../../../shared/types'
+import { Dialog } from './Dialog'
+import { dialectOf, taskConns, type SavedTask, type TaskKind } from '../../../shared/types'
+import { isReadOnlyQuery, splitSql } from '../../../shared/sql'
 import { api, errorText } from '../api'
 import { useWs } from '../ws'
 import { useUi, type Ui } from '../ui'
 import { RenameDialog } from '../dialogs/RenameDialog'
+import { ScheduleFields, scheduleOk } from '../dialogs/ScheduleFields'
+import { useSqlTask } from '../dialogs/SqlTaskDialog'
 import { t, tk } from '../i18n'
 
-const ICON = { export: Download, dump: DatabaseBackup, transfer: ArrowRightLeft, compare: GitCompareArrows }
-const KIND: Record<TaskKind, string> = { export: tk('내보내기'), dump: tk('SQL 덤프'), transfer: tk('데이터 옮기기'), compare: tk('데이터 비교') }
+const ICON = { export: Download, dump: DatabaseBackup, transfer: ArrowRightLeft, compare: GitCompareArrows, sql: SquareTerminal }
+const KIND: Record<TaskKind, string> = { export: tk('내보내기'), dump: tk('SQL 덤프'), transfer: tk('데이터 옮기기'), compare: tk('데이터 비교'), sql: tk('SQL 실행') }
 
 export async function saveTaskFlow(ui: Ui, draft: Omit<SavedTask, 'id' | 'name'>, defaultName: string, file?: { ext: string; set: (path: string) => Omit<SavedTask, 'id' | 'name'> }): Promise<void> {
   const name = await new Promise<string | null>((resolve) => {
@@ -44,6 +47,17 @@ export function TasksPanel() {
   const background = useQuery({ queryKey: ['tasks', 'background'], queryFn: () => api.taskBackground(), refetchInterval: 15_000 })
   const [running, setRunning] = useState<{ id: string; key: string } | null>(null)
   const refresh = () => void qc.invalidateQueries({ queryKey: ['tasks'] })
+  const sqlTask = useSqlTask()
+
+  /** Connection whose data the task changes, undefined if it only reads */
+  const changes = (x: SavedTask): string | undefined => {
+    if (x.transfer) return x.transfer.dstConn
+    if (x.compare) return x.compare.apply.insert || x.compare.apply.update || x.compare.apply.delete ? x.compare.dstConn : undefined
+    const c = x.sql && ws.conn(x.sql.connId)
+    if (!x.sql || !c) return undefined
+    const d = dialectOf(c.driver)
+    return splitSql(x.sql.sql, d).some((y) => !isReadOnlyQuery(y.text, d)) ? c.id : undefined
+  }
 
   const run = async (x: SavedTask) => {
     // Connect the connections it uses first (asks for unsaved passwords)
@@ -51,8 +65,9 @@ export function TasksPanel() {
       if (!ws.conn(id)) return ui.notify(t('작업이 쓰는 접속이 지워졌어요'), 'error')
       if (!(await ws.ensureConnected(id))) return
     }
-    if (x.kind === 'transfer' || (x.kind === 'compare' && x.compare && (x.compare.apply.insert || x.compare.apply.update || x.compare.apply.delete))) {
-      const dst = ws.conn(x.transfer?.dstConn ?? x.compare!.dstConn)
+    const target = changes(x)
+    if (target !== undefined) {
+      const dst = ws.conn(target)
       const ok = await ui.confirm({
         title: t('작업 실행'),
         message: `${dst?.production === true ? t('대상 "{name}"은(는) 운영 DB예요. ', { name: dst.name }) : ''}${t('"{task}"을(를) 실행하면 대상 데이터가 바뀌어요. 실행할까요?', { task: x.name })}`,
@@ -66,7 +81,9 @@ export function TasksPanel() {
     try {
       const r = await api.runTask(x.id, key)
       ui.notify(`${x.name}: ${r.message}`, r.ok ? 'success' : 'error')
-      if (x.kind === 'transfer' || x.kind === 'compare') void qc.invalidateQueries({ queryKey: ['table-data'] })
+      if (target !== undefined) void qc.invalidateQueries({ queryKey: ['table-data'] })
+      // SQL can also create or drop things
+      if (target !== undefined && x.kind === 'sql') void qc.invalidateQueries({ predicate: (q) => q.queryKey[1] === target })
     } catch (e) {
       ui.notify(errorText(e), 'error')
     } finally {
@@ -100,16 +117,21 @@ export function TasksPanel() {
     if (x.dump) return `${c(x.dump.connId)} · ${t('{n}개', { n: x.dump.objects.length })} → SQL`
     if (x.transfer) return `${c(x.transfer.srcConn)} → ${c(x.transfer.dstConn)} · ${t('표 {n}개', { n: x.transfer.tables.length })}`
     if (x.compare) return `${c(x.compare.srcConn)}.${x.compare.src.table} ↔ ${c(x.compare.dstConn)}.${x.compare.dst.table}`
+    if (x.sql) return `${c(x.sql.connId)} · ${x.sql.sql.replace(/\s+/g, ' ').slice(0, 80)}${x.sql.result ? ` → ${x.sql.result.options.format.toUpperCase()}` : ''}`
     return ''
   }
 
   return (
     <div className="tasks-panel">
+      <button type="button" className="btn small" disabled={!ws.connections.length} onClick={() => {
+        const c = ws.connections.find((x) => x.id === ws.lastConnId) ?? ws.connections[0]
+        sqlTask({ connId: c.id, db: '', schema: '', sql: '' })
+      }}><Plus />{t('새 SQL 작업…')}</button>
       {tasks.isLoading && <div className="center-fill"><LoaderCircle className="spin" /></div>}
       {tasks.data && !tasks.data.length && (
         <div className="empty-hint muted small">
           <ListChecks />
-          <p>{t('저장한 작업이 없어요. 내보내기·SQL 덤프·데이터 옮기기·데이터 비교 창의 "작업으로 저장"으로 설정을 저장해 두면 여기서 한 번에 다시 실행할 수 있어요.')}</p>
+          <p>{t('저장한 작업이 없어요. 내보내기·SQL 덤프·데이터 옮기기·데이터 비교 창이나 SQL 편집기의 "작업으로 저장"으로 저장해 두면 여기서 한 번에 다시 실행하거나 예약할 수 있어요.')}</p>
         </div>
       )}
       {tasks.data?.map((x) => {
@@ -118,6 +140,7 @@ export function TasksPanel() {
         return (
           <div key={x.id} className="task-item" onContextMenu={(e) => ui.menu(e, [
             { label: t('실행'), icon: Play, disabled: !!running, onClick: () => void run(x) },
+            x.kind === 'sql' && { label: t('고치기…'), icon: SquarePen, onClick: () => sqlTask(x) },
             { label: t('예약…'), icon: AlarmClock, onClick: () => schedule(x) },
             { label: t('이름 바꾸기…'), icon: PenLine, onClick: () => rename(x) },
             'sep',
@@ -149,50 +172,11 @@ export function TasksPanel() {
   )
 }
 
-const DAYS = [tk('일'), tk('월'), tk('화'), tk('수'), tk('목'), tk('금'), tk('토')]
-
 function ScheduleDialog({ task, onClose, onSave }: { task: SavedTask; onClose: () => void; onSave: (s: TaskSchedule) => void }) {
   const [s, setS] = useState<TaskSchedule>(task.schedule ?? NO_SCHEDULE)
-  const set = (p: Partial<TaskSchedule>) => setS((x) => ({ ...x, ...p }))
-  const next = nextRun(s, new Date())
-  const lock = useQuery({ queryKey: ['lock-state'], queryFn: () => api.lockState() })
   return (
-    <Dialog title={t('작업 예약 — {name}', { name: task.name })} icon={AlarmClock} width={460} submitLabel={t('저장')} disabled={s.kind === 'weekly' && !s.days.length} onClose={onClose} onSubmit={() => onSave(s)}>
-      <Field label={t('언제')}>
-        <select value={s.kind} onChange={(e) => set({ kind: e.target.value as TaskSchedule['kind'] })} aria-label={t('예약 종류')}>
-          <option value="off">{t('예약 안 함 (직접 실행만)')}</option>
-          <option value="daily">{t('매일')}</option>
-          <option value="weekly">{t('매주')}</option>
-          <option value="interval">{t('몇 분마다')}</option>
-        </select>
-      </Field>
-      {(s.kind === 'daily' || s.kind === 'weekly') && (
-        <Field label={t('시각')}>
-          <input type="time" value={s.time} onChange={(e) => set({ time: e.target.value })} aria-label={t('시각')} />
-        </Field>
-      )}
-      {s.kind === 'weekly' && (
-        <Field label={t('요일')}>
-          <div className="sched-days">
-            {DAYS.map((d, i) => (
-              <Check key={i} checked={s.days.includes(i)} onChange={(v) => set({ days: v ? [...s.days, i] : s.days.filter((x) => x !== i) })}>{t(d)}</Check>
-            ))}
-          </div>
-        </Field>
-      )}
-      {s.kind === 'interval' && (
-        <Field label={t('간격 (분)')} hint={t('5분 ~ 1440분(하루)')}>
-          <input type="number" min={5} max={1440} value={s.minutes} onChange={(e) => set({ minutes: Math.max(5, Math.min(1440, Number(e.target.value) || 60)) })} style={{ width: 120 }} />
-        </Field>
-      )}
-      {s.kind !== 'off' && (
-        <Check checked={s.background === true} onChange={(v) => set({ background: v })}>{t('DBoard가 꺼져 있어도 실행하기')}</Check>
-      )}
-      {s.kind !== 'off' && s.background && (lock.data?.enabled
-        ? <div className="banner warn inline"><TriangleAlert />{t('마스터 비밀번호를 켜 두면 저장된 비밀번호를 읽을 수 없어서 DBoard가 켜져 있을 때만 실행해요')}</div>
-        : <p className="muted small">{t('Windows 작업 스케줄러에 등록해요. PC가 켜져 있고 Windows에 로그인한 상태여야 해요.')}</p>)}
-      {s.kind !== 'off' && <Check checked={s.catchUp} onChange={(v) => set({ catchUp: v })}>{s.background ? t('PC가 꺼져 있어서 놓친 실행은 나중에 한 번 하기') : t('앱이 꺼져 있던 동안 놓친 실행은 켤 때 한 번 하기')}</Check>}
-      {s.kind !== 'off' && next && <p className="muted small">{t('다음 실행: {when}', { when: next.toLocaleString() })}</p>}
+    <Dialog title={t('작업 예약 — {name}', { name: task.name })} icon={AlarmClock} width={460} submitLabel={t('저장')} disabled={!scheduleOk(s)} onClose={onClose} onSubmit={() => onSave(s)}>
+      <ScheduleFields value={s} onChange={setS} />
       <p className="muted small">{t('끝나면 Windows 알림으로 알려 줘요. 비밀번호를 저장한 접속만 예약으로 연결할 수 있어요.')}</p>
     </Dialog>
   )

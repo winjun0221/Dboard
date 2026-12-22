@@ -117,8 +117,10 @@ async function writeXlsx(file: string, o: CsvWriteOptions, run: RowSource): Prom
       return
     }
     const w = out.write(chunk)
+    w.catch(() => undefined)
     pending = pending.then(() => w)
     if (final) pending = pending.then(() => out.end())
+    pending.catch(() => undefined)
   })
   const push = async (entry: ZipDeflate, s: string, final = false) => {
     entry.push(strToU8(s), final)
@@ -193,6 +195,8 @@ export async function writeExport(file: string, o: CsvWriteOptions, run: RowSour
       } else if (o.format === 'xml') {
         header = out.write(`<?xml version="1.0" encoding="UTF-8"?>\n<export${o.table.trim() ? ` table="${xmlText(o.table.trim()).replace(/"/g, '&quot;')}"` : ''}>\n`)
       }
+      // Awaited with the first rows, which may come after the write has failed
+      header.catch(() => undefined)
     }
     let widths: number[] | null = null
     const txtCell = (v: Cell) => (v === null ? o.nullText : String(binText(v))).replace(/\r?\n/g, '↵').replace(/\t/g, ' ')

@@ -11,6 +11,7 @@ export interface EditorActions {
   rollback(): void
   toggleManual(): void
   save(as: boolean): void
+  saveTask(): void
   manual: boolean
   pending: number
 }

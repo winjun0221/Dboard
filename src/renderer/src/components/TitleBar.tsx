@@ -1,7 +1,7 @@
 import { useRef, useState, type MouseEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  AlignLeft, CircleCheckBig, CircleHelp, DatabaseBackup, ExternalLink, ListTree, Undo2, FilePlay, ScrollText, History, Info, Keyboard, LogOut, PanelLeft, Play, PlaySquare, Plus, RefreshCw, Settings, Square, SquareTerminal, X, Database, FolderOpen, Save, Activity, FileCode2, Download, Upload, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, LayoutDashboard, Users,
+  AlignLeft, CircleCheckBig, CircleHelp, DatabaseBackup, ExternalLink, ListChecks, ListTree, Undo2, FilePlay, ScrollText, History, Info, Keyboard, LogOut, PanelLeft, Play, PlaySquare, Plus, RefreshCw, Settings, Square, SquareTerminal, X, Database, FolderOpen, Save, Activity, FileCode2, Download, Upload, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, LayoutDashboard, Users,
 } from 'lucide-react'
 import { dialectOf, type AppSettings, type DriverKind } from '../../../shared/types'
 import { features } from '../../../shared/features'
@@ -149,6 +149,7 @@ export function TitleBar({ actions }: { actions: ShellActions }) {
           { label: t('실행 취소'), icon: Square, disabled: !ed?.running, onClick: () => ed?.cancel() },
           { label: t('실행 계획'), icon: ListTree, hint: 'Ctrl+Shift+E', disabled: !ed || ed.running, onClick: () => ed?.explain() },
           { label: t('SQL 정렬'), icon: AlignLeft, hint: 'Ctrl+Shift+F', disabled: !ed, onClick: () => ed?.format() },
+          { label: t('작업으로 저장·예약…'), icon: ListChecks, disabled: !ed, onClick: () => ed?.saveTask() },
           'sep',
           { label: t('수동 커밋'), checked: !!ed?.manual, disabled: !ed, onClick: () => ed?.toggleManual() },
           { label: ed?.pending ? t('커밋 ({n})', { n: ed.pending }) : t('커밋'), icon: CircleCheckBig, disabled: !ed?.manual, onClick: () => ed?.commit() },

@@ -266,6 +266,12 @@ export abstract class Session {
     })
   }
 
+  /** Work that closing the connection would throw away */
+  async hasOpenTransaction(): Promise<boolean> {
+    if (this.dialect === 'mssql') return Number((await this.query('SELECT @@TRANCOUNT')).rows[0]?.[0] ?? 0) > 0
+    return this.txOpen || this.userTx === 'open'
+  }
+
   endTransaction(commit: boolean) {
     return this.lock(async () => {
       const word = commit ? 'COMMIT' : 'ROLLBACK'

@@ -681,8 +681,8 @@ export interface DataCompareApply {
   delete: boolean
 }
 
-export type TaskKind = 'export' | 'dump' | 'transfer' | 'compare'
-export const TASK_KINDS: readonly TaskKind[] = ['export', 'dump', 'transfer', 'compare']
+export type TaskKind = 'export' | 'dump' | 'transfer' | 'compare' | 'sql'
+export const TASK_KINDS: readonly TaskKind[] = ['export', 'dump', 'transfer', 'compare', 'sql']
 
 export interface TaskRun {
   at: number
@@ -706,10 +706,22 @@ export interface SavedTask {
   dump?: { connId: string; db: string; schema: string; objects: DumpObject[]; options: DumpOptions; file: string }
   transfer?: { srcConn: string; srcDb: string; srcSchema: string; dstConn: string; dstDb: string; dstSchema: string; tables: string[]; options: TransferOptions }
   compare?: { srcConn: string; src: TableRef; dstConn: string; dst: TableRef; key: string[]; apply: DataCompareApply }
+  sql?: SqlTask
+}
+
+export interface SqlTask {
+  connId: string
+  db: string
+  schema: string
+  sql: string
+  /** One transaction: a failing statement undoes the ones before it */
+  atomic: boolean
+  /** File for the last statement's result; null = just run */
+  result: { options: CsvWriteOptions; file: string } | null
 }
 
 export function taskConns(x: SavedTask): string[] {
-  const ids = x.export ? [x.export.connId] : x.dump ? [x.dump.connId] : x.transfer ? [x.transfer.srcConn, x.transfer.dstConn] : x.compare ? [x.compare.srcConn, x.compare.dstConn] : []
+  const ids = x.export ? [x.export.connId] : x.dump ? [x.dump.connId] : x.transfer ? [x.transfer.srcConn, x.transfer.dstConn] : x.compare ? [x.compare.srcConn, x.compare.dstConn] : x.sql ? [x.sql.connId] : []
   return [...new Set(ids)]
 }
 

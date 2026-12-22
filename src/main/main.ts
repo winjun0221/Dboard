@@ -8,7 +8,7 @@ import crypto from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { resolveLang, setLang, t } from '../shared/i18n'
 import { features } from '../shared/features'
-import { isReadOnlyQuery } from '../shared/sql'
+import { isReadOnlyQuery, splitSql } from '../shared/sql'
 import { decodeText, detectEncoding } from '../shared/csv'
 import { API_METHODS, dialectOf, EXTRA_KINDS, isFileDriver, needsPassword, type Api, type AppSettings, type ScriptEntry, type SqlFile, type ConnectionConfig, type SecretName, type SecretsInput, type MaintResult, type SavedTask, type StatementResult, type TaskRun, taskConns } from '../shared/types'
 import { dueInBackground, nextRun } from '../shared/schedule'
@@ -37,6 +37,7 @@ import { userSql } from '../shared/users'
 import { checkStatements, explain } from './explain'
 import { EXTENSIONS } from './export'
 import * as ops from './ops'
+import { replaceFile, runSqlTask } from './sqltask'
 import { applyResultEdits, rerunResult, resultSource } from './resultedit'
 import { Store } from './store'
 import { keyNeedsPassphrase } from './tunnel'
@@ -1320,14 +1321,14 @@ async function executeTask(task: SavedTask, key: string): Promise<TaskRun> {
       const e = task.export
       const live = manager.get(e.connId)
       const file = fileOf(e.file)
-      const rows = await ops.exportTable(live, e.ref, e.filter, e.order, file, { ...e.options, table: e.options.table || e.ref.table })
+      const rows = await replaceFile(file, (tmp) => ops.exportTable(live, e.ref, e.filter, e.order, tmp, { ...e.options, table: e.options.table || e.ref.table }))
       message = t('{n}행을 썼어요: {file}', { n: rows, file })
     } else if (task.dump) {
       const e = task.dump
       const live = manager.get(e.connId)
       const file = fileOf(e.file)
       const s = await manager.editorSession(e.connId, key, e.db, e.schema)
-      const r = await dump.writeDump(s, live.mod, e.db || live.defaultDb, e.schema, e.objects, file, e.options, { conn: live.config.name, version: live.version })
+      const r = await replaceFile(file, (tmp) => dump.writeDump(s, live.mod, e.db || live.defaultDb, e.schema, e.objects, tmp, e.options, { conn: live.config.name, version: live.version }))
       message = t('덤프를 저장했어요 (표 {t}개 · 뷰 {v}개 · {n}행): {path}', { t: r.tables, v: r.views, n: r.rows, path: file })
     } else if (task.transfer) {
       const e = task.transfer
@@ -1340,6 +1341,17 @@ async function executeTask(task: SavedTask, key: string): Promise<TaskRun> {
       const failed = r.tables.filter((x) => x.error)
       ok = failed.length === 0
       message = t('표 {n}개 · {rows}행을 옮겼어요', { n: r.tables.length - failed.length, rows: r.tables.reduce((s, x) => s + (x.rows ?? 0), 0) }) + (failed.length ? ' · ' + t('실패 {n}개: {names}', { n: failed.length, names: failed.map((x) => x.name).join(', ') }) : '')
+    } else if (task.sql) {
+      const e = task.sql
+      const live = manager.get(e.connId)
+      const d = live.mod.dialect
+      if (live.config.readOnly === true && splitSql(e.sql, d).some((x) => !isReadOnlyQuery(x.text, d))) throw new Error(t('읽기 전용 접속이라 데이터나 구조를 바꾸는 문장은 실행할 수 없어요'))
+      const s = await manager.editorSession(e.connId, key, e.db, e.schema)
+      const file = e.result ? fileOf(e.result.file) : ''
+      const r = await runSqlTask(s, { sql: e.sql, atomic: e.atomic, options: e.result?.options ?? null }, file, cancelled)
+      const parts = r.rows === null ? [t('문장 {n}개를 실행했어요', { n: r.statements })] : [t('{n}행을 썼어요: {file}', { n: r.rows, file })]
+      if (r.changed) parts.push(t('{n}행 바뀜', { n: r.changed }))
+      message = parts.join(' · ')
     } else if (task.compare) {
       const e = task.compare
       const la = manager.get(e.srcConn)

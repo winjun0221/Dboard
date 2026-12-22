@@ -108,7 +108,6 @@
   "작업이 쓰는 접속이 지워졌어요": "A connection this task uses was deleted",
   "작업이 쓸 파일": "File for the task",
   "저장한 작업": "Saved tasks",
-  "저장한 작업이 없어요. 내보내기·SQL 덤프·데이터 옮기기·데이터 비교 창의 \"작업으로 저장\"으로 설정을 저장해 두면 여기서 한 번에 다시 실행할 수 있어요.": "No saved tasks. Use \"Save as task\" in the export, SQL dump, data transfer or data compare dialog to save the settings, then run them again here in one click.",
   "저장할 파일을 다시 골라 주세요": "Choose the file to save again",
   "전화번호": "Phone number",
   "점": "Points",

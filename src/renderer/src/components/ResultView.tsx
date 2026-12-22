@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { BarChart3, Eraser, GitCompareArrows, LoaderCircle, Pin, ClipboardCopy, Download, ListPlus, Pencil, Plus, Save, TableProperties, Trash2, TriangleAlert, Undo2 } from 'lucide-react'
-import { isBin, type Cell, type Dialect, type SortKey, type StatementResult } from '../../../shared/types'
+import { isBin, type Cell, type CsvWriteOptions, type Dialect, type SortKey, type StatementResult } from '../../../shared/types'
 import { referencedTables } from '../../../shared/sql'
 import { Grid, type GridHandle, type Sel } from './Grid'
 import { RecordView, StatsText, selectionStats } from './GridExtras'
@@ -15,13 +15,15 @@ import { t } from '../i18n'
 import { cellCopy, compareCells, fmtNum, formatMs, isNumericType } from '../format'
 import { countPending, type ResultEditing } from '../resultEditing'
 
-export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlite', label, onPin, compareWith, editing, onDash }: {
+export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlite', label, onPin, compareWith, editing, onDash, onTask }: {
   result: StatementResult
   name: string
   label?: string
   onPin?: () => void
   /** Adds the chart to a dashboard; missing if the query can't be one */
   onDash?: (c: ChartConfig) => void
+  /** Saves the query and these file options as a task */
+  onTask?: (o: CsvWriteOptions) => void
   compareWith?: NamedResult[]
   /** Missing where a result cannot be edited at all (pinned, plan, read-only connection) */
   editing?: ResultEditing
@@ -134,6 +136,7 @@ export function ResultView({ result, name, fetchAll, exportAll, dialect = 'sqlit
       table={referencedTables(result.sql, dialect)[0] ?? ''}
       rerun={result.truncated ? { allowed: !!exportAll } : undefined}
       onClose={close}
+      onSaveTask={onTask && ((o) => { close(); onTask(o) })}
       onSubmit={async (o, all) => {
         try {
           if (all && exportAll) await exportAll(o)
