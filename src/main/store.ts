@@ -193,6 +193,21 @@ export class Store {
     return next
   }
 
+  /** All or none; a name that is taken gets a number */
+  addDashboards(add: Dashboard[]): Dashboard[] {
+    const list = this.dashboards()
+    if (list.length + add.length > MAX_DASHBOARDS) throw new Error(t('대시보드가 너무 많아요'))
+    const names = new Set(list.map((x) => x.name))
+    const next = add.map((d) => {
+      let name = d.name
+      for (let i = 2; names.has(name); i++) name = `${d.name} (${i})`
+      names.add(name)
+      return { ...d, id: crypto.randomUUID(), name }
+    })
+    this.writeJson('dashboards.json', { version: 1, dashboards: [...list, ...next] })
+    return next
+  }
+
   deleteDashboard(id: string) {
     this.writeJson('dashboards.json', { version: 1, dashboards: this.dashboards().filter((x) => x.id !== id) })
   }

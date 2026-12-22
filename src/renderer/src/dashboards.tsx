@@ -6,6 +6,7 @@ import { api, errorText } from './api'
 import { useUi, type Ui } from './ui'
 import { useWs } from './ws'
 import { t } from './i18n'
+import { ImportDashboardsDialog } from './dialogs/ImportDashboardsDialog'
 import { RenameDialog } from './dialogs/RenameDialog'
 import { AddTileDialog } from './dialogs/TileDialog'
 
@@ -44,6 +45,45 @@ export function useNewDashboard() {
       void saveDashboard(qc, ui, { id: '', name, refresh: 0, tiles: [] }).then((d) => d && ws.openDash(d))
     }} />
   ))
+}
+
+/** Dashboards to a file and back (another PC, a colleague) */
+export function useDashFiles() {
+  const ui = useUi()
+  const qc = useQueryClient()
+  const ws = useWs()
+  return {
+    /** null = all */
+    exportDash: async (ids: string[] | null) => {
+      try {
+        const r = await api.exportDashboards(ids)
+        if (r) ui.notify(t('대시보드 {n}개를 내보냈어요 (비밀번호·접속 주소는 빼고): {path}', { n: r.n, path: r.path }), 'success')
+      } catch (e) {
+        ui.notify(errorText(e), 'error')
+      }
+    },
+    importDash: async () => {
+      try {
+        const file = await api.pickDashboards()
+        if (!file) return
+        ui.open((close) => (
+          <ImportDashboardsDialog file={file} connections={ws.connections} onClose={close} onSubmit={async (list) => {
+            try {
+              const made = await api.importDashboards(list)
+              qc.setQueryData<Dashboard[]>(KEY, (old) => [...(old ?? []), ...made])
+              close()
+              ui.notify(t('대시보드 {n}개를 가져왔어요', { n: made.length }), 'success')
+              void ws.openDash(made[0])
+            } catch (e) {
+              ui.notify(errorText(e), 'error')
+            }
+          }} />
+        ))
+      } catch (e) {
+        ui.notify(errorText(e), 'error')
+      }
+    },
+  }
 }
 
 export const newTileId = () => crypto.randomUUID()

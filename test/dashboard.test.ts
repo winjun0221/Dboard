@@ -6,9 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Manager } from '../src/main/conn'
 import { DashSessions } from '../src/main/dashboard'
 import { setSqliteWorkerCode } from '../src/main/drivers/sqlite'
-import { checkDashboard } from '../src/main/guard'
+import { checkDashboard, checkDashboards, checkDashFile } from '../src/main/guard'
 import { Store } from '../src/main/store'
-import { canTile, clampSize, columnKeys, MAX_TILES, moveTile, newChart, numericColumns, pickColumns, TILE_ROWS, tileStatement, type Dashboard, type DashTile } from '../src/shared/dashboard'
+import { canTile, clampSize, columnKeys, DASH_FILE, matchConns, MAX_TILES, moveTile, remapDashboards, toDashFile, newChart, numericColumns, pickColumns, TILE_ROWS, tileStatement, type Dashboard, type DashTile } from '../src/shared/dashboard'
 import { config, memoryKeys, resolved } from './exercise'
 
 const tile = (id: string, over: Partial<DashTile> = {}): DashTile => ({ id, title: id, connId: 'c1', db: 'main', schema: '', sql: 'SELECT 1', chart: newChart(), w: 6, h: 7, ...over })
@@ -55,6 +55,37 @@ describe('dashboard settings', () => {
     expect(moveTile(list, 'x', 'a', true)).toBe(list)
     expect(clampSize(0.4, 99)).toEqual({ w: 2, h: 30 })
     expect(clampSize(20, 1)).toEqual({ w: 12, h: 3 })
+  })
+
+  it('goes to a file and comes back with the connections of this PC', () => {
+    const d: Dashboard = { id: 'd1', name: '매출', refresh: 30, tiles: [tile('a'), tile('b', { connId: 'c2' }), tile('c', { connId: 'c3' })] }
+    const from = [{ id: 'c1', name: 'shop', driver: 'postgres' as const, host: 'secret.example' }, { id: 'c2', name: 'log', driver: 'mysql' as const }, { id: 'c3', name: 'x', driver: 'sqlite' as const }, { id: 'c4', name: 'unused', driver: 'sqlite' as const }]
+    const text = JSON.stringify({ ...DASH_FILE, ...toDashFile([d], from) })
+    expect(text).not.toContain('secret.example')
+    const file = checkDashFile(JSON.parse(text))
+    expect(file.connections.map((x) => x.id)).toEqual(['c1', 'c2', 'c3'])
+    expect(file.dashboards).toEqual([d])
+    // Same id, same name (MariaDB speaks MySQL), nothing alike; a name used twice is not guessed
+    const here = [{ id: 'c1', name: 'renamed', driver: 'postgres' as const }, { id: 'h2', name: 'LOG', driver: 'mariadb' as const }, { id: 'h3', name: 'x', driver: 'mysql' as const }]
+    const map = matchConns(file.connections, here)
+    expect(map).toEqual({ c1: 'c1', c2: 'h2', c3: '' })
+    expect(matchConns([from[2]], [{ id: 'a', name: 'x', driver: 'sqlite' }, { id: 'b', name: 'X', driver: 'sqlite' }])).toEqual({ c3: '' })
+    const [next] = remapDashboards(file.dashboards, map)
+    expect([next.id, next.tiles.map((x) => x.connId)]).toEqual(['', ['c1', 'h2', 'c3']])
+    expect(new Set([...next.tiles, ...d.tiles].map((x) => x.id)).size).toBe(6)
+
+    for (const bad of [null, [], {}, { ...DASH_FILE, dashboards: [] }, { ...DASH_FILE, type: 'x', connections: [], dashboards: [d] }]) expect(() => checkDashFile(bad)).toThrow()
+    expect(() => checkDashFile({ ...DASH_FILE, version: 2, connections: [], dashboards: [d] })).toThrow('업데이트')
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dboard-dash-'))
+    try {
+      const store = new Store(dir, { available: () => true, encrypt: (x: string) => x, decrypt: (x: string) => x } as never)
+      expect(store.addDashboards(checkDashboards([next, next])).map((x) => x.name)).toEqual(['매출', '매출 (2)'])
+      expect(store.addDashboards([next])[0].name).toBe('매출 (3)')
+      expect(new Set(store.dashboards().map((x) => x.id)).size).toBe(3)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('checks and stores dashboards', () => {

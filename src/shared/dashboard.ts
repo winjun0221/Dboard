@@ -1,6 +1,6 @@
 // Chart dashboard: saved queries drawn side by side. Pure parts shared by renderer, main and tests
 import { isReadOnlyQuery, splitSql } from './sql'
-import { isBin, type Cell, type Dialect } from './types'
+import { dialectOf, isBin, type Cell, type Dialect, type DriverKind } from './types'
 import { t } from './i18n'
 
 export const TILE_KINDS = ['bar', 'line', 'pie', 'scatter', 'number', 'table'] as const
@@ -35,6 +35,13 @@ export interface Dashboard {
   tiles: DashTile[]
 }
 
+/** Dashboards in a file. Connections by name only: no address, user or password */
+export interface DashFile {
+  connections: { id: string; name: string; driver: DriverKind }[]
+  dashboards: Dashboard[]
+}
+
+export const DASH_FILE = { type: 'dboard-dashboards', version: 1 }
 export const GRID_COLS = 12
 export const TILE_MIN = { w: 2, h: 3 }
 export const TILE_MAX_H = 30
@@ -123,3 +130,23 @@ export const clampSize = (w: number, h: number) => ({
   w: Math.min(GRID_COLS, Math.max(TILE_MIN.w, Math.round(w))),
   h: Math.min(TILE_MAX_H, Math.max(TILE_MIN.h, Math.round(h))),
 })
+
+type Conn = DashFile['connections'][number]
+
+export function toDashFile(dashboards: Dashboard[], connections: Conn[]): DashFile {
+  const used = new Set(dashboards.flatMap((d) => d.tiles.map((x) => x.connId)))
+  return { connections: connections.filter((c) => used.has(c.id)).map(({ id, name, driver }) => ({ id, name, driver })), dashboards }
+}
+
+/** Connection here for each one in the file: the same one, or the only one of its kind with the same name. '' = none */
+export function matchConns(file: Conn[], here: Conn[]): Record<string, string> {
+  return Object.fromEntries(file.map((c) => {
+    const kind = here.filter((x) => dialectOf(x.driver) === dialectOf(c.driver))
+    const named = kind.filter((x) => x.name.trim().toLowerCase() === c.name.trim().toLowerCase())
+    return [c.id, kind.find((x) => x.id === c.id)?.id ?? (named.length === 1 ? named[0].id : '')]
+  }))
+}
+
+/** New dashboards for this PC; tiles without a connection here keep the old id and ask for one on screen */
+export const remapDashboards = (list: Dashboard[], map: Record<string, string>): Dashboard[] =>
+  list.map((d) => ({ ...d, id: '', tiles: d.tiles.map((x) => ({ ...x, id: crypto.randomUUID(), connId: map[x.connId] || x.connId })) }))

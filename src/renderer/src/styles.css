@@ -604,6 +604,11 @@ fieldset.plain:disabled { opacity: 0.55; }
 .import-map tr.skip td:first-child { color: var(--muted); text-decoration: line-through; }
 .import-map p { padding: 8px 10px; margin: 0; }
 .import-map td input:not([type=checkbox]) { width: 100%; }
+.dash-import { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; }
+.dash-conns h4 { margin: 0 0 8px; font-size: 12px; }
+.dash-conn { display: grid; grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr); align-items: center; gap: 8px; margin-bottom: 6px; }
+.dash-conn > span { display: flex; align-items: center; gap: 6px; }
+.dash-conn svg { width: 14px; height: 14px; }
 .nosql-sample { margin: 0; padding: 6px 10px; list-style: none; font-size: 12px; line-height: 1.8; }
 .about { display: grid; gap: 14px; }
 .about-head { display: flex; gap: 12px; align-items: center; }

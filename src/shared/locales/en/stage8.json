@@ -87,5 +87,19 @@
   "종류·값·남은 만료 시간까지 적어서, \"키 가져오기\"로 다른 서버에 그대로 넣을 수 있어요. 스트림의 소비자 그룹은 빠져요.": "Types, values and remaining expiry are included, so \"Import keys\" can load them into another server as they are. Consumer groups of streams are left out.",
   "찾기 조건에 맞는 문서를 모두 파일로": "All documents matching the filter to a file",
   "이 키의 원소를 모두 파일로": "Every element of this key to a file",
-  "JSON·CSV·엑셀 파일의 문서 넣기": "Add documents from a JSON, CSV or Excel file"
+  "JSON·CSV·엑셀 파일의 문서 넣기": "Add documents from a JSON, CSV or Excel file",
+  "DBoard 대시보드 파일이 아니에요": "This is not a DBoard dashboards file",
+  "더 새로운 DBoard에서 만든 파일이에요. DBoard를 업데이트해 주세요.": "This file was made by a newer DBoard. Please update DBoard.",
+  "대시보드 내보내기": "Export dashboards",
+  "대시보드 가져오기": "Import dashboards",
+  "{n}개 가져오기": "Import {n}",
+  "차트가 쓸 접속": "Connections for the charts",
+  "{name} 대신 쓸 접속": "Connection to use for {name}",
+  "나중에 고르기": "Choose later",
+  "차트에는 SQL이 들어 있고, 대시보드를 열면 저절로 조회해요. 믿을 수 있는 파일만 가져오세요.": "Charts contain SQL that runs by itself when the dashboard is opened (reads only). Import only files you trust.",
+  "대시보드 {n}개를 내보냈어요 (비밀번호·접속 주소는 빼고): {path}": "Exported {n} dashboards (without passwords or addresses): {path}",
+  "대시보드 {n}개를 가져왔어요": "Imported {n} dashboards",
+  "대시보드 모두 내보내기…": "Export all dashboards…",
+  "대시보드 가져오기…": "Import dashboards…",
+  "다른 PC에서 가져올 수 있는 파일로 저장": "Save as a file another PC can import"
 }

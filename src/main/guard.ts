@@ -5,7 +5,7 @@ import { t } from '../shared/i18n'
 import { GEN_KINDS, type ColumnGen, type FakeSpec } from '../shared/fakedata'
 import { IMPORT_KINDS } from '../shared/nosql'
 import type { TaskSchedule } from '../shared/schedule'
-import { GRID_COLS, MAX_TILES, TILE_KINDS, TILE_MAX_H, TILE_MIN, type Dashboard } from '../shared/dashboard'
+import { DASH_FILE, GRID_COLS, MAX_TILES, TILE_KINDS, TILE_MAX_H, TILE_MIN, MAX_DASHBOARDS, type Dashboard, type DashFile } from '../shared/dashboard'
 import {
   CSV_DELIMITERS, DRIVER_KINDS, EXPORT_FORMATS, type Cell, type ConnectionConfig, type CsvReadOptions, type CsvWriteOptions, type DataQuery, type ImportOptions,
   type DumpObject, type DumpOptions, type NosqlAction, type NosqlChange, type NosqlImport, type NosqlValue, REDIS_NEW_TYPES, type ResultChanges, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type CodeTemplate, MAX_TEMPLATE_SQL, MAX_TEMPLATES, TEMPLATE_NAME, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS, MSSQL_AUTHS } from '../shared/types'
@@ -360,6 +360,25 @@ export function checkDashboard(v: unknown): Dashboard {
         w: checkInt(e.w, TILE_MIN.w, GRID_COLS), h: checkInt(e.h, TILE_MIN.h, TILE_MAX_H),
       }
     }),
+  }
+}
+
+export function checkDashboards(v: unknown): Dashboard[] {
+  if (!Array.isArray(v) || !v.length || v.length > MAX_DASHBOARDS) throw new Error(t('잘못된 요청'))
+  return v.map(checkDashboard)
+}
+
+/** Parsed content of a dashboards file */
+export function checkDashFile(v: unknown): DashFile {
+  const o = (v && typeof v === 'object' ? v : {}) as { type?: unknown; version?: unknown; connections?: unknown; dashboards?: unknown }
+  if (o.type !== DASH_FILE.type || !Array.isArray(o.dashboards) || !Array.isArray(o.connections) || o.connections.length > 10_000) throw new Error(t('DBoard 대시보드 파일이 아니에요'))
+  if (typeof o.version !== 'number' || o.version > DASH_FILE.version) throw new Error(t('더 새로운 DBoard에서 만든 파일이에요. DBoard를 업데이트해 주세요.'))
+  return {
+    connections: o.connections.map((x) => {
+      const c = checkObject(x)
+      return { id: checkId(c.id), name: checkText(c.name, 200), driver: checkOneOf(c.driver, DRIVER_KINDS) }
+    }),
+    dashboards: checkDashboards(o.dashboards),
   }
 }
 

@@ -1641,6 +1641,31 @@ async function dashboards(win, qb) {
   check('dashboard: added from the SQL editor', await until(() => saved()[0].tiles.length === 4 && saved()[0].tiles[3].chart.x === 'city'), JSON.stringify(saved()[0].tiles[3]))
   await win.keyboard.press('Control+w')
   await win.locator('.tab.dash').click()
+
+  // To a file, and back as if on another PC
+  const file = path.join(out, 'dashboards.json')
+  await nextDialog('save', file)
+  await dv.locator('.dash-bar button', { hasText: '내보내기' }).click()
+  await until(() => fs.existsSync(file))
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+  check('dashboard: file has the charts and no address', data.dashboards[0].tiles.length === 4 && data.connections.length === 1 && Object.keys(data.connections[0]).join() === 'id,name,driver', JSON.stringify(data.connections))
+  const here = data.connections[0].id
+  const there = '00000000-0000-4000-8000-000000000001'
+  fs.writeFileSync(file, JSON.stringify(data).replaceAll(here, there).replaceAll(`"name":${JSON.stringify(data.connections[0].name)}`, '"name":"다른 PC의 접속"'))
+  await nextDialog('open', file)
+  await win.locator('.titlebar .menu-btn, .titlebar button', { hasText: '보기' }).first().click()
+  await win.locator('.ctx-menu .menu-item', { hasText: '대시보드 가져오기…' }).click()
+  await dlg.locator('.dash-conn select').waitFor()
+  check('dashboard: an unknown connection is asked for', (await dlg.locator('.dash-conn select').inputValue()) === '' && (await dlg.locator('.dash-conn').innerText()).includes('다른 PC의 접속'))
+  await shot(win, '58-dashboard-import.png')
+  await dlg.locator('.dash-conn select').selectOption(here)
+  await submit()
+  check('dashboard: imported next to the first and opened', await until(async () => (await win.locator('.tab.dash.on', { hasText: '매출 현황 (2)' }).count()) === 1 && (await count().catch(() => '')) === orders.toLocaleString()) && saved().length === 2 && saved()[1].tiles.every((x) => x.connId === here))
+  await dv.locator('.dash-bar button', { hasText: '지우기' }).click()
+  await submit()
+  await until(() => saved().length === 1)
+  await win.locator('.tab.dash').click()
+
   await dv.locator('.dash-bar button', { hasText: '지우기' }).click()
   await submit()
   check('dashboard: deleted with its tab', await until(async () => saved().length === 0 && (await win.locator('.tab.dash').count()) === 0))

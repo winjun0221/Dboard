@@ -1,12 +1,12 @@
 // Dashboard tab: tiles of saved queries on a 12-column grid. Drag the header to move, the corner to resize; refreshes only while on screen
 import { useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as RPointerEvent } from 'react'
 import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, EllipsisVertical, LayoutDashboard, LoaderCircle, PenLine, Plug, Plus, RefreshCw, Square, SquareTerminal, Timer, Trash2, TriangleAlert } from 'lucide-react'
+import { Copy, Download, EllipsisVertical, LayoutDashboard, LoaderCircle, PenLine, Plug, Plus, RefreshCw, Square, SquareTerminal, Timer, Trash2, TriangleAlert } from 'lucide-react'
 import { CHART_ROWS, clampSize, MAX_TILES, moveTile, REFRESH_CHOICES, type Dashboard, type DashTile } from '../../../shared/dashboard'
 import { api, errorText } from '../api'
 import { DriverBadge } from '../components/DriverBadge'
 import { ResultChart } from '../components/ResultChart'
-import { deleteDashboard, newTileId, saveDashboard, useDashboards } from '../dashboards'
+import { deleteDashboard, newTileId, saveDashboard, useDashboards, useDashFiles } from '../dashboards'
 import { RenameDialog } from '../dialogs/RenameDialog'
 import { TileDialog } from '../dialogs/TileDialog'
 import { formatMs } from '../format'
@@ -29,6 +29,7 @@ export function DashboardView({ tab, active }: { tab: DashTab; active: boolean }
   const ui = useUi()
   const qc = useQueryClient()
   const list = useDashboards()
+  const files = useDashFiles()
   const dash = list.data?.find((x) => x.id === tab.dashId)
   const [drag, setDrag] = useState<string | null>(null)
   const mine = new Set((dash?.tiles ?? []).map((x) => JSON.stringify(queryKey(x))))
@@ -95,6 +96,7 @@ export function DashboardView({ tab, active }: { tab: DashTab; active: boolean }
           </select>
         </label>
         <span className="spacer" />
+        <button className="tbtn" onClick={() => void files.exportDash([dash.id])} title={t('다른 PC에서 가져올 수 있는 파일로 저장')}><Download />{t('내보내기')}</button>
         <button className="tbtn" onClick={rename}><PenLine />{t('이름 바꾸기')}</button>
         <button className="tbtn" onClick={() => void remove()}><Trash2 />{t('지우기')}</button>
       </div>

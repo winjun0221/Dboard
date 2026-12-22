@@ -19,7 +19,7 @@ import { SessionsDialog } from '../dialogs/SessionsDialog'
 import { CompareDialog } from '../dialogs/CompareDialog'
 import { TransferDialog } from '../dialogs/TransferDialog'
 import { useServerTools } from './Navigator'
-import { useDashboards, useNewDashboard } from '../dashboards'
+import { useDashboards, useDashFiles, useNewDashboard } from '../dashboards'
 
 type MenuName = 'file' | 'view' | 'sql' | 'help'
 
@@ -39,6 +39,7 @@ export function TitleBar({ actions }: { actions: ShellActions }) {
 
   const dashboards = useDashboards()
   const newDashboard = useNewDashboard()
+  const dashFiles = useDashFiles()
 
   const setTheme = async (theme: AppSettings['theme']) => {
     try {
@@ -131,6 +132,8 @@ export function TitleBar({ actions }: { actions: ShellActions }) {
           { section: t('대시보드|list') },
           ...(dashboards.data ?? []).map((d) => ({ label: d.name, icon: LayoutDashboard, onClick: () => void ws.openDash(d) })),
           { label: t('새 대시보드…'), icon: Plus, onClick: newDashboard },
+          { label: t('대시보드 모두 내보내기…'), icon: Download, disabled: !dashboards.data?.length, onClick: () => void dashFiles.exportDash(null) },
+          { label: t('대시보드 가져오기…'), icon: Upload, onClick: () => void dashFiles.importDash() },
           'sep',
           { section: t('테마') },
           { label: t('Windows 설정 따라가기'), checked: ws.settings.theme === 'system', onClick: () => void setTheme('system') },

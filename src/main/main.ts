@@ -20,12 +20,13 @@ import { entryName, inBackground, SCHEDULED_ARG, schtasks, WinSchedule } from '.
 import { insertFake, previewFake } from './fakedata'
 import { Manager, type Resolved } from './conn'
 import { DashSessions } from './dashboard'
+import { DASH_FILE, MAX_DASHBOARDS, toDashFile } from '../shared/dashboard'
 import { setSqliteWorkerCode } from './drivers/sqlite'
 import { forgetEntraLogins, setBrowserOpener, setTokenVault } from './drivers/mssql-auth'
 import { setSspiBindingPath } from './drivers/sspi'
 import {
   allowFile, checkBool, checkCell, checkChanges, checkResultChanges, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
-  checkFakeSpec, checkTask, checkDashboard, checkName, checkNosqlAction, checkNosqlChanges, checkNosqlImport, checkObject, checkOneOf, checkPickedFile, checkPlace, checkRef, checkRowId, checkSecrets, checkSort, checkSql, checkTabKey, checkTemplates, checkText, checkUserAction, validateForConnect,
+  checkFakeSpec, checkTask, checkDashboard, checkDashboards, checkDashFile, checkName, checkNosqlAction, checkNosqlChanges, checkNosqlImport, checkObject, checkOneOf, checkPickedFile, checkPlace, checkRef, checkRowId, checkSecrets, checkSort, checkSql, checkTabKey, checkTemplates, checkText, checkUserAction, validateForConnect,
 } from './guard'
 import * as dump from './dump'
 import { compareSchemas } from './compare'
@@ -824,6 +825,28 @@ const handlers: Handlers = {
   dashboards: async () => store.dashboards(),
   saveDashboard: async (d) => store.saveDashboard(checkDashboard(d)),
   deleteDashboard: async (id) => store.deleteDashboard(checkId(id)),
+  exportDashboards: async (ids) => {
+    if (ids !== null && (!Array.isArray(ids) || ids.length > MAX_DASHBOARDS)) throw new Error(t('잘못된 요청'))
+    const list = store.dashboards().filter((x) => !ids || ids.includes(x.id))
+    if (!list.length) throw new Error(t('지워진 대시보드예요'))
+    const file = await saveAs(t('대시보드 내보내기'), `${list.length === 1 ? list[0].name : 'dboard-dashboards'}.json`, EXPORT_FILTERS.json)
+    if (!file) return null
+    fs.writeFileSync(file, JSON.stringify({ app: 'DBoard', ...DASH_FILE, ...toDashFile(list, store.list()) }, null, 2), 'utf8')
+    return { path: file, n: list.length }
+  },
+  pickDashboards: async () => {
+    const r = await dialog.showOpenDialog(win!, { title: t('대시보드 가져오기'), properties: ['openFile'], filters: [{ name: 'JSON', extensions: ['json'] }, { name: t('모든 파일'), extensions: ['*'] }] })
+    if (r.canceled || r.filePaths.length === 0) return null
+    if (fs.statSync(r.filePaths[0]).size > 20 * 1024 * 1024) throw new Error(t('파일이 너무 커요'))
+    let data: unknown
+    try {
+      data = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8').replace(/^\uFEFF/, ''))
+    } catch {
+      throw new Error(t('DBoard 대시보드 파일이 아니에요'))
+    }
+    return checkDashFile(data)
+  },
+  importDashboards: async (list) => store.addDashboards(checkDashboards(list)),
   dashQuery: async (tabKey, slot, id, db, schema, sql) => dash.query(checkTabKey(tabKey), checkInt(slot, 0, 7), checkConnId(id), checkName(db), checkName(schema), checkSql(sql)),
   taskBackground: async () => (master.enabled() ? t('마스터 비밀번호를 켜 두면 저장된 비밀번호를 읽을 수 없어서 DBoard가 켜져 있을 때만 실행해요') : backgroundError),
   pickTaskFile: async (name, ext) => {
