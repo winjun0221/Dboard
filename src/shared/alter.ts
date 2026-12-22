@@ -253,7 +253,7 @@ const ixSame = (a: DesignIndex, b: DesignIndex) => a.name === b.name && a.unique
 const fkSame = (a: DesignForeignKey, b: DesignForeignKey) =>
   a.name === b.name && same(a.columns, b.columns) && a.refSchema === b.refSchema && a.refTable === b.refTable && same(a.refColumns, b.refColumns) && a.onDelete === b.onDelete && a.onUpdate === b.onUpdate
 
-function wrap(d: Dialect, list: string[]): string[] {
+export function wrapDdl(d: Dialect, list: string[]): string[] {
   if (!list.length) return []
   if (d === 'postgres' || d === 'sqlite' || d === 'duckdb') return ['BEGIN', ...list, 'COMMIT']
   if (d === 'mssql') return ['BEGIN TRANSACTION', ...list, 'COMMIT']
@@ -267,7 +267,7 @@ export function designSql(d: Dialect, w: Where, before: TableDesign | null, afte
   checkDesign(d, after)
   const warnings: string[] = []
   if (d === 'mysql' || d === 'oracle' || d === 'clickhouse') warnings.push(t('{db}은(는) 구조를 바꾸는 문장을 되돌릴 수 없어요. 중간에 오류가 나면 그 앞까지는 바뀐 채로 남아요.', { db: { mysql: 'MySQL', oracle: 'Oracle', clickhouse: 'ClickHouse' }[d] }))
-  if (!before) return { statements: wrap(d, createTable(d, w, after)), warnings }
+  if (!before) return { statements: wrapDdl(d, createTable(d, w, after)), warnings }
 
   const q = (n: string) => quoteIdent(d, n)
   const table = before.name
@@ -299,8 +299,8 @@ export function designSql(d: Dialect, w: Where, before: TableDesign | null, afte
   if (d === 'sqlite') return sqliteAlter(w, before, after, { dropped, added, kept, pkChanged, ixDrop, ixAdd, fkDrop, fkAdd, renamed, beforeCol })
   const diff: Diff = { dropped, added, kept, pkChanged, ixDrop, ixAdd, fkDrop, fkAdd, renamed, beforeCol }
   if (d === 'oracle') return { statements: oracleAlter(w, before, after, diff), warnings }
-  if (d === 'firebird') return { statements: wrap(d, firebirdAlter(w, before, after, diff)), warnings }
-  if (d === 'duckdb') return { statements: wrap(d, duckdbAlter(w, before, after, diff)), warnings }
+  if (d === 'firebird') return { statements: wrapDdl(d, firebirdAlter(w, before, after, diff)), warnings }
+  if (d === 'duckdb') return { statements: wrapDdl(d, duckdbAlter(w, before, after, diff)), warnings }
   if (d === 'clickhouse') return { statements: clickhouseAlter(w, before, after, diff), warnings }
 
   if (d === 'mysql') {
@@ -383,7 +383,7 @@ export function designSql(d: Dialect, w: Where, before: TableDesign | null, afte
     if (s) out.push(s)
   }
   if (renamed) out.push(d === 'postgres' ? `ALTER TABLE ${tn} RENAME TO ${q(after.name)}` : `EXEC sp_rename ${strLit(d, tn)}, ${strLit(d, after.name)}`)
-  return { statements: wrap(d, out), warnings }
+  return { statements: wrapDdl(d, out), warnings }
 }
 
 interface Diff {
@@ -422,7 +422,7 @@ function sqliteAlter(w: Where, before: TableDesign, after: TableDesign, x: Diff)
     for (const c of x.added) out.push(`ALTER TABLE ${tn} ADD COLUMN ${colDef(d, c)}`)
     for (const i of x.ixAdd) out.push(createIndex(d, w, table, i))
     if (x.renamed) out.push(`ALTER TABLE ${tn} RENAME TO ${q(after.name)}`)
-    return { statements: wrap(d, out), warnings }
+    return { statements: wrapDdl(d, out), warnings }
   }
 
   if (before.unsupported.length) {

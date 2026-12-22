@@ -95,17 +95,6 @@ export function describeDiff(before: TableDesign, after: TableDesign, d: Dialect
   return out
 }
 
-/** View definition comparison: ignore whitespace, case, DB/schema names, DEFINER */
-export function normViewSql(sql: string): string {
-  return low(sql)
-    .replace(/definer\s*=\s*\S+/g, '')
-    .replace(/(`[^`]*`|"[^"]*"|\[[^\]]*\])\s*\.\s*/g, '')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*([(),;=])\s*/g, '$1')
-    .replace(/;$/, '')
-    .trim()
-}
-
 type Kind = 'tinyint' | 'smallint' | 'int' | 'bigint' | 'bool' | 'decimal' | 'real' | 'double' | 'varchar' | 'char' | 'text' | 'date' | 'time' | 'datetime' | 'tz' | 'binary' | 'json' | 'uuid' | 'other'
 
 /** ClickHouse type names (Int8 is 1 byte, unlike PostgreSQL int8) */

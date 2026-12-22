@@ -130,7 +130,7 @@ const PLSQL_HEAD = /^\s*(?:DECLARE|BEGIN)\b|^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:
 /** Words that open a PL/SQL header (PROCEDURE p ... IS); the next AS/IS opens the declaration part */
 const PLSQL_HEADER_WORDS = new Set(['PROCEDURE', 'FUNCTION', 'PACKAGE', 'TRIGGER', 'BODY'])
 /** Firebird PSQL unit (EXECUTE BLOCK, CREATE [OR ALTER]/ALTER/RECREATE PROCEDURE, FUNCTION, TRIGGER, PACKAGE [BODY]); AS after the header opens the block */
-const FB_PSQL_HEAD = /^\s*(?:EXECUTE\s+BLOCK|(?:CREATE(?:\s+OR\s+ALTER)?|ALTER|RECREATE)\s+(?:PROCEDURE|FUNCTION|TRIGGER|PACKAGE))\b/i
+export const FB_PSQL_HEAD = /^\s*(?:EXECUTE\s+BLOCK|(?:CREATE(?:\s+OR\s+ALTER)?|ALTER|RECREATE)\s+(?:PROCEDURE|FUNCTION|TRIGGER|PACKAGE))\b/i
 
 export function isPlsql(sql: string): boolean {
   return PLSQL_HEAD.test(mask(sql, 'oracle'))

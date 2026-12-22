@@ -897,12 +897,28 @@ try {
     check('er: save PNG', await until(() => fs.existsSync(png) && fs.readFileSync(png).subarray(1, 4).toString() === 'PNG'))
     await win.keyboard.press('Control+w')
 
+    const script = (file, text) => {
+      const db = new DatabaseSync(file)
+      try {
+        db.exec(text)
+      } finally {
+        db.close()
+      }
+    }
+    script(dbFile, "CREATE VIEW cmp_view AS SELECT 'new' AS v; CREATE TRIGGER cmp_trg AFTER INSERT ON customers BEGIN SELECT 1; SELECT 2; END")
+    script(importedDb, "CREATE VIEW cmp_view AS SELECT 'old' AS v; CREATE VIEW cmp_gone AS SELECT 1 AS x")
     await menu(mainRow, '스키마 비교…')
     await win.waitForSelector('.dialog .compare-head')
     await win.locator('.dialog select[aria-label="대상 접속"]').selectOption({ label: 'imported-db' })
     await win.locator('.dialog .compare-head button', { hasText: '비교' }).click()
     check('compare: tables only in source', await until(async () => (await win.locator('.dialog .compare-row.st-source').count()) >= 3))
+    const codeRow = (kind, name) => win.locator(`.dialog .compare-row.kind-${kind}`, { hasText: name })
+    check('compare: a view and a trigger that differ', await until(async () => (await win.locator('.dialog .compare-row.kind-view.st-changed', { hasText: 'cmp_view' }).count()) === 1 && (await win.locator('.dialog .compare-row.kind-trigger.st-source', { hasText: 'cmp_trg' }).count()) === 1))
+    await codeRow('view', 'cmp_view').click()
+    check('compare: line diff of the view', await until(async () => (await win.locator('.dialog .code-diff pre .del', { hasText: "'old'" }).count()) === 1 && (await win.locator('.dialog .code-diff pre .add', { hasText: "'new'" }).count()) === 1))
+    check('compare: what is only in the target is not picked', !(await codeRow('view', 'cmp_gone').locator('input').isChecked()))
     await shot(win, '18-compare.png')
+    await codeRow('view', 'cmp_gone').locator('input').click()
     await win.locator('.dialog .dialog-foot button', { hasText: '대상에 실행' }).click()
     await win.waitForSelector('.dialog .preview-sql')
     await submit()
@@ -917,6 +933,8 @@ try {
     check('compare: target created like the source', await until(() => imported("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('customers', 'orders')").length === 2))
     check('compare: no differences after applying', await until(async () => (await win.locator('.dialog .compare-row.kind-table.st-source').count()) === 0 && (await win.locator('.dialog .compare-row.kind-table.st-changed').count()) === 0),
       (await win.locator('.dialog .compare-list').innerText().catch(() => '')).replace(/\n/g, ' | '))
+    check('compare: view and trigger applied', imported("SELECT name FROM sqlite_master WHERE name LIKE 'cmp%' ORDER BY name").map((x) => x.name).join() === 'cmp_trg,cmp_view' && imported('SELECT v FROM cmp_view')[0]?.v === 'new')
+    script(dbFile, 'DROP VIEW cmp_view; DROP TRIGGER cmp_trg')
     await win.keyboard.press('Escape')
 
     await menu(win.locator('.tree-row', { hasText: /^customers$/ }).first(), '데이터 옮기기…')

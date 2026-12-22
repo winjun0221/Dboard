@@ -1,7 +1,6 @@
 // Left explorer: connection > DB > (schema) > table/view groups > table > columns/indexes. Loaded on expand, cached until refresh
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
-import {
-  ChevronRight, ChevronsDownUp, Columns3, Copy, Database, DatabaseBackup, Eraser, Eye, FilePlay, ScrollText, FileCode2, FilePlus2, Folder, FolderTree, KeyRound, ListTree, LoaderCircle, Pencil, PencilRuler, PenLine, Plug, Plus, RefreshCw, Search, SquareTerminal, Table2, Trash2, Unplug, Upload, X, Download, Workflow, SquareFunction, Zap, ListOrdered, CalendarClock, Activity, FolderInput, FolderMinus, Network, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users, Package, Lock, Wrench, Shapes, Link2, Globe, Puzzle, Timer, Layers, HardDrive, RefreshCcw, Dices, Blocks, BookText } from 'lucide-react'
+import { ChevronRight, ChevronsDownUp, Columns3, Copy, Database, DatabaseBackup, Eraser, Eye, FilePlay, ScrollText, FileCode2, FilePlus2, Folder, FolderTree, KeyRound, ListTree, LoaderCircle, Pencil, PencilRuler, PenLine, Plug, Plus, RefreshCw, Search, SquareTerminal, Table2, Trash2, Unplug, Upload, X, Download, Activity, FolderInput, FolderMinus, Network, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users, Lock, Wrench, Timer, Layers, HardDrive, RefreshCcw, Dices, Blocks, BookText } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { dropExtraSql, objectSql, type ObjectAction } from '../../../shared/alter'
 import { quoteIdent, selectTop } from '../../../shared/dialect'
@@ -11,9 +10,10 @@ import { dialectOf, EXTRA_KINDS, type ConnectionInfo, type DbObject, type ExtraK
 import { api, errorText, useColumns, useDatabases, useExtras, useIndexes, useObjects, usePartitions, useRefreshConn, useSchemas, useTablespaces } from '../api'
 import { defaultContext, useWs } from '../ws'
 import { useUi, type MenuItem } from '../ui'
-import { t, tk } from '../i18n'
+import { t } from '../i18n'
 import { connSummary } from '../format'
 import { useNosqlActions } from '../nosqlActions'
+import { EXTRA_ICON, EXTRA_LABEL } from './objectKinds'
 import { DriverBadge } from './DriverBadge'
 import { ImportDialog } from '../dialogs/ImportDialog'
 import { DumpDialog } from '../dialogs/DumpDialog'
@@ -119,8 +119,6 @@ const EXPAND_KEY = 'dboard.tree.expanded'
 
 const pad = (px: number): CSSProperties => ({ paddingLeft: `calc(${px}px + var(--tree-indent, 0px))` })
 
-const EXTRA_LABEL: Record<ExtraKind, string> = { procedure: tk('프로시저'), function: tk('함수'), package: tk('패키지'), trigger: tk('트리거'), sequence: tk('시퀀스'), event: tk('이벤트'), type: tk('타입'), domain: tk('도메인'), synonym: tk('시노님'), dblink: tk('DB 링크'), extension: tk('확장') }
-const EXTRA_ICON: Record<ExtraKind, typeof Workflow> = { procedure: Workflow, function: SquareFunction, package: Package, trigger: Zap, sequence: ListOrdered, event: CalendarClock, type: Shapes, domain: Shapes, synonym: Link2, dblink: Globe, extension: Puzzle }
 
 function loadExpanded(): Set<string> {
   try {

@@ -27,6 +27,7 @@ import {
 } from './guard'
 import * as dump from './dump'
 import { compareSchemas } from './compare'
+import { asScript } from '../shared/comparecode'
 import { erModel } from './er'
 import { transferData } from './transfer'
 import * as search from './search'
@@ -761,7 +762,7 @@ const handlers: Handlers = {
     const key = `ddl-${Date.now()}-${Math.floor(Math.random() * 1e9)}`
     const s = await manager.editorSession(cid, key, d, checkName(schema))
     const t0 = performance.now()
-    const base = { at: Date.now(), connId: cid, connName: live.config.name, db: d || live.defaultDb, sql: list.join(';\n') + ';' }
+    const base = { at: Date.now(), connId: cid, connName: live.config.name, db: d || live.defaultDb, sql: asScript(live.mod.dialect, list) }
     try {
       await dump.runStatements(s, live.mod.dialect, list)
       store.addHistory({ ...base, ms: Math.round(performance.now() - t0), rows: null, error: null })

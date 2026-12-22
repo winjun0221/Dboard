@@ -263,6 +263,8 @@ export interface ExtraObject {
   table: string
   /** PostgreSQL function arguments (tell same-named functions apart, needed for dropping) */
   args: string
+  /** PostgreSQL sequence made by an IDENTITY or serial column (comes and goes with its table) */
+  owned?: 'identity' | 'serial'
 }
 
 export interface ColumnInfo {
@@ -550,11 +552,17 @@ export interface ErModel {
 export type CompareStatus = 'same' | 'changed' | 'source' | 'target'
 
 export interface CompareItem {
+  /** Unique within one result */
+  key: string
   name: string
-  kind: ObjectKind
+  kind: ObjectKind | ExtraKind
+  /** Trigger's table or function's arguments */
+  detail: string
   status: CompareStatus
   changes: string[]
-  /** Statements that make the target match the source (none for views) */
+  /** Definitions on both sides ('' where missing); null for tables and equal objects */
+  code: { source: string; target: string } | null
+  /** Statements that make the target match the source (none when it has to be done by hand) */
   statements: string[]
   warnings: string[]
   error: string | null
@@ -562,7 +570,7 @@ export interface CompareItem {
 
 export interface CompareResult {
   dialect: Dialect
-  /** Run in order: new tables (FK parents first), changed tables, target-only objects, views */
+  /** In the order the statements have to run */
   items: CompareItem[]
 }
 

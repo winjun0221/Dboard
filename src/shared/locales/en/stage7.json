@@ -93,5 +93,16 @@
   "이 결과에서 바로 값을 고치고 행을 추가·삭제하기 — 칸을 더블클릭해도 돼요": "Edit values and add or delete rows right in this result — double-clicking a cell works too",
   "저장한 뒤 쿼리를 다시 실행해서 보여 줘요. 추가한 행이 조회 조건에 맞지 않으면 안 보일 수 있어요.": "The query runs again after saving. Added rows may not show up if they don't match its conditions.",
   "{n}행을 바꿨어요. 아직 커밋하지 않았어요.": "Changed {n} row(s). Not committed yet.",
-  "추가한 행을 보려면 쿼리를 다시 실행해 주세요.": "Run the query again to see the added rows."
+  "추가한 행을 보려면 쿼리를 다시 실행해 주세요.": "Run the query again to see the added rows.",
+  "대상에 없어요": "Missing in the target",
+  "정의가 달라요": "The definition differs",
+  "원본에 없어요": "Missing in the source",
+  "대상에 실행… ({n}개)": "Run on target… ({n})",
+  "SQL 없음": "no SQL",
+  "왼쪽에서 하나를 골라 주세요": "Pick one on the left",
+  "대상에만 있어요. 고르면 대상에서 지워요.": "Only in the target. If checked, it is dropped there.",
+  "이미 있는 타입·도메인은 SQL을 만들지 않아요. 원본의 정의를 보고 직접 맞춰 주세요.": "No SQL is made for types and domains that already exist. Check the source definition and change them by hand.",
+  "구체화 뷰는 다시 만들면 데이터를 새로 계산해야 해서 SQL을 만들지 않아요.": "No SQL is made for materialized views: recreating one means computing its data again.",
+  "열이 달라서 지우고 다시 만들어요. 이 뷰에 준 권한은 다시 줘야 하고, 이 뷰를 쓰는 다른 뷰가 있으면 실패해요.": "The columns differ, so the view is dropped and created again. Privileges on it have to be granted again, and it fails if other views use it.",
+  "받는 값이나 돌려주는 값이 달라서 지우고 다시 만들어요. 권한은 다시 줘야 하고, 이것을 쓰는 뷰·트리거가 있으면 실패해요.": "Its arguments or return type differ, so it is dropped and created again. Privileges have to be granted again, and it fails if views or triggers use it."
 }

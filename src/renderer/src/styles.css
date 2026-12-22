@@ -783,6 +783,15 @@ select.cell-input { padding: 0 2px; }
 .compare-detail { overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .compare-detail h3 { margin: 0; font-size: 13px; }
 .compare-changes { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.6; user-select: text; }
+.code-diff { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; flex: none; display: flex; flex-direction: column; max-height: 60%; }
+.code-diff-head { display: flex; gap: 14px; padding: 4px 10px; font-size: 12px; border-bottom: 1px solid var(--line-soft); background: var(--surface-2); }
+.code-diff pre { margin: 0; overflow: auto; font: 12.5px/1.55 var(--mono); user-select: text; }
+.code-diff pre div { padding: 0 10px 0 0; width: max-content; min-width: 100%; }
+.code-diff pre i { display: inline-block; width: 22px; text-align: center; font-style: normal; color: var(--muted); user-select: none; }
+.code-diff pre .del { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.code-diff pre .add { background: color-mix(in srgb, var(--ok, #2ea043) 15%, transparent); }
+.code-diff-head .del { color: var(--danger); }
+.code-diff-head .add { color: var(--ok, #2ea043); }
 .compare-sql { flex: 1; min-height: 160px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; display: flex; }
 .compare-sql > * { flex: 1; }
 .transfer-body { display: grid; grid-template-columns: 1fr 300px; gap: 12px; margin-top: 10px; height: 46vh; min-height: 280px; }

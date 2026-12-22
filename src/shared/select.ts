@@ -14,12 +14,12 @@ export interface Tok {
 
 const MAX_TOKENS = 20_000
 
-export function tokenize(sql: string, d: Dialect): Tok[] {
+export function tokenize(sql: string, d: Dialect, max = MAX_TOKENS): Tok[] {
   const out: Tok[] = []
   const add = (kind: Tok['kind'], text: string, from: number, to: number) => out.push({ kind, text, up: kind === 'word' ? text.toUpperCase() : '', from, to })
   const plain = (a: number, b: number) => {
     let i = a
-    while (i < b && out.length < MAX_TOKENS) {
+    while (i < b && out.length < max) {
       const c = sql[i]
       if (/\s/.test(c)) {
         i++
@@ -46,7 +46,7 @@ export function tokenize(sql: string, d: Dialect): Tok[] {
   scanQuoted(sql, d, (kind, a, b) => {
     plain(at, a)
     at = b
-    if (kind === 'comment' || out.length >= MAX_TOKENS) return
+    if (kind === 'comment' || out.length >= max) return
     if (kind === 'string') add('string', sql.slice(a, b), a, b)
     else {
       const close = sql[b - 1]

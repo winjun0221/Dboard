@@ -499,7 +499,9 @@ export const postgresDriver: DriverModule = {
       [schema],
     )
     const sq = await s.query(
-      `SELECT c.oid::text, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'S' ORDER BY c.relname`,
+      `SELECT c.oid::text, c.relname,
+         (SELECT d.deptype::text FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass AND d.refobjsubid > 0 AND d.deptype IN ('a', 'i') LIMIT 1)
+       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'S' ORDER BY c.relname`,
       [schema],
     )
     // User types (enum/composite/range) and domains; excludes table row types and extension-created ones
@@ -516,7 +518,7 @@ export const postgresDriver: DriverModule = {
       ...ex.rows.map((x) => ({ kind: 'extension' as const, name: str(x[1]), id: str(x[0]), table: '', args: str(x[2]) })),
       ...fn.rows.map((x) => ({ kind: str(x[3]) === 'p' ? 'procedure' as const : 'function' as const, name: str(x[1]), id: str(x[0]), table: '', args: str(x[2]) })),
       ...tr.rows.map((x) => ({ kind: 'trigger' as const, name: str(x[1]), id: str(x[0]), table: str(x[2]), args: '' })),
-      ...sq.rows.map((x) => ({ kind: 'sequence' as const, name: str(x[1]), id: str(x[0]), table: '', args: '' })),
+      ...sq.rows.map((x) => ({ kind: 'sequence' as const, name: str(x[1]), id: str(x[0]), table: '', args: '', ...(x[2] ? { owned: x[2] === 'i' ? 'identity' as const : 'serial' as const } : {}) })),
     ]
   },
 

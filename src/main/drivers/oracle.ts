@@ -619,8 +619,8 @@ END;`)
       const r = await s.query('SELECT text FROM all_source WHERE owner = :1 AND name = :2 AND type = :3 ORDER BY line', [schema, id, type])
       if (!r.rows.length) continue
       const text = r.rows.map((x) => str(x[0])).join('').trim()
-      // all_source starts at 'PROCEDURE p …' → qualify the name with the schema and emit CREATE OR REPLACE
-      parts.push('CREATE OR REPLACE ' + text.replace(/^(\s*(?:PACKAGE\s+BODY|PACKAGE|TYPE\s+BODY|TYPE|PROCEDURE|FUNCTION|TRIGGER)\s+)("?[\w$#]+"?)/i, (_m, head: string, name: string) => `${head}${q(schema)}.${name.startsWith('"') ? name : q(name.toUpperCase())}`) + '\n/')
+      // all_source starts at 'PROCEDURE p …' or 'TRIGGER "S"."T" …' → schema-qualified name and CREATE OR REPLACE
+      parts.push('CREATE OR REPLACE ' + text.replace(/^(\s*(?:PACKAGE\s+BODY|PACKAGE|TYPE\s+BODY|TYPE|PROCEDURE|FUNCTION|TRIGGER)\s+)(?:(?:"[^"]+"|[\p{L}\p{N}_$#]+)\s*\.\s*)?(?:"[^"]+"|[\p{L}\p{N}_$#]+)/iu, (_m, head: string) => `${head}${q(schema)}.${q(id)}`) + '\n/')
     }
     if (!parts.length) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
     return parts.join('\n\n')
