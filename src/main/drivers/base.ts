@@ -8,7 +8,7 @@ import { t } from '../../shared/i18n'
 import { firstKeyword, mask } from '../../shared/sql'
 import type {
   DbUser, LockWait, TablePartitions, TablespaceInfo,
-  Cell, ColumnInfo, ConnectionConfig, DatabaseList, DataQuery, DbObject, DesignForeignKey, DesignIndex, Dialect, ExtraKind, ExtraObject, FkAction, SearchHit, ServerSession, ServerStats, ForeignKeyInfo, SchemaForeignKey, IndexInfo, ObjectKind, ResultColumn, StatementResult, TableDesign, TableRef,
+  Cell, ColumnInfo, ConnectionConfig, DatabaseList, DataQuery, DbObject, DesignForeignKey, DesignIndex, Dialect, ExtraKind, ExtraObject, FkAction, SearchHit, ServerSession, ServerStats, ForeignKeyInfo, SchemaForeignKey, IndexInfo, NosqlAction, NosqlChange, NosqlDoc, NosqlDone, NosqlPage, ObjectKind, ResultColumn, StatementResult, TableDesign, TableRef,
 } from '../../shared/types'
 
 /** Transaction statements written by the user; passed through unwrapped in manual commit mode */
@@ -444,8 +444,16 @@ export interface DriverModule {
   design(s: Session, ref: TableRef): Promise<TableDesign>
   /** Non-SQL DBs (Redis, MongoDB): the driver reads table data and counts itself (filter is in the DB's own language; MongoDB takes a find-filter object) */
   nosql?: {
-    data(s: Session, ref: TableRef, q: DataQuery): Promise<{ columns: ResultColumn[]; rows: Cell[][]; hasMore: boolean }>
+    data(s: Session, ref: TableRef, q: DataQuery): Promise<{ columns: ResultColumn[]; rows: Cell[][]; hasMore: boolean; nosql: NosqlPage }>
     count(s: Session, ref: TableRef, filter: string): Promise<number>
+    change(s: Session, ref: TableRef, changes: NosqlChange[], dry: boolean): Promise<NosqlDone>
+    action(s: Session, ref: TableRef, action: NosqlAction, dry: boolean): Promise<string[]>
+    /** Document DBs only */
+    doc?: {
+      read(s: Session, ref: TableRef, id: string): Promise<NosqlDoc>
+      value(s: Session, ref: TableRef, id: string, field: string): Promise<{ text: string; kind: string }>
+      save(s: Session, ref: TableRef, id: string | null, text: string, before: string): Promise<number>
+    }
   }
 }
 

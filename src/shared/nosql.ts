@@ -11,6 +11,9 @@ export interface NosqlStmt {
   text: string
 }
 
+/** How a collection is written in mongosh */
+export const mongoCollection = (name: string) => (/^[A-Za-z_$][\w$]*$/.test(name) ? `db.${name}` : `db.getCollection(${JSON.stringify(name)})`)
+
 /** Same-length text with strings, comments (and MongoDB regexes) blanked */
 export function maskNosql(src: string, d: Dialect): string {
   const out = src.split('')

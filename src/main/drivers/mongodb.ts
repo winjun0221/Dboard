@@ -1,57 +1,16 @@
 // MongoDB (official driver): editor takes mongosh-style db.coll.find({...}).sort({...}) and shows documents as a table (top-level field = column, nested = JSON)
 // Explorer: DB, then collections/views; opening a collection shows a document table (filter is a { ... } object, header click sorts)
-import { BSON, Binary, BSONRegExp, Decimal128, Double, FindCursor, Int32, Long, MongoClient, ObjectId, Timestamp, UUID, type AggregationCursor, type Collection, type Db, type Document } from 'mongodb'
+import { BSON, FindCursor, MongoClient, type AggregationCursor, type Collection, type Db, type Document } from 'mongodb'
 import { t } from '../../shared/i18n'
-import type { Cell, ColumnInfo, DataQuery, DbObject, IndexInfo, ResultColumn, StatementResult, TableRef } from '../../shared/types'
-import { toHex } from '../values'
+import type { Cell, ColumnInfo, DataQuery, DbObject, IndexInfo, NosqlPage, ResultColumn, StatementResult, TableRef } from '../../shared/types'
 import { elapsed, readSslFiles, Session, tlsServerName, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { changeDocs, collectionAction, docId, EXACT, readDoc, readValue, saveDoc } from './mongo-edit'
 import { parseStatement, parseValue, type Step } from './mongo-shell'
+import { bsonType, docCell } from './mongo-values'
 
 const SYSTEM_DBS = new Set(['admin', 'config', 'local'])
 /** Documents sampled to infer columns */
 const SAMPLE = 100
-
-/** BSON value to cell (nested objects and arrays become EJSON text) */
-export function docCell(v: unknown, binLimit = 64): Cell {
-  if (v === null || v === undefined) return null
-  if (typeof v === 'string' || typeof v === 'boolean') return v
-  if (typeof v === 'number') return Number.isFinite(v) ? v : String(v)
-  if (typeof v === 'bigint') return Number.isSafeInteger(Number(v)) ? Number(v) : v.toString()
-  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString()
-  if (v instanceof ObjectId) return v.toHexString()
-  if (v instanceof Long) return v.lessThanOrEqual(Number.MAX_SAFE_INTEGER) && v.greaterThanOrEqual(Number.MIN_SAFE_INTEGER) ? v.toNumber() : v.toString()
-  if (v instanceof Int32 || v instanceof Double) return v.valueOf()
-  if (v instanceof Decimal128) return v.toString()
-  if (v instanceof UUID) return v.toHexString(true)
-  if (v instanceof Binary) return { bin: toHex(v.buffer, binLimit), size: v.length() }
-  if (v instanceof Timestamp) return `Timestamp(${v.t}, ${v.i})`
-  if (v instanceof RegExp) return String(v)
-  if (v instanceof BSONRegExp) return `/${v.pattern}/${v.options}`
-  try {
-    return BSON.EJSON.stringify(v as Document, { relaxed: true })
-  } catch {
-    return String(v)
-  }
-}
-
-function bsonType(v: unknown): string {
-  if (v === null || v === undefined) return 'null'
-  if (typeof v === 'string') return 'string'
-  if (typeof v === 'boolean') return 'bool'
-  if (typeof v === 'number') return Number.isInteger(v) ? 'int' : 'double'
-  if (v instanceof Date) return 'date'
-  if (v instanceof ObjectId) return 'objectId'
-  if (v instanceof Long) return 'long'
-  if (v instanceof Int32) return 'int'
-  if (v instanceof Double) return 'double'
-  if (v instanceof Decimal128) return 'decimal'
-  if (v instanceof UUID) return 'uuid'
-  if (v instanceof Binary) return 'binData'
-  if (v instanceof Timestamp) return 'timestamp'
-  if (v instanceof RegExp || v instanceof BSONRegExp) return 'regex'
-  if (Array.isArray(v)) return 'array'
-  return 'object'
-}
 
 /** Documents to a table (columns = top-level fields in first-seen order, _id first) */
 export function docTable(docs: Document[], binLimit = 64): { columns: ResultColumn[]; rows: Cell[][] } {
@@ -422,13 +381,21 @@ async function sampleColumns(s: Session, ref: TableRef): Promise<ColumnInfo[]> {
   return cols.map((c) => ({ name: c.name, type: c.type, nullable: c.name !== '_id', default: null, pk: c.name === '_id', autoIncrement: false, comment: '' }))
 }
 
+const collOf = (s: Session, ref: TableRef) => M(s).client.db(ref.db).collection(ref.table)
+
 async function collData(s: Session, ref: TableRef, q: DataQuery) {
   const sort: Document = {}
   for (const k of q.order) sort[k.column] = k.desc ? -1 : 1
-  const cur = M(s).client.db(ref.db).collection(ref.table).find(obj(parseValue(q.filter), t('찾기 조건')))
+  const cur = collOf(s, ref).find(obj(parseValue(q.filter), t('찾기 조건')), EXACT)
   if (q.order.length) cur.sort(sort)
-  const docs = await cur.skip(q.offset).limit(q.limit + 1).toArray()
-  return { ...docTable(docs.slice(0, q.limit)), hasMore: docs.length > q.limit }
+  const read = await cur.skip(q.offset).limit(q.limit + 1).toArray()
+  const docs = read.slice(0, q.limit)
+  const table = docTable(docs)
+  const nosql: NosqlPage = {
+    ids: docs.map(docId),
+    kinds: docs.map((d) => table.columns.map((c) => (Object.hasOwn(d, c.name) ? bsonType(d[c.name]) : ''))),
+  }
+  return { ...table, hasMore: read.length > q.limit, nosql }
 }
 
 export const mongodbDriver: DriverModule = {
@@ -500,6 +467,13 @@ export const mongodbDriver: DriverModule = {
   },
   nosql: {
     data: collData,
-    count: (s, ref, filter) => M(s).client.db(ref.db).collection(ref.table).countDocuments(obj(parseValue(filter), t('찾기 조건'))),
+    count: (s, ref, filter) => collOf(s, ref).countDocuments(obj(parseValue(filter), t('찾기 조건'))),
+    change: (s, ref, changes, dry) => changeDocs(collOf(s, ref), changes, dry),
+    action: (s, ref, action, dry) => collectionAction(M(s).client.db(ref.db), ref.table, action, dry),
+    doc: {
+      read: (s, ref, id) => readDoc(collOf(s, ref), id),
+      value: (s, ref, id, field) => readValue(collOf(s, ref), id, field),
+      save: (s, ref, id, text, before) => saveDoc(collOf(s, ref), id, text, before),
+    },
   },
 }

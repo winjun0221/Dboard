@@ -4,9 +4,10 @@ import Redis from 'ioredis'
 import { redisDbIndex, redisDbName } from '../../shared/features'
 import { t } from '../../shared/i18n'
 import { redisQuote, redisTokenBytes } from '../../shared/nosql'
-import type { Cell, ColumnInfo, DataQuery, DbObject, ResultColumn, StatementResult, TableRef } from '../../shared/types'
-import { toHex } from '../values'
+import type { Cell, ColumnInfo, DataQuery, DbObject, NosqlPage, ResultColumn, StatementResult, TableRef } from '../../shared/types'
 import { elapsed, readSslFiles, Session, tlsServerName, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { changeKey, keyAction, rowIds } from './redis-edit'
+import { cell, plain, quoteValue, text } from './redis-values'
 
 /** Keys shown in the explorer (beyond this only the first ones; use SCAN in the editor for the rest) */
 export const MAX_KEYS = 5000
@@ -15,38 +16,6 @@ const DDL_LIMIT = 10_000
 /** Commands blocked in the editor: they put the connection into subscribe/monitor mode or change the protocol */
 const BLOCKED = new Set(['SUBSCRIBE', 'PSUBSCRIBE', 'SSUBSCRIBE', 'MONITOR', 'SYNC', 'PSYNC', 'HELLO', 'RESET', 'QUIT'])
 
-const utf8 = new TextDecoder('utf-8', { fatal: true })
-function cell(v: unknown, binLimit = 64): Cell {
-  if (v === null || v === undefined) return null
-  if (Buffer.isBuffer(v)) {
-    try {
-      return utf8.decode(v)
-    } catch {
-      return { bin: toHex(v, binLimit), size: v.length }
-    }
-  }
-  if (typeof v === 'number') return v
-  if (typeof v === 'bigint') return Number.isSafeInteger(Number(v)) ? Number(v) : v.toString()
-  if (v instanceof Error) return v.message
-  if (Array.isArray(v)) return JSON.stringify(v.map((x) => plain(x)))
-  return String(v)
-}
-function plain(v: unknown): unknown {
-  if (Buffer.isBuffer(v)) {
-    try {
-      return utf8.decode(v)
-    } catch {
-      return '0x' + toHex(v)
-    }
-  }
-  if (Array.isArray(v)) return v.map(plain)
-  if (v instanceof Error) return v.message
-  return v ?? null
-}
-const text = (v: unknown) => {
-  const c = plain(v)
-  return typeof c === 'string' ? c : String(c ?? '')
-}
 const col = (name: string, type = ''): ResultColumn => ({ name, type })
 
 interface Table {
@@ -54,9 +23,15 @@ interface Table {
   rows: Cell[][]
 }
 
+const scoreCell = (v: unknown): Cell => {
+  const s = text(v)
+  // inf
+  return Number.isFinite(Number(s)) ? Number(s) : s
+}
+
 function pairs(arr: unknown[], names: [string, string], numeric = false): Table {
   const rows: Cell[][] = []
-  for (let i = 0; i + 1 < arr.length; i += 2) rows.push([cell(arr[i]), numeric ? Number(text(arr[i + 1])) : cell(arr[i + 1])])
+  for (let i = 0; i + 1 < arr.length; i += 2) rows.push([cell(arr[i]), numeric ? scoreCell(arr[i + 1]) : cell(arr[i + 1])])
   return { columns: [col(names[0]), col(names[1])], rows }
 }
 
@@ -129,6 +104,11 @@ export class RedisSession extends Session {
     client.on('end', () => {
       this.dead = true
     })
+  }
+
+  /** Nothing else on this connection runs in between */
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    return this.lock(fn)
   }
 
   call(cmd: string, args: (string | Buffer | number)[] = []): Promise<unknown> {
@@ -253,32 +233,28 @@ async function keyData(s: Session, ref: TableRef, q: DataQuery) {
   if (!cols) throw new Error(t('이 종류의 키는 편집기에서 명령으로 봐 주세요: {type}', { type }))
   const columns = cols.map(([n, ty]) => col(n, ty))
   const { offset, limit } = q
-  let rows: Cell[][] = []
-  if (type === 'string') rows = offset > 0 ? [] : [[cell(await R(s).call('GET', [key]))]]
-  else if (type === 'ReJSON-RL') rows = offset > 0 ? [] : [[cell(await R(s).call('JSON.GET', [key]))]]
-  else if (type === 'list') rows = ((await R(s).call('LRANGE', [key, offset, offset + limit])) as unknown[]).map((v, i) => [offset + i, cell(v)])
-  else if (type === 'zset') rows = pairs((await R(s).call('ZRANGE', [key, offset, offset + limit, 'WITHSCORES'])) as unknown[], ['member', 'score'], true).rows
-  else if (type === 'hash') rows = pairs(await scanItems(s, 'HSCAN', key, offset + limit + 1), ['field', 'value']).rows.slice(offset, offset + limit + 1)
-  else if (type === 'set') rows = (await scanItems(s, 'SSCAN', key, offset + limit + 1)).map((v) => [cell(v)]).slice(offset, offset + limit + 1)
-  else if (type === 'stream') rows = ((await R(s).call('XRANGE', [key, '-', '+', 'COUNT', offset + limit + 1])) as unknown[]).map(streamRow).slice(offset)
-  return { columns, rows: rows.slice(0, limit), hasMore: rows.length > limit }
+  const need = offset + limit + 1
+  const page = <T>(items: T[]) => items.slice(offset, need)
+  const two = (a: unknown[]) => Array.from({ length: a.length >> 1 }, (_, i) => [a[i * 2], a[i * 2 + 1]] as const)
+  let rows: { cells: Cell[]; id: string }[] = []
+  if (type === 'string' || type === 'ReJSON-RL') {
+    const v = await R(s).call(type === 'string' ? 'GET' : 'JSON.GET', [key])
+    rows = page([{ cells: [cell(v)], id: rowIds.value(v) }])
+  } else if (type === 'list') rows = ((await R(s).call('LRANGE', [key, offset, offset + limit])) as unknown[]).map((v, i) => ({ cells: [offset + i, cell(v)], id: rowIds.list(offset + i, v) }))
+  else if (type === 'zset') rows = two((await R(s).call('ZRANGE', [key, offset, offset + limit, 'WITHSCORES'])) as unknown[]).map(([m, v]) => ({ cells: [cell(m), scoreCell(v)], id: rowIds.zset(m, v) }))
+  else if (type === 'hash') rows = page(two(await scanItems(s, 'HSCAN', key, need))).map(([f, v]) => ({ cells: [cell(f), cell(v)], id: rowIds.hash(f, v) }))
+  else if (type === 'set') rows = page(await scanItems(s, 'SSCAN', key, need)).map((v) => ({ cells: [cell(v)], id: rowIds.set(v) }))
+  else if (type === 'stream') rows = page((await R(s).call('XRANGE', [key, '-', '+', 'COUNT', need])) as unknown[]).map((e) => ({ cells: streamRow(e), id: rowIds.stream((e as unknown[])[0]) }))
+  const ttl = Number(await R(s).call('TTL', [key]))
+  const shown = rows.slice(0, limit)
+  const nosql: NosqlPage = { ids: shown.map((r) => r.id), keyType: type, ttl: ttl < 0 ? null : ttl }
+  return { columns, rows: shown.map((r) => r.cells), hasMore: rows.length > limit, nosql }
 }
 
 async function keyCount(s: Session, ref: TableRef): Promise<number> {
   const type = await keyType(s, ref.table)
   const cmd = ({ hash: 'HLEN', list: 'LLEN', set: 'SCARD', zset: 'ZCARD', stream: 'XLEN' } as Record<string, string>)[type]
   return cmd ? Number(await R(s).call(cmd, [ref.table])) : type === 'none' ? 0 : 1
-}
-
-function quoteValue(v: unknown): string {
-  if (Buffer.isBuffer(v)) {
-    try {
-      return redisQuote(utf8.decode(v))
-    } catch {
-      return '"' + [...v].map((b) => '\\x' + b.toString(16).padStart(2, '0')).join('') + '"'
-    }
-  }
-  return redisQuote(String(v))
 }
 
 async function keyDdl(s: Session, ref: TableRef): Promise<string> {
@@ -372,5 +348,10 @@ export const redisDriver: DriverModule = {
   async design() {
     throw new Error(t('이 DB에서는 쓸 수 없는 기능이에요'))
   },
-  nosql: { data: keyData, count: (s, ref) => keyCount(s, ref) },
+  nosql: {
+    data: keyData,
+    count: (s, ref) => keyCount(s, ref),
+    change: (s, ref, changes, dry) => changeKey(R(s), ref.table, changes, dry),
+    action: (s, ref, action, dry) => keyAction(R(s), ref.table, action, dry),
+  },
 }

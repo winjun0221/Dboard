@@ -148,7 +148,9 @@ class Parser {
           const k = this.take()
           if (k.k !== 'str' && k.k !== 'id' && k.k !== 'num') throw new Error(t('MongoDB 문장: 키 이름이 와야 해요'))
           this.take(':')
-          o[k.v] = this.value()
+          // Plain assignment would set the prototype
+          if (k.v === '__proto__') Object.defineProperty(o, k.v, { value: this.value(), enumerable: true, configurable: true, writable: true })
+          else o[k.v] = this.value()
           if (!this.is('}')) this.take(',')
         }
         this.take('}')

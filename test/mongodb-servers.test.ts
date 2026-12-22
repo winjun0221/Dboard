@@ -1,7 +1,10 @@
+import { Code } from 'mongodb'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Manager } from '../src/main/conn'
+import type { MongoSession } from '../src/main/drivers/mongodb'
 import * as ops from '../src/main/ops'
 import { isDangerous, isReadOnlyQuery, splitSql } from '../src/shared/sql'
+import type { NosqlValue } from '../src/shared/types'
 import { config, memoryKeys, resolved } from './exercise'
 
 const ON = process.env.DBOARD_TEST_DBS === '1'
@@ -117,6 +120,101 @@ describe.skipIf(!ON)('MongoDB (server)', () => {
     for (const st of splitSql(ddl, 'mongodb')) await other.run(st.text, 10)
     expect((await other.run('db.users.getIndexes()', 10))[0].rows).toHaveLength(2)
     await other.run('db.dropDatabase()', 10)
+  })
+
+  it('edits fields without changing their type', async () => {
+    const live = m.get('m')
+    const s = await live.metaSession('dboard_test')
+    const { nosql } = live.mod
+    const r = ref('edit')
+    await run(`db.edit.insertMany([
+      { _id: 1, name: 'a', price: Double(5), qty: 5, big: NumberLong('7'), dec: NumberDecimal('1.50'), at: ISODate('2026-01-02T00:00:00Z'), tags: ['x'], none: null, 'a.b': 1 },
+      { _id: ObjectId('0123456789abcdef01234567'), name: 'b', price: 2.5, extra: Double(1) },
+      { _id: { k: 1 }, name: 'c', ts: Timestamp({ t: 5, i: 6 }) },
+    ])`)
+    const page = () => ops.tableData(live, r, { filter: '', order: [], offset: 0, limit: 100 })
+    const d = await page()
+    const names = d.columns.map((c) => c.name)
+    const cell = (row: number, field: string) => d.rows[row][names.indexOf(field)]
+    expect(d.nosql!.kinds![0][names.indexOf('price')]).toBe('double')
+    expect(d.nosql!.kinds![0][names.indexOf('none')]).toBe('null')
+    expect(d.nosql!.kinds![0][names.indexOf('extra')]).toBe('')
+    expect([cell(2, 'ts'), d.nosql!.kinds![2][names.indexOf('ts')]]).toEqual(['Timestamp(5, 6)', 'timestamp'])
+    const upd = (row: number, values: Record<string, NosqlValue | string>) => ({
+      op: 'update' as const,
+      id: d.nosql!.ids[row],
+      values: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, typeof v === 'string' ? { as: 'text' as const, text: v } : v])),
+      before: Object.fromEntries(Object.keys(values).map((k) => [k, names.includes(k) ? cell(row, k) : null])),
+    })
+    const changes = [
+      upd(0, { price: '6', qty: '7', big: '8', dec: '2.50', at: '2026-03-04', extra: '3', none: { as: 'literal', text: '[1, NumberLong(2)]' }, tags: { as: 'unset', text: '' } }),
+      upd(1, { name: { as: 'null', text: '' } }),
+      { op: 'delete' as const, id: d.nosql!.ids[2] },
+    ]
+    const dry = await nosql!.change(s, r, changes, true)
+    expect(dry.done).toBe(0)
+    expect(dry.commands[0]).toMatch(/^db\.edit\.updateOne\(\{ _id: 1, price: Double\(5\), .*\$set: \{ price: Double\(6\), qty: 7, big: NumberLong\("8"\)/)
+    expect(dry.commands[2]).toBe('db.edit.deleteOne({ _id: { k: 1 } })')
+    expect((await page()).rows).toEqual(d.rows)
+    expect(await nosql!.change(s, r, changes, false)).toMatchObject({ done: 3, error: null })
+    const doc = await nosql!.doc!.read(s, r, d.nosql!.ids[0])
+    expect(doc.problem).toBeNull()
+    expect(doc.text.replace(/\s+/g, ' ')).toBe('{ _id: 1, name: "a", price: Double(6), qty: 7, big: NumberLong("8"), dec: NumberDecimal("2.50"), at: ISODate("2026-03-04T00:00:00.000Z"), none: [1, NumberLong("2")], "a.b": 1, extra: Double(3) }')
+    expect(doc.copy).not.toContain('_id')
+    // The screen still shows the old values
+    await expect(nosql!.change(s, r, [upd(0, { price: '9' })], false)).rejects.toThrow(/다른 곳에서/)
+    await expect(nosql!.change(s, r, [{ op: 'delete', id: d.nosql!.ids[2] }], false)).rejects.toThrow(/다른 곳에서/)
+    await expect(nosql!.change(s, r, [upd(1, { price: 'abc' })], true)).rejects.toThrow(/price/)
+    await expect(nosql!.change(s, r, [upd(1, { _id: '5' })], true)).rejects.toThrow(/_id/)
+    await expect(nosql!.change(s, r, [upd(1, { 'a.b': '5' })], true)).rejects.toThrow(/a\.b/)
+  })
+
+  it('stops at the failing change and says how many were saved', async () => {
+    const live = m.get('m')
+    const s = await live.metaSession('dboard_test')
+    const r = ref('uniq')
+    await run('db.uniq.insertMany([{ _id: 1, n: 1 }, { _id: 2, n: 2 }, { _id: 3, n: 3 }])')
+    await run('db.uniq.createIndex({ n: 1 }, { unique: true })')
+    const d = await ops.tableData(live, r, { filter: '', order: [], offset: 0, limit: 10 })
+    const set = (row: number, text: string) => ({ op: 'update' as const, id: d.nosql!.ids[row], values: { n: { as: 'text' as const, text } }, before: { n: d.rows[row][1] } })
+    const res = await live.mod.nosql!.change(s, r, [set(0, '10'), set(1, '3'), set(2, '30')], false)
+    expect(res.done).toBe(1)
+    expect(res.error).toMatch(/duplicate key/)
+    await expect(live.mod.nosql!.change(s, r, [set(1, '3')], false)).rejects.toThrow(/duplicate key/)
+    expect((await run('db.uniq.distinct("n")')).rows).toEqual([[2], [3], [10]])
+    await expect(live.mod.nosql!.doc!.save(s, r, null, '[{ n: 50 }, { n: 2 }]', '')).rejects.toThrow(/1개는 넣었고 2번째/)
+  })
+
+  it('adds, replaces and copies whole documents', async () => {
+    const live = m.get('m')
+    const s = await live.metaSession('dboard_test')
+    const r = ref('docs')
+    const { doc, action } = live.mod.nosql!
+    const read = async () => ops.tableData(live, r, { filter: '', order: [], offset: 0, limit: 10 })
+    expect(await action(s, r, { kind: 'create' }, false)).toEqual(['db.createCollection("docs")'])
+    await expect(action(s, r, { kind: 'create' }, true)).rejects.toThrow(/docs/)
+    expect(await doc!.save(s, r, null, "{ _id: 1, a: Double(1), addr: { city: '서울', zip: NumberLong(5) } }", '')).toBe(1)
+    const id = (await read()).nosql!.ids[0]
+    const d = await doc!.read(s, r, id)
+    await expect(doc!.save(s, r, id, d.text.replace('_id: 1', '_id: 2'), d.text)).rejects.toThrow(/_id/)
+    await expect(doc!.save(s, r, id, '[1]', d.text)).rejects.toThrow()
+    expect(await doc!.save(s, r, id, d.text.replace('"서울"', '"부산"'), d.text)).toBe(1)
+    await expect(doc!.save(s, r, id, d.text, d.text)).rejects.toThrow(/다른 곳에서/)
+    const now = await doc!.read(s, r, id)
+    expect(now.text).toContain('zip: NumberLong("5")')
+    expect(now.text).toContain('"부산"')
+    expect(await doc!.save(s, r, null, now.copy, '')).toBe(1)
+    expect(await doc!.value(s, r, id, 'addr')).toEqual({ text: expect.stringContaining('city: "부산"'), kind: 'object' })
+    expect((await read()).rows).toHaveLength(2)
+    // Values that text can't hold open read-only
+    await m.get('m').metaSession('dboard_test').then((x) => (x as MongoSession).client.db('dboard_test').collection('docs').insertOne({ _id: 9 as never, f: new Code('x') }))
+    const code = await doc!.read(s, r, '{"_id":{"$numberInt":"9"}}')
+    expect(code.problem).toBeTruthy()
+    expect(await action(s, r, { kind: 'clear' }, false)).toEqual(['db.docs.deleteMany({})'])
+    expect((await read()).rows).toHaveLength(0)
+    expect(await action(s, r, { kind: 'rename', name: 'docs.2' }, false)).toEqual(['db.docs.renameCollection("docs.2")'])
+    expect(await action(s, ref('docs.2'), { kind: 'drop' }, false)).toEqual(['db.getCollection("docs.2").drop()'])
+    await expect(action(s, r, { kind: 'expire', seconds: 1 }, false)).rejects.toThrow()
   })
 
   it('knows which statements only read or are dangerous', () => {

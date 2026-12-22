@@ -7,6 +7,7 @@ import { SqlEditor } from '../components/SqlEditor'
 import { DriverBadge } from '../components/DriverBadge'
 import { DataView } from './DataView'
 import { DesignView } from './DesignView'
+import { NosqlView } from './NosqlView'
 import { features } from '../../../shared/features'
 import { dialectOf } from '../../../shared/types'
 
@@ -54,7 +55,9 @@ export function TableTabView({ tab, active }: { tab: TableTab; active: boolean }
       </div>
       {needConnect && <div className="center-fill"><button className="btn" onClick={() => void ws.ensureConnected(tab.connId)}>{t('연결해서 보기')}</button></div>}
       {!tab.newTable && <div className="table-body" style={{ display: tab.sub === 'data' ? 'flex' : 'none' }}>
-        <DataView tabId={tab.id} connId={tab.connId} target={tab.ref} objKind={tab.objKind} active={active && tab.sub === 'data'} initialFilter={tab.filter} filterSeq={tab.filterSeq} />
+        {sqlDb
+          ? <DataView tabId={tab.id} connId={tab.connId} target={tab.ref} objKind={tab.objKind} active={active && tab.sub === 'data'} initialFilter={tab.filter} filterSeq={tab.filterSeq} />
+          : <NosqlView tabId={tab.id} connId={tab.connId} target={tab.ref} objKind={tab.objKind} active={active && tab.sub === 'data'} reloadSeq={tab.filterSeq} />}
       </div>}
       {!needConnect && tab.sub === 'design' && (
         <div className="table-body">

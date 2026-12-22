@@ -51,7 +51,6 @@
   "비우면 test (로그인은 admin DB 기준)": "Empty means test (sign-in uses the admin database)",
   "연결 후 실행할 명령": "Commands to run after connecting",
   "찾기 조건 (예: { age: { $gt: 30 } }) — Enter": "Filter (e.g. { age: { $gt: 30 } }) — Enter",
-  "바꾸려면 편집기에서 명령을 써 주세요": "To change data, use commands in the editor",
   "한꺼번에 지우거나 바꾸는 명령": "Command that deletes or changes data in bulk",
   "키·문서·컬렉션이 한꺼번에 지워지거나 바뀔 수 있어요. 그래도 실행할까요?": "Keys, documents or collections may be deleted or changed all at once. Run it anyway?"
 }

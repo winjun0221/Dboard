@@ -48,11 +48,12 @@ function prettyJson(s: string): string | null {
   }
 }
 
-export function ValueDialog({ column, type, value, readOnly, load, save, onClose, onSubmit }: {
+export function ValueDialog({ column, type, value, readOnly, nullable = true, load, save, onClose, onSubmit }: {
   column: string
   type: string
   value: Cell
   readOnly?: boolean
+  nullable?: boolean
   /** Load the full value (grid binaries hold only the leading part) */
   load?: () => Promise<Cell>
   save?: () => Promise<void>
@@ -117,7 +118,7 @@ export function ValueDialog({ column, type, value, readOnly, load, save, onClose
       {mode === 'text' && (
         <>
           <textarea className="value-text mono" value={text} disabled={isNull || !editable} onChange={(e) => setText(e.target.value)} rows={14} spellCheck={false} />
-          {editable && <Check checked={isNull} onChange={setIsNull}>NULL</Check>}
+          {editable && nullable && <Check checked={isNull} onChange={setIsNull}>NULL</Check>}
         </>
       )}
       {mode === 'json' && json && <pre className="value-pre mono">{json}</pre>}

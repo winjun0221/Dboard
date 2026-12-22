@@ -1,5 +1,6 @@
 // Launches the real app and checks the main flows end to end
 // Usage: npm run e2e (screenshots go to E2E_OUT); DBOARD_E2E_SERVERS=1 also tests the Docker servers from npm run test:db, =only tests nothing else
+// =only:sql, only:more, only:nosql and only:ssh are parts of it that can run at the same time (each with its own E2E_OUT)
 import { _electron as electron } from 'playwright-core'
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -23,6 +24,9 @@ const userData = path.join(out, 'userdata')
 fs.mkdirSync(userData, { recursive: true })
 // Starts in Korean because selectors use Korean text; switched to English at the end
 fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify({ language: 'ko', maxRows: 500, pageSize: 200, autoUpdate: false }))
+
+const SERVERS = process.env.DBOARD_E2E_SERVERS ?? ''
+const inPart = (name) => !SERVERS.includes(':') || SERVERS === `only:${name}`
 
 const results = []
 const check = (name, ok, extra = '') => {
@@ -136,6 +140,7 @@ try {
   }
   const allServers = async () => {
     await servers(win, submit)
+    if (!inPart('sql')) return
     const myRow = win.locator('.tree-row.conn-row', { hasText: 'mysql-test' }).first()
     await menu(myRow, '서버 상태…')
     check('[MySQL] server status cards', await until(async () => (await win.locator('.dialog .stat-card').count()) >= 3, 15000))
@@ -162,8 +167,8 @@ try {
   await submit()
   await win.waitForSelector('.tree-row.conn-row')
   check('connection saved', (await win.locator('.tree-row.conn-row').innerText()).includes('shop'))
-  if (process.env.DBOARD_E2E_SERVERS === 'only') {
-    await addMysql()
+  if (SERVERS.startsWith('only')) {
+    if (inPart('sql')) await addMysql()
     await allServers()
     check('no page errors', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '))
     throw DONE
@@ -934,7 +939,7 @@ try {
   await win.locator('.tab-pane:visible .filter-box input').fill('')
   await win.locator('.tab-pane:visible .filter-box input').press('Enter')
 
-  if (process.env.DBOARD_E2E_SERVERS === '1') await allServers()
+  if (SERVERS === '1') await allServers()
 
   {
     await win.locator('.tab', { hasText: 'orders' }).click()
@@ -1388,17 +1393,133 @@ try {
   await app.close().catch(() => {})
 }
 
+/** Edit, add and delete in a Redis key / MongoDB collection, then the explorer menus */
+async function nosqlEditing(win, c, dv) {
+  const tag = `[${c.kind}]`
+  const cellOf = (row, col) => dv.locator('.g-row').nth(row).locator('.g-cell').nth(col)
+  const rows = () => dv.locator('.g-row').count()
+  const rowWith = (text) => dv.locator('.g-row', { hasText: text }).first()
+  const type = async (cell, text) => {
+    await cell.dblclick()
+    await dv.locator('.g-editor').fill(text)
+    await dv.locator('.g-editor').press('Enter')
+  }
+  const save = async () => {
+    await dv.locator('.toolbar button', { hasText: /^저장/ }).click()
+    const dlg = win.locator('.dialog', { hasText: '저장 전 미리 보기' })
+    await dlg.waitFor({ timeout: 10000 })
+    const text = await dlg.locator('.cm-content').innerText()
+    await dlg.locator('button[type=submit]').click()
+    await until(async () => (await dlg.count()) === 0, 10000)
+    return text
+  }
+  const toast = () => win.locator('.toast').last().innerText().catch(() => '')
+  if (c.kind === 'Redis') {
+    await type(rowWith('age').locator('.g-cell').nth(1), '32')
+    check(`${tag} edited cell is marked`, (await dv.locator('.g-cell.edited').count()) === 1)
+    await dv.locator('button', { hasText: '행 추가' }).click()
+    await dv.locator('.g-editor').waitFor({ timeout: 5000 })
+    await dv.locator('.g-editor').fill('city')
+    await dv.locator('.g-editor').press('Tab')
+    await type(cellOf(2, 1), '서울')
+    const preview = await save()
+    check(`${tag} preview shows the commands`, /HSET e2e:user age 32/.test(preview) && /HSET e2e:user city/.test(preview), preview)
+    check(`${tag} edit and new element are saved`, await until(async () => (await rows()) === 3 && (await rowWith('age').innerText()).includes('32') && (await rowWith('city').innerText()).includes('서울'), 10000), await toast())
+    await rowWith('city').locator('.g-cell').first().click()
+    await win.keyboard.press('Delete')
+    await save()
+    check(`${tag} element is deleted`, await until(async () => (await rows()) === 2, 10000), await toast())
+    await dv.locator('button', { hasText: '만료 없음' }).click()
+    await win.locator('.dialog input').fill('2')
+    await win.locator('.dialog select').selectOption('3600')
+    await win.locator('.dialog button[type=submit]').click()
+    const ask = win.locator('.dialog', { hasText: 'EXPIRE e2e:user 7200' })
+    await ask.waitFor({ timeout: 10000 }).catch(() => {})
+    await ask.locator('button[type=submit]').click()
+    check(`${tag} expiry is set and shown`, await until(async () => /^1시간 59분 뒤 만료|^2시간 뒤 만료/.test((await dv.locator('button', { hasText: '뒤 만료' }).innerText().catch(() => '')).trim()), 10000), await toast())
+    await menu2(win, win.locator('.tree-row[data-key^="d:"]', { hasText: c.tree }).last(), '새 키…')
+    const nk = win.locator('.dialog', { hasText: '새 키' })
+    await nk.locator('.field', { hasText: '이름' }).locator('input').fill('e2e:new')
+    await nk.locator('.field', { hasText: '종류' }).locator('select').selectOption('zset')
+    await nk.locator('.field', { hasText: '원소' }).locator('input').fill('kim')
+    await nk.locator('.field', { hasText: '점수' }).locator('input').fill('1.5')
+    await shot(win, '28-redis-new-key.png')
+    await nk.locator('button[type=submit]').click()
+    const made = win.locator('.tree-row[data-key^="t:"][data-key$=":e2e:new"]')
+    check(`${tag} new key opens`, await until(async () => (await made.count()) === 1 && (await win.locator('.tab-pane:visible .g-row', { hasText: 'kim' }).count()) === 1, 10000), await toast())
+    await menu2(win, made, '이름 바꾸기…')
+    await win.locator('.dialog input').fill('e2e:renamed')
+    await win.locator('.dialog button[type=submit]').click()
+    await win.locator('.dialog', { hasText: 'RENAMENX' }).locator('button[type=submit]').click()
+    const renamed = win.locator('.tree-row[data-key^="t:"][data-key$=":e2e:renamed"]')
+    check(`${tag} key is renamed`, await until(async () => (await renamed.count()) === 1 && (await made.count()) === 0, 10000), await toast())
+    await menu2(win, renamed, '지우기…')
+    await win.locator('.dialog', { hasText: 'DEL e2e:renamed' }).locator('button[type=submit]').click()
+    check(`${tag} deleted key leaves the tree and its tab closes`, await until(async () => (await renamed.count()) === 0 && (await win.locator('.tab', { hasText: 'e2e:renamed' }).count()) === 0, 10000), await toast())
+    return
+  }
+  const head = await dv.locator('.g-hcell').allInnerTexts()
+  const at = (name) => head.findIndex((x) => x.split('\n')[0].trim() === name)
+  await cellOf(0, at('_id')).dblclick()
+  check(`${tag} _id can't be edited`, await until(async () => (await toast()).includes('_id'), 5000) && (await dv.locator('.g-editor').count()) === 0)
+  await type(rowWith('김철수').locator('.g-cell').nth(at('age')), 'abc')
+  await dv.locator('.toolbar button', { hasText: /^저장/ }).click()
+  check(`${tag} text in a number field is refused`, await until(async () => (await toast()).includes('age'), 10000), await toast())
+  await type(rowWith('김철수').locator('.g-cell').nth(at('age')), '32')
+  const preview = await save()
+  check(`${tag} preview shows the update`, /db\.people\.updateOne\(.*age: 31.*\$set: \{ age: 32 \}/s.test(preview), preview)
+  check(`${tag} edit is saved`, await until(async () => (await rowWith('김철수').innerText()).includes('32'), 10000), await toast())
+  await dv.locator('button', { hasText: '문서 추가' }).click()
+  let doc = win.locator('.dialog', { hasText: '문서 추가' })
+  await doc.locator('.cm-content').click()
+  await win.keyboard.press('Control+a')
+  await win.keyboard.insertText("{ name: '박민수', age: Double(40), tags: ['a', 'b'] }")
+  await doc.locator('button[type=submit]').click()
+  check(`${tag} document is added`, await until(async () => (await rows()) === 3 && (await rowWith('박민수').innerText()).includes('["a","b"]'), 10000), await toast())
+  await rowWith('박민수').locator('.g-cell').nth(at('age')).click()
+  await dv.locator('button', { hasText: '문서 고치기' }).click()
+  doc = win.locator('.dialog', { hasText: '문서 고치기' })
+  await until(async () => (await doc.locator('.cm-content').innerText().catch(() => '')).includes('Double(40)'), 10000)
+  const text = await doc.locator('.cm-content').innerText()
+  check(`${tag} document shows its types`, text.includes('Double(40)') && text.includes('ObjectId('), text)
+  await shot(win, '28-mongo-document.png')
+  await win.keyboard.press('Escape')
+  await dv.locator('.g-row', { hasText: '박민수' }).locator('.g-cell').nth(3).dblclick()
+  const field = win.locator('.dialog', { hasText: 'array' })
+  await until(async () => (await field.locator('textarea').inputValue().catch(() => '')).includes('"b"'), 10000)
+  await field.locator('textarea').fill('["c", NumberLong(5)]')
+  await field.locator('button[type=submit]').click()
+  await rowWith('이영희').locator('.g-cell').first().click()
+  await win.keyboard.press('Delete')
+  await save()
+  check(`${tag} array is replaced and a document deleted`, await until(async () => (await rows()) === 2 && (await rowWith('박민수').innerText()).includes('["c",5]'), 10000), await toast())
+  await rowWith('박민수').locator('.g-cell').nth(at('name')).click({ button: 'right' })
+  await win.locator('.ctx-menu .menu-item, .ctx-menu button', { hasText: '이 값으로 거르기' }).first().click()
+  check(`${tag} filters by a cell's value`, await until(async () => (await rows()) === 1, 10000), await dv.locator('.filter-box input').inputValue())
+  // The rows the rest of this test looks for
+  await dv.locator('.filter-box button').click()
+  await until(async () => (await rows()) === 2, 10000)
+  await menu2(win, win.locator('.tree-row[data-key^="d:"]', { hasText: c.tree }).last(), '새 컬렉션…')
+  await win.locator('.dialog input').fill('e2e_new')
+  await win.locator('.dialog button[type=submit]').click()
+  const made = win.locator('.tree-row[data-key^="t:"][data-key$=":e2e_new"]')
+  check(`${tag} new collection opens`, await until(async () => (await made.count()) === 1 && (await win.locator('.tab', { hasText: 'e2e_new' }).count()) === 1, 10000), await toast())
+  await menu2(win, made, '지우기…')
+  await win.locator('.dialog', { hasText: 'db.e2e_new.drop()' }).locator('button[type=submit]').click()
+  check(`${tag} deleted collection leaves the tree`, await until(async () => (await made.count()) === 0 && (await win.locator('.tab', { hasText: 'e2e_new' }).count()) === 0, 10000), await toast())
+}
+
 async function servers(win, submit) {
   const conns = [
-    { kind: 'MySQL', name: 'my8', host: '127.0.0.1', port: '33061', user: 'root', pw: 'dboard_test', db: 'dboard_test' },
-    { kind: 'MariaDB', name: 'maria', host: '127.0.0.1', port: '33062', user: 'root', pw: 'dboard_test', db: 'dboard_test' },
-    { kind: 'PostgreSQL', name: 'pg17', host: '127.0.0.1', port: '15432', user: 'postgres', pw: 'dboard_test', db: 'dboard_test' },
-    { kind: 'SQL Server', name: 'mssql', host: '127.0.0.1', port: '14331', user: 'sa', pw: 'Dboard_test1!', db: 'master' },
-    { kind: 'Oracle', name: 'ora', host: '127.0.0.1', port: '15211', user: 'system', pw: 'dboard_test', db: 'FREEPDB1', dbLabel: '서비스 이름' },
-    { kind: 'ClickHouse', name: 'chouse', host: '127.0.0.1', port: '18123', user: 'dboard', pw: 'dboard_test', db: 'dboard_test' },
-    { kind: 'Firebird', name: 'fb5', host: '127.0.0.1', port: '30501', user: 'SYSDBA', pw: 'dboard_test', db: FB_DB, dbLabel: 'DB 파일' },
+    { part: 'sql', kind: 'MySQL', name: 'my8', host: '127.0.0.1', port: '33061', user: 'root', pw: 'dboard_test', db: 'dboard_test' },
+    { part: 'sql', kind: 'MariaDB', name: 'maria', host: '127.0.0.1', port: '33062', user: 'root', pw: 'dboard_test', db: 'dboard_test' },
+    { part: 'sql', kind: 'PostgreSQL', name: 'pg17', host: '127.0.0.1', port: '15432', user: 'postgres', pw: 'dboard_test', db: 'dboard_test' },
+    { part: 'more', kind: 'SQL Server', name: 'mssql', host: '127.0.0.1', port: '14331', user: 'sa', pw: 'Dboard_test1!', db: 'master' },
+    { part: 'more', kind: 'Oracle', name: 'ora', host: '127.0.0.1', port: '15211', user: 'system', pw: 'dboard_test', db: 'FREEPDB1', dbLabel: '서비스 이름' },
+    { part: 'more', kind: 'ClickHouse', name: 'chouse', host: '127.0.0.1', port: '18123', user: 'dboard', pw: 'dboard_test', db: 'dboard_test' },
+    { part: 'more', kind: 'Firebird', name: 'fb5', host: '127.0.0.1', port: '30501', user: 'SYSDBA', pw: 'dboard_test', db: FB_DB, dbLabel: 'DB 파일' },
   ]
-  for (const c of conns) {
+  for (const c of conns.filter((x) => inPart(x.part))) {
     await win.locator('.side-tools button[title="새 연결"]').click()
     await win.locator('.driver-card', { hasText: c.kind }).click()
     const dlg = win.locator('.dialog')
@@ -1456,143 +1577,151 @@ async function servers(win, submit) {
     }
     await closeTab(win)
   }
-  const oraRow = win.locator('.tree-row.conn-row', { hasText: 'ora' }).first()
-  await menu2(win, oraRow, '세션 관리자…')
-  check('[Oracle] sessions listed', await until(async () => (await win.locator('.dialog table.info-table tbody tr').count()) >= 1, 15000))
-  await win.keyboard.press('Escape')
-  await menu2(win, oraRow, '사용자·권한…')
-  check('[Oracle] users listed', await until(async () => (await win.locator('.dialog .users-list .compare-row', { hasText: 'SYSTEM' }).count()) === 1, 15000))
-  await win.keyboard.press('Escape')
-  // Key ends exactly with dboard_test (excludes the Firebird file .../dboard_test.fdb; the last one is ClickHouse)
-  const chDb = win.locator('.tree-row[data-key^="d:"][data-key$=":dboard_test"]').last()
-  await chDb.click()
-  await win.locator('.tree-row[data-key$=":dboard_test::table"]').last().click()
-  await win.locator('.tree-row[data-key^="t:"][data-key$=":e2e_chouse"]').dblclick()
-  const chData = win.locator('.tab-pane:visible .data-view')
-  await chData.locator('.g-row').first().waitFor({ timeout: 15000 }).catch(() => {})
-  check('[ClickHouse] table data is read-only but importable', (await chData.locator('.chip', { hasText: '직접 고칠 수 없어요' }).count()) === 1 && (await chData.locator('button', { hasText: '가져오기' }).count()) === 1 && (await chData.locator('.g-row').count()) === 2)
-  await shot(win, '24-clickhouse-data.png')
-  await closeTab(win)
-  await win.locator('.tree-row[data-key^="d:"]', { hasText: FB_DB }).last().click()
-  await win.locator(`.tree-row[data-key$=":${FB_DB}::table"]`).last().click()
-  await win.locator('.tree-row[data-key^="t:"][data-key$=":E2E_FB5"]').dblclick()
-  const fbData = win.locator('.tab-pane:visible .data-view')
-  check('[Firebird] table data opens', await until(async () => (await fbData.locator('.g-row').count()) === 2, 15000))
-  check('[Firebird] table data is editable', (await fbData.locator('.chip', { hasText: '직접 고칠 수 없어요' }).count()) === 0 && (await fbData.locator('button', { hasText: '가져오기' }).count()) === 1)
-  await shot(win, '27-firebird-data.png')
-  await closeTab(win)
-
-  for (const c of [
-    { kind: 'Redis', name: 'redis8', port: '16379', user: '', pw: 'dboard_test', db: '7', dbLabel: 'DB 번호', tree: 'db7', folder: '키', key: 'e2e:user',
-      script: 'FLUSHDB\nHSET e2e:user name 김철수 age 31\nRPUSH e2e:queue a b c\nHGETALL e2e:user', results: 4 },
-    { kind: 'MongoDB', name: 'mongo8', port: '27018', user: 'root', pw: 'dboard_test', db: 'nosqltest', tree: 'nosqltest', folder: '컬렉션', key: 'people',
-      script: "db.dropDatabase()\ndb.people.insertMany([{ name: '김철수', age: 31 }, { name: '이영희', age: 25 }])\ndb.people.find({}, { _id: 0 })\n  .sort({ age: 1 })", results: 3 },
-  ]) {
-    await win.locator('.side-tools button[title="새 연결"]').click()
-    await win.locator('.driver-card', { hasText: c.kind }).click()
-    const dlg = win.locator('.dialog')
-    await dlg.locator('.field', { hasText: /^이름/ }).locator('input').fill(c.name)
-    await dlg.locator('.field', { hasText: '호스트' }).locator('input').fill('127.0.0.1')
-    await dlg.locator('.field', { hasText: '포트' }).locator('input').fill(c.port)
-    await dlg.locator('.field', { hasText: c.dbLabel ?? /^DB/ }).locator('input').fill(c.db)
-    if (c.user) await dlg.locator('.field', { hasText: '사용자' }).locator('input').fill(c.user)
-    await dlg.locator('input[type=password]').fill(c.pw)
-    await dlg.locator('button', { hasText: '연결 시험' }).click()
-    check(`[${c.kind}] connection test`, await until(async () => (await win.locator('.test-ok').count()) > 0, 20000), await win.locator('.test-ok, .test-fail').first().innerText().catch(() => ''))
-    await submit()
-    const row = win.locator('.tree-row.conn-row', { hasText: c.name })
-    await row.click()
-    check(`[${c.kind}] tree databases`, await until(async () => (await win.locator('.tree-row[data-key^="d:"]', { hasText: c.tree }).count()) > 0, 20000))
-    if (c.kind === 'Redis') check('[Redis] no raw db number row', (await win.locator('.tree-row[data-key^="d:"][data-key$=":7"]').count()) === 0)
-    await menu2(win, row, '새 명령 편집기')
-    await win.waitForSelector('.tab-pane:visible .cm-content')
-    const ed = win.locator('.tab-pane:visible')
-    check(`[${c.kind}] editor has no SQL tools`, (await ed.locator('button', { hasText: '실행 계획' }).count()) === 0 && (await ed.locator('.tbtn.tx-mode').count()) === 0)
-    await ed.locator('.cm-content').click()
-    await win.keyboard.insertText(c.script)
-    await win.keyboard.press('Alt+x')
-    const danger = win.locator('.dialog', { hasText: '한꺼번에 지우거나 바꾸는 명령' })
-    check(`[${c.kind}] asks before a bulk delete`, await until(async () => (await danger.count()) === 1, 10000))
-    await danger.locator('button', { hasText: '실행' }).click()
-    check(`[${c.kind}] one result tab per command`, await until(async () => (await ed.locator('.result-tabs .rtab', { hasText: '결과' }).count()) === c.results, 20000), await logError(ed))
-    await ed.locator('.result-tabs .rtab', { hasText: '결과' }).last().click()
-    check(`[${c.kind}] commands run`, await until(async () => (await ed.locator('.result-view .g-row').count()) === 2, 10000))
-    await shot(win, `25-${c.name}-editor.png`)
+  if (inPart('sql')) {
+    await menu2(win, win.locator('.tree-row.conn-row', { hasText: 'pg17' }), '잠금 대기…')
+    check('[PostgreSQL] lock waits tab', await until(async () => (await win.locator('.dialog .locks-table').count()) === 1 && (await win.locator('.dialog .seg button[aria-selected="true"]', { hasText: '잠금 대기' }).count()) === 1))
+    await win.keyboard.press('Escape')
+  }
+  if (inPart('more')) {
+    const oraRow = win.locator('.tree-row.conn-row', { hasText: 'ora' }).first()
+    await menu2(win, oraRow, '세션 관리자…')
+    check('[Oracle] sessions listed', await until(async () => (await win.locator('.dialog table.info-table tbody tr').count()) >= 1, 15000))
+    await win.keyboard.press('Escape')
+    await menu2(win, oraRow, '사용자·권한…')
+    check('[Oracle] users listed', await until(async () => (await win.locator('.dialog .users-list .compare-row', { hasText: 'SYSTEM' }).count()) === 1, 15000))
+    await win.keyboard.press('Escape')
+    // Key ends exactly with dboard_test (excludes the Firebird file .../dboard_test.fdb; the last one is ClickHouse)
+    const chDb = win.locator('.tree-row[data-key^="d:"][data-key$=":dboard_test"]').last()
+    await chDb.click()
+    await win.locator('.tree-row[data-key$=":dboard_test::table"]').last().click()
+    await win.locator('.tree-row[data-key^="t:"][data-key$=":e2e_chouse"]').dblclick()
+    const chData = win.locator('.tab-pane:visible .data-view')
+    await chData.locator('.g-row').first().waitFor({ timeout: 15000 }).catch(() => {})
+    check('[ClickHouse] table data is read-only but importable', (await chData.locator('.chip', { hasText: '직접 고칠 수 없어요' }).count()) === 1 && (await chData.locator('button', { hasText: '가져오기' }).count()) === 1 && (await chData.locator('.g-row').count()) === 2)
+    await shot(win, '24-clickhouse-data.png')
     await closeTab(win)
-    await win.locator('.tree-row[data-key^="d:"]', { hasText: c.tree }).last().click()
-    await win.locator(`.tree-row[data-key$=":${c.tree}::table"]`, { hasText: c.folder }).last().click()
-    await win.locator(`.tree-row[data-key^="t:"][data-key$=":${c.key}"]`).first().dblclick()
-    const dv = win.locator('.tab-pane:visible .data-view')
-    check(`[${c.kind}] key/collection opens as a table`, await until(async () => (await dv.locator('.g-row').count()) === 2, 15000))
-    check(`[${c.kind}] data is read-only`, (await dv.locator('.chip', { hasText: '직접 고칠 수 없어요' }).count()) === 1 && (await dv.locator('button', { hasText: '가져오기' }).count()) === 0)
-    if (c.kind === 'MongoDB') {
-      await dv.locator('.filter-box input').fill('{ age: { $gt: 30 } }')
-      await dv.locator('.filter-box input').press('Enter')
-      check('[MongoDB] find filter in the data view', await until(async () => (await dv.locator('.g-row').count()) === 1, 15000))
-    } else check('[Redis] no filter box for keys', (await dv.locator('.filter-box').count()) === 0)
-    await shot(win, `26-${c.name}-data.png`)
+    await win.locator('.tree-row[data-key^="d:"]', { hasText: FB_DB }).last().click()
+    await win.locator(`.tree-row[data-key$=":${FB_DB}::table"]`).last().click()
+    await win.locator('.tree-row[data-key^="t:"][data-key$=":E2E_FB5"]').dblclick()
+    const fbData = win.locator('.tab-pane:visible .data-view')
+    check('[Firebird] table data opens', await until(async () => (await fbData.locator('.g-row').count()) === 2, 15000))
+    check('[Firebird] table data is editable', (await fbData.locator('.chip', { hasText: '직접 고칠 수 없어요' }).count()) === 0 && (await fbData.locator('button', { hasText: '가져오기' }).count()) === 1)
+    await shot(win, '27-firebird-data.png')
     await closeTab(win)
   }
 
-  await win.locator('.side-tools button[title="새 연결"]').click()
-  await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
-  const dlg = win.locator('.dialog')
-  await dlg.locator('.field', { hasText: /^이름/ }).locator('input').fill('pg-ssh')
-  await dlg.locator('.field', { hasText: '호스트' }).locator('input').fill('postgres')
-  await dlg.locator('.field', { hasText: '포트' }).locator('input').fill('5432')
-  await dlg.locator('.field', { hasText: /^DB/ }).locator('input').fill('dboard_test')
-  await dlg.locator('input[type=password]').fill('dboard_test')
-  await dlg.locator('.seg button', { hasText: 'SSH 터널' }).click()
-  await dlg.locator('.check', { hasText: 'SSH 터널로 연결' }).click()
-  await dlg.locator('.field', { hasText: 'SSH 호스트' }).locator('input').fill('127.0.0.1')
-  await dlg.locator('.field', { hasText: '포트' }).locator('input').fill('22221')
-  await dlg.locator('.field', { hasText: 'SSH 사용자' }).locator('input').fill('dboard')
-  await dlg.locator('.field', { hasText: 'SSH 비밀번호' }).locator('input').fill('dboard_test')
-  await shot(win, '21-ssh.png')
-  await dlg.locator('button', { hasText: '연결 시험' }).click()
-  check('[SSH] tunnel connection test', await until(async () => (await win.locator('.test-ok').count()) > 0, 20000), await win.locator('.test-ok, .test-fail').first().innerText().catch(() => ''))
-  await submit()
-  const row = win.locator('.tree-row.conn-row', { hasText: 'pg-ssh' })
-  await row.click()
-  check('[SSH] tree through tunnel', await until(async () => (await win.locator('.tree-row[data-key^="d:"]', { hasText: 'dboard_test' }).count()) > 0, 20000))
-  const saved = JSON.parse(fs.readFileSync(path.join(userData, 'connections.json'), 'utf8')).connections.find((x) => x.name === 'pg-ssh')
-  check('[SSH] ssh password encrypted at rest', !!saved && Object.values(saved.secrets).every((v) => v !== 'dboard_test' && /^[A-Za-z0-9+/=]{20,}$/.test(v)) && !!saved.secrets.sshPassword)
-  const hosts = JSON.parse(fs.readFileSync(path.join(userData, 'known_hosts.json'), 'utf8'))
-  check('[SSH] host key remembered', /^SHA256:/.test(hosts['127.0.0.1:22221'] ?? ''))
+  if (inPart('nosql')) {
+    for (const c of [
+      { kind: 'Redis', name: 'redis8', port: '16379', user: '', pw: 'dboard_test', db: '7', dbLabel: 'DB 번호', tree: 'db7', folder: '키', key: 'e2e:user',
+        script: 'FLUSHDB\nHSET e2e:user name 김철수 age 31\nRPUSH e2e:queue a b c\nHGETALL e2e:user', results: 4 },
+      { kind: 'MongoDB', name: 'mongo8', port: '27018', user: 'root', pw: 'dboard_test', db: 'nosqltest', tree: 'nosqltest', folder: '컬렉션', key: 'people',
+        script: "db.dropDatabase()\ndb.people.insertMany([{ name: '김철수', age: 31 }, { name: '이영희', age: 25 }])\ndb.people.find({}, { _id: 0 })\n  .sort({ age: 1 })", results: 3 },
+    ]) {
+      await win.locator('.side-tools button[title="새 연결"]').click()
+      await win.locator('.driver-card', { hasText: c.kind }).click()
+      const dlg = win.locator('.dialog')
+      await dlg.locator('.field', { hasText: /^이름/ }).locator('input').fill(c.name)
+      await dlg.locator('.field', { hasText: '호스트' }).locator('input').fill('127.0.0.1')
+      await dlg.locator('.field', { hasText: '포트' }).locator('input').fill(c.port)
+      await dlg.locator('.field', { hasText: c.dbLabel ?? /^DB/ }).locator('input').fill(c.db)
+      if (c.user) await dlg.locator('.field', { hasText: '사용자' }).locator('input').fill(c.user)
+      await dlg.locator('input[type=password]').fill(c.pw)
+      await dlg.locator('button', { hasText: '연결 시험' }).click()
+      check(`[${c.kind}] connection test`, await until(async () => (await win.locator('.test-ok').count()) > 0, 20000), await win.locator('.test-ok, .test-fail').first().innerText().catch(() => ''))
+      await submit()
+      const row = win.locator('.tree-row.conn-row', { hasText: c.name })
+      await row.click()
+      check(`[${c.kind}] tree databases`, await until(async () => (await win.locator('.tree-row[data-key^="d:"]', { hasText: c.tree }).count()) > 0, 20000))
+      if (c.kind === 'Redis') check('[Redis] no raw db number row', (await win.locator('.tree-row[data-key^="d:"][data-key$=":7"]').count()) === 0)
+      await menu2(win, row, '새 명령 편집기')
+      await win.waitForSelector('.tab-pane:visible .cm-content')
+      const ed = win.locator('.tab-pane:visible')
+      check(`[${c.kind}] editor has no SQL tools`, (await ed.locator('button', { hasText: '실행 계획' }).count()) === 0 && (await ed.locator('.tbtn.tx-mode').count()) === 0)
+      await ed.locator('.cm-content').click()
+      await win.keyboard.insertText(c.script)
+      await win.keyboard.press('Alt+x')
+      const danger = win.locator('.dialog', { hasText: '한꺼번에 지우거나 바꾸는 명령' })
+      check(`[${c.kind}] asks before a bulk delete`, await until(async () => (await danger.count()) === 1, 10000))
+      await danger.locator('button', { hasText: '실행' }).click()
+      check(`[${c.kind}] one result tab per command`, await until(async () => (await ed.locator('.result-tabs .rtab', { hasText: '결과' }).count()) === c.results, 20000), await logError(ed))
+      await ed.locator('.result-tabs .rtab', { hasText: '결과' }).last().click()
+      check(`[${c.kind}] commands run`, await until(async () => (await ed.locator('.result-view .g-row').count()) === 2, 10000))
+      await shot(win, `25-${c.name}-editor.png`)
+      await closeTab(win)
+      await win.locator('.tree-row[data-key^="d:"]', { hasText: c.tree }).last().click()
+      await win.locator(`.tree-row[data-key$=":${c.tree}::table"]`, { hasText: c.folder }).last().click()
+      await win.locator(`.tree-row[data-key^="t:"][data-key$=":${c.key}"]`).first().dblclick()
+      const dv = win.locator('.tab-pane:visible .data-view')
+      check(`[${c.kind}] key/collection opens as a table`, await until(async () => (await dv.locator('.g-row').count()) === 2, 15000))
+      check(`[${c.kind}] no SQL import in the data view`, (await dv.locator('button', { hasText: '가져오기' }).count()) === 0)
+      await nosqlEditing(win, c, dv)
+      if (c.kind === 'MongoDB') {
+        await dv.locator('.filter-box input').fill('{ age: { $gt: 35 } }')
+        await dv.locator('.filter-box input').press('Enter')
+        check('[MongoDB] find filter in the data view', await until(async () => (await dv.locator('.g-row').count()) === 1, 15000))
+      } else check('[Redis] no filter box for keys', (await dv.locator('.filter-box').count()) === 0)
+      await shot(win, `26-${c.name}-data.png`)
+      await closeTab(win)
+    }
+  }
 
-  await win.locator('.side-tools button[title="새 연결"]').click()
-  await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
-  const d2 = win.locator('.dialog')
-  await d2.locator('.field', { hasText: /^이름/ }).locator('input').fill('pg-2hop')
-  await d2.locator('.field', { hasText: '호스트' }).locator('input').fill('postgres')
-  await d2.locator('.field', { hasText: '포트' }).locator('input').fill('5432')
-  await d2.locator('.field', { hasText: /^DB/ }).locator('input').fill('dboard_test')
-  await d2.locator('input[type=password]').fill('dboard_test')
-  await d2.locator('.seg button', { hasText: 'SSH 터널' }).click()
-  await d2.locator('.check', { hasText: 'SSH 터널로 연결' }).click()
-  await d2.locator('button', { hasText: '경유 서버 추가' }).click()
-  const hop1 = d2.locator('.hop-box', { hasText: '경유 서버 1' })
-  await hop1.locator('.field', { hasText: 'SSH 호스트' }).locator('input').fill('127.0.0.1')
-  await hop1.locator('.field', { hasText: '포트' }).locator('input').fill('22221')
-  await hop1.locator('.field', { hasText: 'SSH 사용자' }).locator('input').fill('dboard')
-  await hop1.locator('.field', { hasText: 'SSH 비밀번호' }).locator('input').fill('dboard_test')
-  const last = d2.locator('.hop-box.main')
-  await last.locator('.field', { hasText: 'SSH 호스트' }).locator('input').fill('sshd2')
-  await last.locator('.field', { hasText: 'SSH 사용자' }).locator('input').fill('dboard')
-  await last.locator('.field', { hasText: 'SSH 비밀번호' }).locator('input').fill('dboard_test')
-  await d2.locator('button', { hasText: '연결 시험' }).click()
-  check('[SSH 2 hops] connection test', await until(async () => (await win.locator('.test-ok').count()) > 0, 30000), await win.locator('.test-ok, .test-fail').first().innerText().catch(() => ''))
-  await submit()
-  await win.locator('.tree-row.conn-row', { hasText: 'pg-2hop' }).click()
-  check('[SSH 2 hops] tree through both servers', await until(async () => (await win.locator('.tree-row[data-key^="d:"]', { hasText: 'dboard_test' }).count()) > 1, 30000))
-  const kh = JSON.parse(fs.readFileSync(path.join(userData, 'known_hosts.json'), 'utf8'))
-  check('[SSH 2 hops] inner host key remembered', /^SHA256:/.test(kh['sshd2:22'] ?? ''))
-  const s2 = JSON.parse(fs.readFileSync(path.join(userData, 'connections.json'), 'utf8')).connections.find((x) => x.name === 'pg-2hop')
-  check('[SSH 2 hops] jump password encrypted at rest', !!s2 && Object.entries(s2.secrets).some(([k, v]) => k.startsWith('jumpPassword:') && v !== 'dboard_test' && /^[A-Za-z0-9+/=]{20,}$/.test(v)))
+  if (inPart('ssh')) {
+    await win.locator('.side-tools button[title="새 연결"]').click()
+    await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
+    const dlg = win.locator('.dialog')
+    await dlg.locator('.field', { hasText: /^이름/ }).locator('input').fill('pg-ssh')
+    await dlg.locator('.field', { hasText: '호스트' }).locator('input').fill('postgres')
+    await dlg.locator('.field', { hasText: '포트' }).locator('input').fill('5432')
+    await dlg.locator('.field', { hasText: /^DB/ }).locator('input').fill('dboard_test')
+    await dlg.locator('input[type=password]').fill('dboard_test')
+    await dlg.locator('.seg button', { hasText: 'SSH 터널' }).click()
+    await dlg.locator('.check', { hasText: 'SSH 터널로 연결' }).click()
+    await dlg.locator('.field', { hasText: 'SSH 호스트' }).locator('input').fill('127.0.0.1')
+    await dlg.locator('.field', { hasText: '포트' }).locator('input').fill('22221')
+    await dlg.locator('.field', { hasText: 'SSH 사용자' }).locator('input').fill('dboard')
+    await dlg.locator('.field', { hasText: 'SSH 비밀번호' }).locator('input').fill('dboard_test')
+    await shot(win, '21-ssh.png')
+    await dlg.locator('button', { hasText: '연결 시험' }).click()
+    check('[SSH] tunnel connection test', await until(async () => (await win.locator('.test-ok').count()) > 0, 20000), await win.locator('.test-ok, .test-fail').first().innerText().catch(() => ''))
+    await submit()
+    const row = win.locator('.tree-row.conn-row', { hasText: 'pg-ssh' })
+    await row.click()
+    check('[SSH] tree through tunnel', await until(async () => (await win.locator('.tree-row[data-key^="d:"]', { hasText: 'dboard_test' }).count()) > 0, 20000))
+    const saved = JSON.parse(fs.readFileSync(path.join(userData, 'connections.json'), 'utf8')).connections.find((x) => x.name === 'pg-ssh')
+    check('[SSH] ssh password encrypted at rest', !!saved && Object.values(saved.secrets).every((v) => v !== 'dboard_test' && /^[A-Za-z0-9+/=]{20,}$/.test(v)) && !!saved.secrets.sshPassword)
+    const hosts = JSON.parse(fs.readFileSync(path.join(userData, 'known_hosts.json'), 'utf8'))
+    check('[SSH] host key remembered', /^SHA256:/.test(hosts['127.0.0.1:22221'] ?? ''))
 
-  await menu2(win, win.locator('.tree-row.conn-row', { hasText: 'pg17' }), '잠금 대기…')
-  check('[PostgreSQL] lock waits tab', await until(async () => (await win.locator('.dialog .locks-table').count()) === 1 && (await win.locator('.dialog .seg button[aria-selected="true"]', { hasText: '잠금 대기' }).count()) === 1))
-  await win.keyboard.press('Escape')
+    await win.locator('.side-tools button[title="새 연결"]').click()
+    await win.locator('.driver-card', { hasText: 'PostgreSQL' }).click()
+    const d2 = win.locator('.dialog')
+    await d2.locator('.field', { hasText: /^이름/ }).locator('input').fill('pg-2hop')
+    await d2.locator('.field', { hasText: '호스트' }).locator('input').fill('postgres')
+    await d2.locator('.field', { hasText: '포트' }).locator('input').fill('5432')
+    await d2.locator('.field', { hasText: /^DB/ }).locator('input').fill('dboard_test')
+    await d2.locator('input[type=password]').fill('dboard_test')
+    await d2.locator('.seg button', { hasText: 'SSH 터널' }).click()
+    await d2.locator('.check', { hasText: 'SSH 터널로 연결' }).click()
+    await d2.locator('button', { hasText: '경유 서버 추가' }).click()
+    const hop1 = d2.locator('.hop-box', { hasText: '경유 서버 1' })
+    await hop1.locator('.field', { hasText: 'SSH 호스트' }).locator('input').fill('127.0.0.1')
+    await hop1.locator('.field', { hasText: '포트' }).locator('input').fill('22221')
+    await hop1.locator('.field', { hasText: 'SSH 사용자' }).locator('input').fill('dboard')
+    await hop1.locator('.field', { hasText: 'SSH 비밀번호' }).locator('input').fill('dboard_test')
+    const last = d2.locator('.hop-box.main')
+    await last.locator('.field', { hasText: 'SSH 호스트' }).locator('input').fill('sshd2')
+    await last.locator('.field', { hasText: 'SSH 사용자' }).locator('input').fill('dboard')
+    await last.locator('.field', { hasText: 'SSH 비밀번호' }).locator('input').fill('dboard_test')
+    await d2.locator('button', { hasText: '연결 시험' }).click()
+    check('[SSH 2 hops] connection test', await until(async () => (await win.locator('.test-ok').count()) > 0, 30000), await win.locator('.test-ok, .test-fail').first().innerText().catch(() => ''))
+    await submit()
+    await win.locator('.tree-row.conn-row', { hasText: 'pg-2hop' }).click()
+    check('[SSH 2 hops] tree through both servers', await until(async () => (await win.locator('.tree-row[data-key^="d:"]', { hasText: 'dboard_test' }).count()) > 1, 30000))
+    const kh = JSON.parse(fs.readFileSync(path.join(userData, 'known_hosts.json'), 'utf8'))
+    check('[SSH 2 hops] inner host key remembered', /^SHA256:/.test(kh['sshd2:22'] ?? ''))
+    const s2 = JSON.parse(fs.readFileSync(path.join(userData, 'connections.json'), 'utf8')).connections.find((x) => x.name === 'pg-2hop')
+    check('[SSH 2 hops] jump password encrypted at rest', !!s2 && Object.entries(s2.secrets).some(([k, v]) => k.startsWith('jumpPassword:') && v !== 'dboard_test' && /^[A-Za-z0-9+/=]{20,}$/.test(v)))
+  }
 }
 
 async function menu2(win, target, item) {

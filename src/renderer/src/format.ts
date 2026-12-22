@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import { isBin, isFileDriver, type Cell, type DriverKind, type ConnectionConfig } from '../../shared/types'
 
 export const DRIVER_LABEL: Record<DriverKind, string> = { sqlite: 'SQLite', mysql: 'MySQL', mariadb: 'MariaDB', postgres: 'PostgreSQL', mssql: 'SQL Server', oracle: 'Oracle', clickhouse: 'ClickHouse', duckdb: 'DuckDB', files: 'CSV · Excel', redis: 'Redis', mongodb: 'MongoDB', firebird: 'Firebird' }
@@ -53,6 +54,14 @@ export function formatMs(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`
   if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)}s`
   return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`
+}
+
+/** The two largest units: 3일 4시간 */
+export function formatTtl(seconds: number): string {
+  const [d, h, m, s] = [Math.floor(seconds / 86400), Math.floor((seconds % 86400) / 3600), Math.floor((seconds % 3600) / 60), seconds % 60]
+  const parts = [d && t('{n}일', { n: d }), h && t('{n}시간', { n: h }), m && t('{n}분', { n: m }), s && t('{n}초', { n: s })]
+  const first = parts.findIndex(Boolean)
+  return first < 0 ? t('{n}초', { n: 0 }) : parts.slice(first, first + 2).filter(Boolean).join(' ')
 }
 
 export const fmtNum = (n: number) => n.toLocaleString('en-US')

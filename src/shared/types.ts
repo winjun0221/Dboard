@@ -380,6 +380,57 @@ export interface TableData {
   hasMore: boolean
   key: TableKey
   ms: number
+  /** Redis/MongoDB only */
+  nosql?: NosqlPage
+}
+
+export interface NosqlPage {
+  /** Opaque row ids for NosqlChange */
+  ids: string[]
+  /** MongoDB: BSON type of each cell ('' = the document has no such field) */
+  kinds?: string[][]
+  /** Redis: key type and remaining seconds (null = never expires) */
+  keyType?: string
+  ttl?: number | null
+}
+
+/** text = typed in the cell, keeps the field's type; literal = mongosh value such as ISODate("…"). Redis takes text only */
+export interface NosqlValue {
+  as: 'text' | 'literal' | 'null' | 'unset'
+  text: string
+}
+
+export type NosqlChange =
+  | { op: 'update'; id: string; values: Record<string, NosqlValue>; before: Record<string, Cell> }
+  | { op: 'insert'; values: Record<string, string> }
+  | { op: 'delete'; id: string }
+
+export interface NosqlDone {
+  /** The commands as they would be typed in the editor */
+  commands: string[]
+  done: number
+  /** MongoDB saves one by one: why it stopped after `done` changes */
+  error: string | null
+}
+
+export const REDIS_NEW_TYPES = ['string', 'hash', 'list', 'set', 'zset', 'stream', 'ReJSON-RL'] as const
+export type RedisNewType = (typeof REDIS_NEW_TYPES)[number]
+
+/** Whole key or collection. create: Redis needs a first value (field = hash field, zset member or stream field) */
+export type NosqlAction =
+  | { kind: 'drop' }
+  | { kind: 'clear' }
+  | { kind: 'rename'; name: string }
+  | { kind: 'expire'; seconds: number | null }
+  | { kind: 'create'; type?: RedisNewType; field?: string; value?: string; seconds?: number | null }
+
+export interface NosqlDoc {
+  /** mongosh text that keeps every type */
+  text: string
+  /** Same without _id, for making a copy */
+  copy: string
+  /** Why it cannot be saved back as text */
+  problem: string | null
 }
 
 /** A change to save. key holds the original values in TableKey.columns order ([rowid] for rowid) */
@@ -846,6 +897,14 @@ export interface Api {
   tableData(connId: string, ref: TableRef, q: DataQuery): Promise<TableData>
   countRows(connId: string, ref: TableRef, filter: string): Promise<number>
   applyChanges(connId: string, ref: TableRef, changes: RowChange[]): Promise<number>
+  /** Redis/MongoDB: dry only builds the commands (and checks the values) */
+  nosqlChange(connId: string, ref: TableRef, changes: NosqlChange[], dry: boolean): Promise<NosqlDone>
+  nosqlAction(connId: string, ref: TableRef, action: NosqlAction, dry: boolean): Promise<string[]>
+  /** MongoDB: one document, and one field of it as mongosh text */
+  nosqlDoc(connId: string, ref: TableRef, id: string): Promise<NosqlDoc>
+  nosqlValue(connId: string, ref: TableRef, id: string, field: string): Promise<{ text: string; kind: string }>
+  /** id null = insert (a document or an array of documents). before = text the edit started from */
+  nosqlSaveDoc(connId: string, ref: TableRef, id: string | null, text: string, before: string): Promise<number>
 
   saveCsv(defaultName: string, columns: string[], rows: Cell[][], o: CsvWriteOptions): Promise<ExportResult | null>
   exportQueryCsv(connId: string, tabKey: string, db: string, schema: string, sql: string, o: CsvWriteOptions, defaultName: string): Promise<ExportResult | null>
@@ -889,7 +948,7 @@ export const API_METHODS = [
   'disconnect', 'connectedIds', 'pickDbFile', 'engineStatus', 'installEngine', 'pickKeyFile', 'pickCertFile', 'sshConfigHosts', 'forgetHostKey', 'forgetEntraLogins',
   'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'saveDoc', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
   'runSql', 'resultSource', 'applyResultEdits', 'checkSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'schemaForeignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
-  'tableData', 'countRows', 'applyChanges',
+  'tableData', 'countRows', 'applyChanges', 'nosqlChange', 'nosqlAction', 'nosqlDoc', 'nosqlValue', 'nosqlSaveDoc',
   'saveCsv', 'exportQueryCsv', 'exportTableCsv', 'pickCsv', 'previewCsv', 'importCsv', 'exportDump', 'pickSqlFile', 'runSqlFile',
   'openSqlFile', 'readSqlFile', 'saveSqlFile', 'listScripts', 'forgetScript', 'revealScript',
   'settings', 'saveSettings', 'appInfo', 'lockState', 'unlock', 'lockNow', 'setMasterPassword', 'disableMaster', 'resetMaster', 'copyText', 'updateStatus', 'checkForUpdates', 'installUpdate', 'openUrl',

@@ -6,7 +6,7 @@ import { GEN_KINDS, type ColumnGen, type FakeSpec } from '../shared/fakedata'
 import type { TaskSchedule } from '../shared/schedule'
 import {
   CSV_DELIMITERS, DRIVER_KINDS, EXPORT_FORMATS, type Cell, type ConnectionConfig, type CsvReadOptions, type CsvWriteOptions, type DataQuery, type ImportOptions,
-  type DumpObject, type DumpOptions, type ResultEdit, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type CodeTemplate, MAX_TEMPLATE_SQL, MAX_TEMPLATES, TEMPLATE_NAME, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS, MSSQL_AUTHS } from '../shared/types'
+  type DumpObject, type DumpOptions, type NosqlAction, type NosqlChange, type NosqlValue, REDIS_NEW_TYPES, type ResultEdit, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type CodeTemplate, MAX_TEMPLATE_SQL, MAX_TEMPLATES, TEMPLATE_NAME, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS, MSSQL_AUTHS } from '../shared/types'
 
 export function checkDumpOptions(v: unknown): DumpOptions {
   const o = checkObject(v)
@@ -122,6 +122,41 @@ export function checkChanges(v: unknown): RowChange[] {
     if (op === 'update') return { op, key: checkCells(o.key, 1000), values: checkValues(o.values) }
     return { op, key: checkCells(o.key, 1000) }
   })
+}
+
+/** Row ids of Redis/MongoDB data, made by the drivers */
+export const checkRowId = (v: unknown): string => checkText(v, 50_000_000)
+
+export function checkNosqlChanges(v: unknown): NosqlChange[] {
+  if (!Array.isArray(v) || !v.length || v.length > 10_000) throw new Error(t('잘못된 요청'))
+  return v.map((c): NosqlChange => {
+    const o = checkObject(c)
+    const op = checkOneOf(o.op, ['insert', 'update', 'delete'] as const)
+    if (op === 'delete') return { op, id: checkRowId(o.id) }
+    const entries = Object.entries(checkObject(o.values))
+    if (op === 'insert') return { op, values: Object.fromEntries(entries.map(([k, x]) => [checkName(k), checkText(x, 50_000_000)])) }
+    const values = entries.map(([k, x]): [string, NosqlValue] => {
+      const y = checkObject(x)
+      return [checkName(k), { as: checkOneOf(y.as, ['text', 'literal', 'null', 'unset'] as const), text: checkText(y.text, 50_000_000) }]
+    })
+    if (!values.length) throw new Error(t('잘못된 요청'))
+    return { op, id: checkRowId(o.id), values: Object.fromEntries(values), before: checkValues(o.before) }
+  })
+}
+
+export function checkNosqlAction(v: unknown): NosqlAction {
+  const o = checkObject(v)
+  const kind = checkOneOf(o.kind, ['drop', 'clear', 'rename', 'expire', 'create'] as const)
+  // Up to 100 years
+  const seconds = (x: unknown) => (x === null || x === undefined ? null : checkInt(x, 1, 3_153_600_000))
+  if (kind === 'rename') {
+    const name = checkName(o.name)
+    if (!name) throw new Error(t('잘못된 요청'))
+    return { kind, name }
+  }
+  if (kind === 'expire') return { kind, seconds: seconds(o.seconds) }
+  if (kind !== 'create') return { kind }
+  return { kind, type: o.type === undefined ? undefined : checkOneOf(o.type, REDIS_NEW_TYPES), field: checkText(o.field ?? '', 1_000_000), value: checkText(o.value ?? '', 50_000_000), seconds: seconds(o.seconds) }
 }
 
 /** Settings file and renderer input alike: drop what is not usable */

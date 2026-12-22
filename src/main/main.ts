@@ -23,7 +23,7 @@ import { forgetEntraLogins, setBrowserOpener, setTokenVault } from './drivers/ms
 import { setSspiBindingPath } from './drivers/sspi'
 import {
   allowFile, checkBool, checkCell, checkChanges, checkResultEdits, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
-  checkFakeSpec, checkTask, checkName, checkObject, checkOneOf, checkPickedFile, checkRef, checkSecrets, checkSort, checkSql, checkTabKey, checkTemplates, checkText, checkUserAction, validateForConnect,
+  checkFakeSpec, checkTask, checkName, checkNosqlAction, checkNosqlChanges, checkObject, checkOneOf, checkPickedFile, checkRef, checkRowId, checkSecrets, checkSort, checkSql, checkTabKey, checkTemplates, checkText, checkUserAction, validateForConnect,
 } from './guard'
 import * as dump from './dump'
 import { compareSchemas } from './compare'
@@ -238,6 +238,26 @@ const saveExport = (title: string, name: string, o: { format: keyof typeof EXTEN
 
 function checkWritable(id: string, what: string) {
   if (manager.get(id).config.readOnly === true) throw new Error(t('읽기 전용 접속이라 {what} 수 없어요', { what }))
+}
+
+async function nosqlTarget(id: unknown, ref: unknown, writes = false) {
+  const cid = checkConnId(id)
+  if (writes) checkWritable(cid, t('데이터를 고칠'))
+  const live = manager.get(cid)
+  const { nosql } = live.mod
+  const unsupported = () => new Error(t('이 DB에서는 쓸 수 없는 기능이에요'))
+  if (!nosql) throw unsupported()
+  const r = checkRef(ref)
+  return {
+    live,
+    nosql,
+    r,
+    s: await live.metaSession(r.db),
+    doc: () => {
+      if (!nosql.doc) throw unsupported()
+      return nosql.doc
+    },
+  }
 }
 
 /** The editor connection a result came from, unless it could now see another table under the same name */
@@ -944,6 +964,30 @@ const handlers: Handlers = {
     const live = manager.get(cid)
     if (!features(live.mod.dialect).editRows) throw new Error(t('이 DB는 표 화면에서 행을 고칠 수 없어요. SQL 편집기에서 고쳐 주세요.'))
     return ops.applyChanges(live, checkRef(ref), checkChanges(changes))
+  },
+  nosqlChange: async (id, ref, changes, dry) => {
+    const { nosql, s, r } = await nosqlTarget(id, ref, true)
+    return nosql.change(s, r, checkNosqlChanges(changes), checkBool(dry))
+  },
+  nosqlAction: async (id, ref, action, dry) => {
+    const { nosql, s, r, live } = await nosqlTarget(id, ref, true)
+    const a = checkNosqlAction(action)
+    const t0 = performance.now()
+    const commands = await nosql.action(s, r, a, checkBool(dry))
+    if (!dry) store.addHistory({ at: Date.now(), connId: live.config.id, connName: live.config.name, db: r.db || live.defaultDb, sql: commands.join('\n'), ms: Math.round(performance.now() - t0), rows: null, error: null })
+    return commands
+  },
+  nosqlDoc: async (id, ref, rowId) => {
+    const { doc, s, r } = await nosqlTarget(id, ref)
+    return doc().read(s, r, checkRowId(rowId))
+  },
+  nosqlValue: async (id, ref, rowId, field) => {
+    const { doc, s, r } = await nosqlTarget(id, ref)
+    return doc().value(s, r, checkRowId(rowId), checkName(field))
+  },
+  nosqlSaveDoc: async (id, ref, rowId, text, before) => {
+    const { doc, s, r } = await nosqlTarget(id, ref, true)
+    return doc().save(s, r, rowId === null ? null : checkRowId(rowId), checkText(text, 50_000_000), checkText(before, 50_000_000))
   },
 
   saveCsv: async (name, columns, rows, o) => {

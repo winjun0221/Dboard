@@ -67,8 +67,6 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
   const connReadOnly = conn?.readOnly === true
   // ClickHouse cannot edit rows one by one (import still works)
   const noRowEdit = !features(d).editRows
-  // Redis/MongoDB: the filter uses the DB's own syntax; no SQL export/import
-  const sqlDb = features(d).sql
   const readOnly = objKind === 'view' || connReadOnly || noRowEdit
   const changes = count(pending)
   const fks = useQuery({ queryKey: ['fks', connId, target.db, target.schema, target.table], queryFn: () => api.foreignKeys(connId, target), enabled: isOn && objKind === 'table' })
@@ -396,23 +394,23 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
   return (
     <div className="data-view">
       <div className="data-bar toolbar">
-        {d !== 'redis' && <div className="filter-box">
+        <div className="filter-box">
           <Filter />
-          <span className="kw">{sqlDb ? 'WHERE' : 'find'}</span>
+          <span className="kw">WHERE</span>
           <input
             value={filterInput}
             onChange={(e) => setFilterInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') applyFilter(filterInput.trim()) }}
-            placeholder={sqlDb ? t("조건 (예: id > 10 AND name LIKE '%a%') — Enter") : t('찾기 조건 (예: { age: { $gt: 30 } }) — Enter')}
+            placeholder={t("조건 (예: id > 10 AND name LIKE '%a%') — Enter")}
             spellCheck={false}
             className="mono"
           />
           {filter && <button className="icon-btn small" title={t('조건 지우기')} onClick={() => applyFilter('')}><X /></button>}
-        </div>}
+        </div>
         <button className="tbtn icon" title={t('새로고침')} onClick={() => void reload()}><RefreshCw className={loading ? 'spin' : ''} /></button>
         <span className="bar-sep" />
         {readOnly ? (
-          <span className="chip" title={noRowEdit && !connReadOnly && objKind !== 'view' ? (sqlDb ? t('바꾸려면 SQL 편집기에서 ALTER TABLE … UPDATE/DELETE를 써 주세요') : t('바꾸려면 편집기에서 명령을 써 주세요')) : undefined}>
+          <span className="chip" title={noRowEdit && !connReadOnly && objKind !== 'view' ? t('바꾸려면 SQL 편집기에서 ALTER TABLE … UPDATE/DELETE를 써 주세요') : undefined}>
             <Lock />{connReadOnly ? t('읽기 전용 접속') : objKind === 'view' ? t('뷰는 읽기 전용') : t('이 DB는 표에서 직접 고칠 수 없어요')}
           </span>
         ) : (
@@ -435,11 +433,9 @@ export function DataView({ tabId, connId, target, objKind, active, initialFilter
           setChart(false)
         }}><TableProperties />{t('세로 보기')}</button>
         <span className="bar-sep" />
-        {sqlDb && <>
         <button className="tbtn" onClick={doExport} disabled={!data} title={t('CSV·엑셀·JSON 등으로 내보내기')}><Download />{t('내보내기')}</button>
         <button className="tbtn" onClick={() => conn && ui.open((close) => <DumpDialog conn={conn} db={target.db} schema={target.schema} only={target.table} onClose={close} />)} title={t('이 표를 CREATE·INSERT 문으로 내보내기')}><DatabaseBackup />SQL</button>
         {!(objKind === 'view' || connReadOnly) && <button className="tbtn" onClick={doImport}><Upload />{t('가져오기')}</button>}
-        </>}
       </div>
       {keyKind === 'all' && !readOnly && <div className="banner warn"><KeyRound />{t('기본 키가 없는 표예요. 고치거나 지울 때 모든 열 값이 같은 행 하나를 찾아요.')}</div>}
       {error && <div className="banner error">{error}</div>}
