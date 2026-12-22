@@ -40,7 +40,8 @@ interface Ws {
   setActive(id: string): void
   closeTab(id: string): Promise<void>
   closeOthers(id: string): void
-  openEditor(connId: string, o?: { db?: string; schema?: string; text?: string; file?: string; title?: string }): void
+  /** run: run the whole text as soon as the editor opens */
+  openEditor(connId: string, o?: { db?: string; schema?: string; text?: string; file?: string; title?: string; run?: boolean }): void
   /** Open a .sql file in an editor (reuses its tab if open) with the last used connection */
   openScript(f: SqlFile): void
   openTable(connId: string, ref: TableRef, kind: ObjectKind, sub?: TableSub, filter?: string): void
@@ -77,6 +78,10 @@ export function setDirty(id: string, dirty: boolean) {
   if (dirty) dirtyTabs.add(id)
   else dirtyTabs.delete(id)
 }
+/** New editor tabs that run once when they open; kept out of localStorage so a restart never runs them */
+const runOnOpen = new Set<string>()
+export const takeRunOnOpen = (id: string) => runOnOpen.delete(id)
+
 const textKey = (id: string) => 'dboard.editor.' + id
 
 function loadTabs(): { tabs: Tab[]; active: string | null; seq: number } {
@@ -240,7 +245,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
     setActiveState(id)
   }, [tabs])
 
-  const openEditor = useCallback((connId: string, o: { db?: string; schema?: string; text?: string; file?: string; title?: string } = {}) => {
+  const openEditor = useCallback((connId: string, o: { db?: string; schema?: string; text?: string; file?: string; title?: string; run?: boolean } = {}) => {
     const c = connections.find((x) => x.id === connId)
     if (!c) return
     const def = defaultContext(c)
@@ -254,6 +259,7 @@ export function WsProvider({ children }: { children: ReactNode }) {
         // Ignore
       }
     }
+    if (o.run) runOnOpen.add(id)
     setTabs((list) => [...list, tab])
     setActiveState(id)
     setLastConnId(connId)

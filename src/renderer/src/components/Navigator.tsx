@@ -1,6 +1,6 @@
 // Left explorer: connection > DB > (schema) > table/view groups > table > columns/indexes. Loaded on expand, cached until refresh
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
-import { ChevronRight, ChevronsDownUp, Columns3, Copy, Database, DatabaseBackup, Eraser, Eye, FilePlay, ScrollText, FileCode2, FilePlus2, Folder, FolderTree, KeyRound, ListTree, LoaderCircle, Pencil, PencilRuler, PenLine, Plug, Plus, RefreshCw, Search, SquareTerminal, Table2, Trash2, Unplug, Upload, X, Download, Activity, FolderInput, FolderMinus, Network, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users, Lock, Wrench, Timer, Layers, HardDrive, RefreshCcw, Dices, Blocks, BookText } from 'lucide-react'
+import { ChevronRight, ChevronsDownUp, Columns3, Copy, Database, DatabaseBackup, Eraser, Eye, FilePlay, ScrollText, FileCode2, FilePlus2, Folder, FolderTree, KeyRound, ListTree, LoaderCircle, Pencil, PencilRuler, PenLine, Plug, Plus, RefreshCw, Search, SquareTerminal, Table2, Trash2, Unplug, Upload, X, Download, Activity, FolderInput, FolderMinus, Network, GitCompareArrows, ArrowRightLeft, FileSearch, Gauge, Users, Lock, Wrench, Timer, Layers, HardDrive, RefreshCcw, Dices, Blocks, BookText, Play } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { dropExtraSql, objectSql, type ObjectAction } from '../../../shared/alter'
 import { quoteIdent, selectTop } from '../../../shared/dialect'
@@ -19,6 +19,7 @@ import { ImportDialog } from '../dialogs/ImportDialog'
 import { DumpDialog } from '../dialogs/DumpDialog'
 import { RunFileDialog } from '../dialogs/RunFileDialog'
 import { DdlDialog } from '../dialogs/DdlDialog'
+import { RoutineDialog } from '../dialogs/RoutineDialog'
 import { RenameDialog } from '../dialogs/RenameDialog'
 import { SessionsDialog } from '../dialogs/SessionsDialog'
 import { MaintenanceDialog } from '../dialogs/MaintenanceDialog'
@@ -635,6 +636,10 @@ function ExtraNode({ c, db, schema, x, depth, ctx }: { c: ConnectionInfo; db: st
       />
     ))
   }
+  const runs = features(dialectOf(c.driver)).routines && (x.kind === 'procedure' || x.kind === 'function' || x.kind === 'package')
+  const openRun = () => ui.open((close) => (
+    <RoutineDialog conn={c} db={db} schema={schema} x={x} onClose={close} onOpen={(text, title, run) => { close(); ws.openEditor(c.id, { db, schema, text, title, run }) }} />
+  ))
   const detail = x.kind === 'trigger' ? x.table : x.args ? `(${x.args})` : ''
   return (
     <Row
@@ -649,6 +654,7 @@ function ExtraNode({ c, db, schema, x, depth, ctx }: { c: ConnectionInfo; db: st
       expandable={false}
       onDouble={() => void openSource()}
       onMenu={(e) => ui.menu(e, [
+        runs && { label: t('실행…'), icon: Play, onClick: openRun },
         { label: t('원본 보기 (새 편집기)'), icon: FileCode2, onClick: () => void openSource() },
         { label: t('이름 복사'), icon: Copy, onClick: () => void api.copyText(x.name) },
         'sep',

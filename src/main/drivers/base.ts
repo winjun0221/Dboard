@@ -4,6 +4,7 @@ import net from 'node:net'
 import { beginSql } from '../../shared/dialect'
 import { buildInsertMany } from '../../shared/edit'
 import { features } from '../../shared/features'
+import type { ArgMode, RoutineInfo, RoutineParam } from '../../shared/routine'
 import { t } from '../../shared/i18n'
 import { firstKeyword, mask } from '../../shared/sql'
 import type {
@@ -406,6 +407,9 @@ export interface MetaOptions {
   showSystem: boolean
 }
 
+export const routineParam = (name: string, type: string, mode: ArgMode, def: Cell = null, more: Partial<RoutineParam> = {}): RoutineParam =>
+  ({ name, type, mode, optional: def !== null, default: def === null ? '' : str(def).trim(), ...more })
+
 export interface DriverModule {
   dialect: Dialect
   /** PostgreSQL: needs a separate connection per DB */
@@ -446,6 +450,8 @@ export interface DriverModule {
   extras(s: Session, db: string, schema: string): Promise<ExtraObject[]>
   /** Object source (CREATE statement); id comes from extras */
   source(s: Session, db: string, schema: string, kind: ExtraKind, id: string): Promise<string>
+  /** Parameters of a procedure/function (every member for a package); id comes from extras */
+  routines?(s: Session, db: string, schema: string, kind: ExtraKind, id: string): Promise<RoutineInfo[]>
   /** Table design: columns (defaults are SQL expressions), primary key, indexes (excluding the PK), foreign keys (ON DELETE/UPDATE) */
   design(s: Session, ref: TableRef): Promise<TableDesign>
   /** Non-SQL DBs (Redis, MongoDB): the driver reads table data and counts itself (filter is in the DB's own language; MongoDB takes a find-filter object) */

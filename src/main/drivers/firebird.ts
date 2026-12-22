@@ -5,11 +5,12 @@
 import { attachAsync, ISOLATION_READ_COMMITTED, ISOLATION_REPEATABLE_READ, ISOLATION_SERIALIZABLE, WIRE_CRYPT_REQUIRED, type Database, type Statement, type Transaction, type TransactionOptions } from 'node-firebird'
 import { designSql, FB_DDL_TX } from '../../shared/alter'
 import { quoteIdent } from '../../shared/dialect'
+import type { ArgMode, RoutineInfo } from '../../shared/routine'
 import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, DesignIndex, ExtraKind, ExtraObject, IndexInfo, ResultColumn, SearchHit, StatementResult, TableDesign, TableRef } from '../../shared/types'
 import { toCell, toParam } from '../values'
 import { errorMessage } from '../errors'
-import { bool, elapsed, fkAction, groupColumns, groupForeignKeys, groupSchemaForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
+import { bool, elapsed, fkAction, groupColumns, groupForeignKeys, groupSchemaForeignKeys, routineParam, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
 
 const q = (n: string) => quoteIdent('firebird', n)
 const pad = (n: number, w = 2) => String(n).padStart(w, '0')
@@ -488,6 +489,8 @@ function paramText(x: Cell[]): string {
   return `${q(name)} ${type}${bool(x[12]) ? ' NOT NULL' : ''}${def}`
 }
 
+const fbParam = (x: Cell[], mode: ArgMode) => routineParam(str(x[0]), fieldType(x, 1), mode, x[9] === null ? null : str(x[9]).trim().replace(/^(=|DEFAULT\b)\s*/i, ''))
+
 const sysFlag = (alias = '') => `COALESCE(${alias}RDB$SYSTEM_FLAG, 0) = 0`
 
 export const firebirdDriver: DriverModule = {
@@ -811,6 +814,40 @@ export const firebirdDriver: DriverModule = {
     throw notFound()
   },
 
+  async routines(s, _db, _schema, kind, id) {
+    const pkg = kind === 'package'
+    const at = (alias: string, name: string) => (pkg ? `${alias}.RDB$PACKAGE_NAME = ?` : `${alias}.${name} = ? AND ${alias}.RDB$PACKAGE_NAME IS NULL`)
+    const found: { order: string; info: RoutineInfo }[] = []
+    if (kind !== 'function') {
+      const r = await s.query(`SELECT TRIM(p.RDB$PROCEDURE_NAME), COALESCE(p.RDB$PROCEDURE_TYPE, 0) FROM RDB$PROCEDURES p WHERE ${at('p', 'RDB$PROCEDURE_NAME')} AND COALESCE(p.RDB$PRIVATE_FLAG, 0) = 0 ORDER BY 1`, [id])
+      const a = await s.query(
+        `SELECT TRIM(p.RDB$PARAMETER_NAME), ${FIELD_COLS('f')}, TRIM(p.RDB$FIELD_SOURCE), p.RDB$DEFAULT_SOURCE, TRIM(p.RDB$PROCEDURE_NAME), p.RDB$PARAMETER_TYPE
+         FROM RDB$PROCEDURE_PARAMETERS p JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = p.RDB$FIELD_SOURCE WHERE ${at('p', 'RDB$PROCEDURE_NAME')} ORDER BY p.RDB$PARAMETER_TYPE, p.RDB$PARAMETER_NUMBER`,
+        [id],
+      )
+      for (const x of r.rows) {
+        const mine = a.rows.filter((p) => str(p[10]) === str(x[0]))
+        found.push({ order: str(x[0]), info: { kind: 'procedure', name: str(x[0]), pkg: pkg ? id : '', returns: '', rows: Number(x[1]) === 1, params: mine.map((p) => fbParam(p, Number(p[11]) === 1 ? 'out' : 'in')) } })
+      }
+    }
+    if (kind !== 'procedure') {
+      const r = await s.query(`SELECT TRIM(g.RDB$FUNCTION_NAME), COALESCE(g.RDB$RETURN_ARGUMENT, 0) FROM RDB$FUNCTIONS g WHERE ${at('g', 'RDB$FUNCTION_NAME')} AND COALESCE(g.RDB$PRIVATE_FLAG, 0) = 0 ORDER BY 1`, [id])
+      const a = await s.query(
+        `SELECT TRIM(a.RDB$ARGUMENT_NAME), COALESCE(f.RDB$FIELD_TYPE, a.RDB$FIELD_TYPE), COALESCE(f.RDB$FIELD_SUB_TYPE, a.RDB$FIELD_SUB_TYPE), COALESCE(f.RDB$FIELD_LENGTH, a.RDB$FIELD_LENGTH),
+           COALESCE(f.RDB$CHARACTER_LENGTH, a.RDB$CHARACTER_LENGTH), COALESCE(f.RDB$FIELD_PRECISION, a.RDB$FIELD_PRECISION), COALESCE(f.RDB$FIELD_SCALE, a.RDB$FIELD_SCALE), COALESCE(f.RDB$CHARACTER_SET_ID, a.RDB$CHARACTER_SET_ID),
+           TRIM(a.RDB$FIELD_SOURCE), a.RDB$DEFAULT_SOURCE, TRIM(a.RDB$FUNCTION_NAME), a.RDB$ARGUMENT_POSITION
+         FROM RDB$FUNCTION_ARGUMENTS a LEFT JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = a.RDB$FIELD_SOURCE WHERE ${at('a', 'RDB$FUNCTION_NAME')} ORDER BY a.RDB$ARGUMENT_POSITION`,
+        [id],
+      )
+      for (const x of r.rows) {
+        const mine = a.rows.filter((p) => str(p[10]) === str(x[0]))
+        const ret = mine.find((p) => Number(p[11]) === Number(x[1]))
+        found.push({ order: str(x[0]), info: { kind: 'function', name: str(x[0]), pkg: pkg ? id : '', returns: ret ? fieldType(ret, 1) : '', rows: false, params: mine.filter((p) => p !== ret).map((p) => fbParam(p, 'in')) } })
+      }
+    }
+    if (!found.length) throw new Error(pkg ? t('이 패키지에는 실행할 프로시저나 함수가 없어요') : t('개체를 찾지 못했어요: {name}', { name: id }))
+    return found.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0)).map((x) => x.info)
+  },
   async design(s, ref): Promise<TableDesign> {
     const r = await s.query(COLS_SQL, [ref.table])
     if (!r.rows.length) throw new Error(t('표를 찾지 못했어요: {name}', { name: ref.table }))

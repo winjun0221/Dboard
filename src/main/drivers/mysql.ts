@@ -2,10 +2,11 @@
 import mysql from 'mysql2'
 import type { Connection, ConnectionOptions, FieldPacket, ResultSetHeader } from 'mysql2'
 import { quoteIdent } from '../../shared/dialect'
+import { headerDefaults } from '../../shared/routine'
 import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, ResultColumn, StatementResult } from '../../shared/types'
 import { toCell, toParam } from '../values'
-import { bool, elapsed, readSslFiles, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, groupSchemaForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, readSslFiles, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, groupSchemaForeignKeys, routineParam, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 
 const TYPE_NAMES: Record<number, string> = {
   0: 'decimal', 1: 'tinyint', 2: 'smallint', 3: 'int', 4: 'float', 5: 'double', 6: 'null', 7: 'timestamp', 8: 'bigint', 9: 'mediumint',
@@ -182,6 +183,8 @@ export class MysqlSession extends Session {
 }
 
 const SYSTEM_DBS = new Set(['information_schema', 'mysql', 'performance_schema', 'sys'])
+
+const mariadb = async (s: Session) => /mariadb/i.test(str((await s.query('SELECT VERSION()')).rows[0]?.[0]))
 
 export const mysqlDriver: DriverModule = {
   dialect: 'mysql',
@@ -408,8 +411,25 @@ export const mysqlDriver: DriverModule = {
     return str(text).trim() + ';'
   },
 
+  async routines(s, db, _schema, kind, id) {
+    if (kind !== 'procedure' && kind !== 'function') throw new Error(t('잘못된 요청'))
+    const r = await s.query(
+      'SELECT PARAMETER_NAME, DTD_IDENTIFIER, PARAMETER_MODE, ORDINAL_POSITION FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = ? AND SPECIFIC_NAME = ? AND ROUTINE_TYPE = ? ORDER BY ORDINAL_POSITION',
+      [db, id, kind.toUpperCase()],
+    )
+    const args = r.rows.filter((x) => Number(x[3]) > 0)
+    // MariaDB 11.8+ has defaults but lists them only in the source
+    const src = args.length && (await mariadb(s)) ? await mysqlDriver.source(s, db, '', kind, id).catch(() => '') : ''
+    const defaults = src ? headerDefaults('mysql', src, args.map((x) => str(x[0]))) : {}
+    const mode = (v: Cell) => (str(v) === 'OUT' ? 'out' : str(v) === 'INOUT' ? 'inout' : 'in')
+    return [{
+      kind, name: id, pkg: '', rows: false,
+      params: args.map((x) => routineParam(str(x[0]), str(x[1]), mode(x[2]), defaults[str(x[0]).toLowerCase()] ?? null)),
+      returns: str(r.rows.find((x) => Number(x[3]) === 0)?.[1] ?? ''),
+    }]
+  },
   async design(s, ref) {
-    const maria = /mariadb/i.test(str((await s.query('SELECT VERSION()')).rows[0]?.[0]))
+    const maria = await mariadb(s)
     const tb = await s.query('SELECT TABLE_COMMENT, TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?', [ref.db, ref.table])
     if (!tb.rows.length) throw new Error(t('표를 찾지 못했어요: {name}', { name: ref.table }))
     const tableCollation = str(tb.rows[0][1])

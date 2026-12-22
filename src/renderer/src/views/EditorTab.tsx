@@ -12,7 +12,7 @@ import { defaultPlace, features } from '../../../shared/features'
 import { api, errorText, useCompletion, useDatabases, useExtras, useSchemas } from '../api'
 import { recordTableUse, tableBoosts } from '../tableUse'
 import type { CompletionAssist } from '../components/sqlComplete'
-import { loadText, saveText, setDirty, useWs, type EditorTab } from '../ws'
+import { loadText, saveText, setDirty, takeRunOnOpen, useWs, type EditorTab } from '../ws'
 import { useUi } from '../ui'
 import { useAddToDashboard } from '../dashboards'
 import { t, tx } from '../i18n'
@@ -173,6 +173,10 @@ export function EditorTabView({ tab }: { tab: EditorTab }) {
       },
     })
     return () => registerActions(tab.id, null)
+  }, [tab.id])
+
+  useEffect(() => {
+    if (takeRunOnOpen(tab.id)) actions.current?.run('script')
   }, [tab.id])
 
   // Ask before closing with uncommitted changes (closing rolls them back with the connection)

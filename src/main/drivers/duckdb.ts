@@ -8,7 +8,7 @@ import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, DesignIndex, ForeignKeyInfo, IndexInfo, SchemaForeignKey, ResultColumn, StatementResult, TableRef } from '../../shared/types'
 import { duckdbReady } from '../engines'
 import { toCell, toHex, toParam } from '../values'
-import { bool, elapsed, groupColumns, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
+import { bool, elapsed, groupColumns, routineParam, Session, str, type DriverModule, type OnColumns, type OnRows, type Rows } from './base'
 import { errorMessage } from '../errors'
 
 export type Api = typeof import('@duckdb/node-api')
@@ -453,6 +453,15 @@ export const duckdbDriver: DriverModule = {
     throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
   },
 
+  async routines(s, db, schema, _kind, id) {
+    const r = await s.query(
+      'SELECT function_type, parameters FROM duckdb_functions() WHERE database_name = $1 AND schema_name = $2 AND function_name = $3 AND NOT internal',
+      [db, schema || 'main', id],
+    )
+    if (!r.rows.length) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
+    // The catalog tells neither types nor which parameters have a default
+    return r.rows.map((x) => ({ kind: 'function', name: id, pkg: '', params: list(x[1]).map((n) => routineParam(n, '', 'in', null, { optional: true })), returns: '', rows: str(x[0]) === 'table_macro' }))
+  },
   async design(s, ref) {
     const cols = await duckColumns(s, ref)
     const r = await s.query(

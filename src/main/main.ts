@@ -781,6 +781,12 @@ const handlers: Handlers = {
     const d = checkName(db)
     return live.mod.source(await live.metaSession(d), d, checkName(schema), checkOneOf(kind, EXTRA_KINDS), checkName(oid))
   },
+  routineInfo: async (id, db, schema, kind, oid) => {
+    const live = manager.get(checkConnId(id))
+    const d = checkName(db)
+    if (!live.mod.routines) throw new Error(t('이 DB에는 실행할 프로시저·함수가 없어요'))
+    return live.mod.routines(await live.metaSession(d), d, checkName(schema), checkOneOf(kind, ['procedure', 'function', 'package'] as const), checkName(oid))
+  },
   tableDesign: async (id, ref) => {
     const live = manager.get(checkConnId(id))
     const r = checkRef(ref)

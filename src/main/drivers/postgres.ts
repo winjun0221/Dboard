@@ -5,7 +5,7 @@ import { literal, quoteIdent } from '../../shared/dialect'
 import { t } from '../../shared/i18n'
 import type { Cell, ColumnInfo, DbObject, ResultColumn, StatementResult, TableRef } from '../../shared/types'
 import { toCell, toParam } from '../values'
-import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, groupSchemaForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, groupSchemaForeignKeys, routineParam, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { errorMessage } from '../errors'
 
 /** Value conversion: only booleans and small ints/floats become JS values; everything else (dates, bigint, numeric, json, arrays) stays as the DB's string, keeping precision/format so edited values can be sent back unchanged */
@@ -571,6 +571,30 @@ export const postgresDriver: DriverModule = {
     throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
   },
 
+  async routines(s, _db, _schema, _kind, id) {
+    if (!/^\d+$/.test(id)) throw new Error(t('잘못된 요청'))
+    const types = 'unnest(COALESCE(p.proallargtypes, p.proargtypes::oid[])) WITH ORDINALITY x(oid, ord)'
+    const r = await s.query(
+      `SELECT p.proname, p.prokind::text, p.proretset, format_type(p.prorettype, NULL), t.typtype::text, array_to_json(p.proargnames)::text, array_to_json(p.proargmodes::text[])::text,
+         (SELECT json_agg(format_type(x.oid, NULL) ORDER BY x.ord) FROM ${types})::text,
+         (SELECT json_agg(pg_get_function_arg_default(p.oid, x.ord::int) ORDER BY x.ord) FROM ${types})::text
+       FROM pg_proc p JOIN pg_type t ON t.oid = p.prorettype WHERE p.oid = $1::oid`,
+      [id],
+    )
+    const x = r.rows[0]
+    if (!x) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
+    const returns = str(x[3])
+    if (/^(event_)?trigger$/.test(returns)) throw new Error(t('트리거 함수는 직접 실행할 수 없어요. 트리거가 걸린 표를 바꾸면 실행돼요.'))
+    const list = <T,>(v: Cell): T[] => (v === null ? [] : (JSON.parse(str(v)) as T[]))
+    const [names, modes, argTypes, defaults] = [list<string>(x[5]), list<string>(x[6]), list<string>(x[7]), list<string | null>(x[8])]
+    const params = argTypes.flatMap((type, i) => {
+      const m = modes[i] ?? 'i'
+      return m === 't' ? [] : [routineParam(names[i] ?? '', type, m === 'o' ? 'out' : m === 'b' ? 'inout' : 'in', defaults[i] ?? null, m === 'v' ? { variadic: true } : {})]
+    })
+    const procedure = str(x[1]) === 'p'
+    const shaped = returns !== 'record' || modes.some((m) => m === 'o' || m === 'b' || m === 't')
+    return [{ kind: procedure ? 'procedure' : 'function', name: str(x[0]), pkg: '', params, returns: procedure ? '' : returns, rows: !procedure && shaped && (bool(x[2]) || str(x[4]) === 'c' || returns === 'record') }]
+  },
   async design(s, ref) {
     const oid = await tableOid(s, ref)
     const cols = await pgColumns(s, ref)

@@ -1,11 +1,12 @@
 // SQL Server (tedious, pure JS). Explorer levels: DB → schema → table/view; other DBs are read through three-part [DB].sys… names on one connection
 import { Connection, Request, TYPES } from 'tedious'
 import { quoteIdent } from '../../shared/dialect'
+import { headerDefaults } from '../../shared/routine'
 import { t } from '../../shared/i18n'
 import { firstKeyword, splitSql } from '../../shared/sql'
 import { isEntraAuth, type Cell, type ColumnInfo, type DbObject, type ResultColumn, type SearchHit, type StatementResult, type TableRef } from '../../shared/types'
 import { formatUtc, toCell, toParam } from '../values'
-import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, groupSchemaForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, readSslFiles, tlsServerName, groupColumns, groupDesignFks, groupDesignIndexes, groupForeignKeys, groupIndexes, groupSchemaForeignKeys, routineParam, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { errorMessage } from '../errors'
 import { mssqlAuthentication } from './mssql-auth'
 import { startSspi, useSspi } from './sspi'
@@ -626,6 +627,29 @@ export const mssqlDriver: DriverModule = {
     return str(text).trim()
   },
 
+  async routines(s, db, _schema, _kind, id) {
+    if (!/^\d+$/.test(id)) throw new Error(t('잘못된 요청'))
+    const o = await s.query(`SELECT o.name, RTRIM(o.type), (SELECT m.definition FROM ${sys(db, 'sql_modules')} m WHERE m.object_id = o.object_id) FROM ${sys(db, 'objects')} o WHERE o.object_id = @p1`, [Number(id)])
+    const head = o.rows[0]
+    if (!head) throw new Error(t('개체를 찾지 못했어요: {name}', { name: id }))
+    const r = await s.query(
+      `SELECT p.parameter_id, p.name, t.name, p.max_length, p.precision, p.scale, p.is_output, t.is_user_defined, t.is_table_type, ts.name
+       FROM ${sys(db, 'parameters')} p JOIN ${sys(db, 'types')} t ON t.user_type_id = p.user_type_id JOIN ${sys(db, 'schemas')} ts ON ts.schema_id = t.schema_id
+       WHERE p.object_id = @p1 ORDER BY p.parameter_id`,
+      [Number(id)],
+    )
+    const typeOf = (x: Cell[]) => (bool(x[7]) ? `${q(str(x[9]))}.${q(str(x[2]))}` : sqlType(str(x[2]), Number(x[3]), Number(x[4]), Number(x[5])))
+    const args = r.rows.filter((x) => Number(x[0]) > 0)
+    const nameOf = (x: Cell[]) => str(x[1]).replace(/^@/, '')
+    // sys.parameters has no defaults for T-SQL code
+    const defaults = head[2] === null ? {} : headerDefaults('mssql', str(head[2]), args.map(nameOf))
+    const type = str(head[1])
+    return [{
+      kind: type === 'P' ? 'procedure' : 'function', name: str(head[0]), pkg: '', rows: type === 'IF' || type === 'TF',
+      params: args.map((x) => routineParam(nameOf(x), typeOf(x), bool(x[6]) ? 'inout' : 'in', defaults[nameOf(x).toLowerCase()] ?? null, bool(x[8]) ? { tableType: true } : {})),
+      returns: type === 'P' ? '' : type === 'FN' ? typeOf(r.rows.find((x) => Number(x[0]) === 0) ?? []) : 'TABLE',
+    }]
+  },
   async design(s, ref) {
     const db = ref.db
     const schema = ref.schema || 'dbo'

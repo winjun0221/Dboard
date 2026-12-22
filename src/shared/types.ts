@@ -2,6 +2,7 @@
 import type { LangSetting } from './i18n'
 import type { FakeSpec } from './fakedata'
 import type { LintIssue } from './sqllint'
+import type { RoutineInfo } from './routine'
 import type { TaskSchedule } from './schedule'
 import type { DashFile, Dashboard } from './dashboard'
 
@@ -895,6 +896,8 @@ export interface Api {
   completion(connId: string, db: string, schema: string): Promise<Record<string, string[]>>
   extraObjects(connId: string, db: string, schema: string): Promise<ExtraObject[]>
   objectSource(connId: string, db: string, schema: string, kind: ExtraKind, id: string): Promise<string>
+  /** What can be run under one procedure, function or package, with its parameters */
+  routineInfo(connId: string, db: string, schema: string, kind: ExtraKind, id: string): Promise<RoutineInfo[]>
   /** Schema compare: per-table SQL making dst match src (same-kind DBs only) */
   compareSchemas(srcConn: string, srcDb: string, srcSchema: string, dstConn: string, dstDb: string, dstSchema: string): Promise<CompareResult>
   /** Data transfer (cross-kind DBs too); cancel via tabKey (cancelSql) */
@@ -1033,7 +1036,7 @@ export interface Api {
 export const API_METHODS = [
   'listConnections', 'saveConnection', 'deleteConnection', 'duplicateConnection', 'moveConnection', 'setConnectionFolder', 'exportConnections', 'importConnections', 'testConnection', 'connect',
   'disconnect', 'connectedIds', 'pickDbFile', 'engineStatus', 'installEngine', 'pickKeyFile', 'pickCertFile', 'sshConfigHosts', 'forgetHostKey', 'forgetEntraLogins',
-  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'saveDoc', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'dashboards', 'saveDashboard', 'deleteDashboard', 'exportDashboards', 'pickDashboards', 'importDashboards', 'dashQuery', 'taskBackground', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
+  'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'routineInfo', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'saveDoc', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'dashboards', 'saveDashboard', 'deleteDashboard', 'exportDashboards', 'pickDashboards', 'importDashboards', 'dashQuery', 'taskBackground', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
   'runSql', 'resultSource', 'applyResultEdits', 'checkSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'schemaForeignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
   'tableData', 'countRows', 'applyChanges', 'nosqlChange', 'nosqlAction', 'nosqlDoc', 'nosqlValue', 'nosqlSaveDoc',
   'saveCsv', 'exportQueryCsv', 'exportTableCsv', 'pickCsv', 'previewCsv', 'importCsv', 'nosqlFile', 'nosqlImport', 'exportKeys', 'exportDump', 'pickSqlFile', 'runSqlFile',

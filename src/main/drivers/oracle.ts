@@ -7,7 +7,7 @@ import { t } from '../../shared/i18n'
 import { isPlsql } from '../../shared/sql'
 import type { Cell, ColumnInfo, DbObject, DesignIndex, IndexInfo, ResultColumn, SearchKind, StatementResult, TableDesign, TableRef } from '../../shared/types'
 import { toCell, toParam } from '../values'
-import { bool, elapsed, fkAction, groupColumns, groupForeignKeys, groupSchemaForeignKeys, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
+import { bool, elapsed, fkAction, groupColumns, groupForeignKeys, groupSchemaForeignKeys, routineParam, Session, str, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { errorMessage } from '../errors'
 
 const q = (n: string) => quoteIdent('oracle', n)
@@ -106,13 +106,18 @@ export class OracleSession extends Session {
     const text = oracleStatement(sql)
     try {
       const r = await this.conn.execute<unknown[]>(text, [], { resultSet: true, outFormat: oracledb.OUT_FORMAT_ARRAY, fetchTypeHandler, autoCommit: this.autoCommit })
-      if (!r.resultSet) return [{ sql, columns: null, rows: [], truncated: false, affected: r.rowsAffected ?? null, ms: elapsed(t0) }]
+      // implicitResults: what a PL/SQL block returned with DBMS_SQL.RETURN_RESULT
+      const sets = (r.resultSet ? [r.resultSet] : r.implicitResults ?? []) as oracledb.ResultSet<unknown[]>[]
+      if (!sets.length) return [{ sql, columns: null, rows: [], truncated: false, affected: r.rowsAffected ?? null, ms: elapsed(t0) }]
+      const out: StatementResult[] = []
       try {
-        const rows = await r.resultSet.getRows(maxRows + 1)
-        const truncated = rows.length > maxRows
-        return [{ sql, columns: this.columnsOf(r.metaData), rows: this.rowsOf(r.metaData, rows.slice(0, maxRows), 64), truncated, affected: null, ms: elapsed(t0) }]
+        for (const x of sets) {
+          const rows = await x.getRows(maxRows + 1)
+          out.push({ sql, columns: this.columnsOf(x.metaData), rows: this.rowsOf(x.metaData, rows.slice(0, maxRows), 64), truncated: rows.length > maxRows, affected: null, ms: elapsed(t0) })
+        }
+        return out
       } finally {
-        await r.resultSet.close().catch(() => undefined)
+        for (const x of sets) await x.close().catch(() => undefined)
       }
     } catch (e) {
       throw oraError(e, text)
@@ -626,6 +631,38 @@ END;`)
     return parts.join('\n\n')
   },
 
+  async routines(s, _db, schema, kind, id) {
+    const pkg = kind === 'package'
+    if (!pkg && kind !== 'procedure' && kind !== 'function') throw new Error(t('잘못된 요청'))
+    const list = await s.query(
+      `SELECT subprogram_id, NVL(procedure_name, object_name), pipelined FROM all_procedures WHERE owner = :1 AND object_name = :2 AND object_type = :3
+         AND procedure_name IS ${pkg ? 'NOT NULL' : 'NULL'} ORDER BY subprogram_id`,
+      [schema, id, kind.toUpperCase()],
+    )
+    if (!list.rows.length) throw new Error(pkg ? t('이 패키지에는 실행할 프로시저나 함수가 없어요') : t('개체를 찾지 못했어요: {name}', { name: id }))
+    const a = await s.query(
+      `SELECT subprogram_id, argument_name, position, data_type, defaulted, in_out, type_owner, type_name, type_subname FROM all_arguments
+       WHERE owner = :1 AND ${pkg ? 'package_name = :2' : 'package_name IS NULL AND object_name = :2'} AND data_level = 0 AND data_type IS NOT NULL ORDER BY subprogram_id, sequence`,
+      [schema, id],
+    )
+    const param = (x: Cell[]) => {
+      const data = str(x[3]).replace(/^PL\/SQL (BOOLEAN)$/, '$1')
+      const opaque = /^(PL\/SQL|TABLE|VARRAY|OBJECT|OPAQUE|UNDEFINED|REF$)/.test(data)
+      const type = opaque && x[7] !== null ? [x[6], x[7], x[8]].filter((v) => v !== null).map((v) => q(str(v))).join('.') : data
+      const io = str(x[5])
+      const p = routineParam(str(x[1]), type, io === 'OUT' ? 'out' : io === 'IN/OUT' ? 'inout' : 'in', null, { optional: str(x[4]) === 'Y' })
+      return { ...p, ...(opaque ? { opaque } : {}), ...(data === 'REF CURSOR' ? { cursor: true } : {}) }
+    }
+    return list.rows.map((l) => {
+      const mine = a.rows.filter((x) => str(x[0]) === str(l[0]))
+      // Position 0 = what a function returns
+      const ret = mine.find((x) => Number(x[2]) === 0)
+      return {
+        kind: ret ? 'function' : 'procedure', name: str(l[1]), pkg: pkg ? id : '', params: mine.filter((x) => Number(x[2]) > 0).map(param),
+        returns: ret ? param(ret).type : '', rows: !!ret && (str(l[2]) === 'YES' || /^(TABLE|VARRAY)$/.test(str(ret[3]))),
+      }
+    })
+  },
   async design(s, ref): Promise<TableDesign> {
     const r = await s.query(COLS_SQL, [ref.schema, ref.table])
     if (!r.rows.length) throw new Error(t('표를 찾지 못했어요: {name}', { name: ref.table }))

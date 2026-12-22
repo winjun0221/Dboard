@@ -29,19 +29,21 @@ export interface Features {
   sql: boolean
   /** Rename tables (not Firebird) */
   renameTable: boolean
+  /** Procedures and functions with arguments to run */
+  routines: boolean
 }
 
-const BASE: Features = { transactions: true, transactionalDdl: true, editRows: true, rowid: '', foreignKeys: true, server: true, cancelQuery: true, renameView: true, schemaPicker: false, autoIncrement: true, designIndexes: true, locks: true, sql: true, renameTable: true }
+const BASE: Features = { transactions: true, transactionalDdl: true, editRows: true, rowid: '', foreignKeys: true, server: true, cancelQuery: true, renameView: true, schemaPicker: false, autoIncrement: true, designIndexes: true, locks: true, sql: true, renameTable: true, routines: true }
 
-const NOSQL: Features = { transactions: false, transactionalDdl: false, editRows: false, rowid: '', foreignKeys: false, server: false, cancelQuery: false, renameView: false, schemaPicker: false, autoIncrement: false, designIndexes: false, locks: false, sql: false, renameTable: false }
+const NOSQL: Features = { transactions: false, transactionalDdl: false, editRows: false, rowid: '', foreignKeys: false, server: false, cancelQuery: false, renameView: false, schemaPicker: false, autoIncrement: false, designIndexes: false, locks: false, sql: false, renameTable: false, routines: false }
 
 export const FEATURES: Record<Dialect, Features> = {
-  sqlite: { ...BASE, rowid: '_rowid_', server: false, renameView: false, locks: false },
+  sqlite: { ...BASE, rowid: '_rowid_', server: false, renameView: false, locks: false, routines: false },
   mysql: { ...BASE, transactionalDdl: false },
   postgres: { ...BASE, schemaPicker: true },
   mssql: { ...BASE, cancelQuery: false },
   oracle: { ...BASE, transactionalDdl: false, rowid: 'ROWID', schemaPicker: true },
-  clickhouse: { ...BASE, transactions: false, transactionalDdl: false, editRows: false, foreignKeys: false, autoIncrement: false, designIndexes: false, locks: false },
+  clickhouse: { ...BASE, transactions: false, transactionalDdl: false, editRows: false, foreignKeys: false, autoIncrement: false, designIndexes: false, locks: false, routines: false },
   duckdb: { ...BASE, rowid: 'rowid', server: false, schemaPicker: true, autoIncrement: false, locks: false },
   redis: { ...NOSQL },
   mongodb: { ...NOSQL },

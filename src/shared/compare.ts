@@ -95,7 +95,7 @@ export function describeDiff(before: TableDesign, after: TableDesign, d: Dialect
   return out
 }
 
-type Kind = 'tinyint' | 'smallint' | 'int' | 'bigint' | 'bool' | 'decimal' | 'real' | 'double' | 'varchar' | 'char' | 'text' | 'date' | 'time' | 'datetime' | 'tz' | 'binary' | 'json' | 'uuid' | 'other'
+export type Kind = 'tinyint' | 'smallint' | 'int' | 'bigint' | 'bool' | 'decimal' | 'real' | 'double' | 'varchar' | 'char' | 'text' | 'date' | 'time' | 'datetime' | 'tz' | 'binary' | 'json' | 'uuid' | 'other'
 
 /** ClickHouse type names (Int8 is 1 byte, unlike PostgreSQL int8) */
 const CH_KIND: Record<string, Kind> = {
