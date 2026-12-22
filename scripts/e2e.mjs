@@ -147,6 +147,7 @@ try {
 
   const addMysql = async () => {
     await win.locator('.side-tools button[title="새 연결"]').click()
+    check('an earlier notice does not cover the dialog', (await win.locator('.toast.success').count()) === 0)
     await win.locator('.driver-card', { hasText: 'MySQL' }).click()
     await win.locator('.dialog .field', { hasText: '이름' }).locator('input').fill('mysql-test')
     await win.locator('.dialog .field', { hasText: '호스트' }).locator('input').fill('127.0.0.1')
@@ -171,6 +172,10 @@ try {
   }
 
   await win.waitForSelector('.welcome', { timeout: 20000 })
+  await win.evaluate(() => {
+    window.__inputs = []
+    for (const k of ['keydown', 'mousedown']) window.addEventListener(k, (e) => window.__inputs.push([Math.round(performance.now()), k, k === 'keydown' ? e.key : `${e.clientX},${e.clientY}`]), true)
+  })
   check('welcome screen', await win.locator('.welcome h1').innerText() === 'DBoard')
   await shot(win, '01-welcome.png')
 
@@ -752,6 +757,40 @@ try {
     check('design: column and index changed', await until(() => sql("SELECT \"notnull\" AS n, dflt_value AS d FROM pragma_table_info('memo') WHERE name = 'body'")[0]?.n === 1 &&
       sql("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'memo_body'").length === 1))
     check('design: no unsaved state after save', await until(async () => (await des.locator('.design-bar button', { hasText: '되돌리기' }).isDisabled())))
+    await des.locator('.design-sections .subtab', { hasText: 'CHECK 제약' }).click()
+    check('design: CHECK section starts empty', (await des.locator('.design-body .pad.muted').innerText()).includes('CHECK 제약이 없어요'))
+    await des.locator('.design-sections button', { hasText: 'CHECK 제약 추가' }).click()
+    await des.locator('.design-table.check-table input[aria-label="조건"]').fill("length(body) < 200 AND body <> 'body'")
+    await des.locator('.design-sections .subtab', { hasText: '열' }).click()
+    // Typed letter by letter, passing the name of another column on the way
+    await colRow(1).locator('input[aria-label="이름"]').fill('')
+    await colRow(1).locator('input[aria-label="이름"]').pressSequentially('idea')
+    await des.locator('.design-sections .subtab', { hasText: 'CHECK 제약' }).click()
+    check('design: CHECK follows a renamed column', (await des.locator('.design-table.check-table input[aria-label="조건"]').inputValue()) === `length("idea") < 200 AND "idea" <> 'body'`, await des.locator('.design-table.check-table input[aria-label="조건"]').inputValue())
+    await des.locator('.design-sections .subtab', { hasText: '열' }).click()
+    await colRow(1).locator('input[aria-label="이름"]').fill('body')
+    await des.locator('.design-sections .subtab', { hasText: 'CHECK 제약' }).click()
+    await shot(win, '15b-design-checks.png')
+    await des.locator('.design-bar button', { hasText: '저장' }).click()
+    await win.waitForSelector('.dialog .preview-sql')
+    await submit()
+    check('design: CHECK added', await until(() => /CONSTRAINT "ck_memo_1" CHECK \(length\("body"\) < 200/.test(sql("SELECT sql FROM sqlite_master WHERE name = 'memo'")[0].sql)), sql("SELECT sql FROM sqlite_master WHERE name = 'memo'")[0].sql)
+    check('design: CHECK read back', await until(async () => (await des.locator('.design-table.check-table input[aria-label="이름"]').inputValue()) === 'ck_memo_1' && (await des.locator('.design-bar button', { hasText: '되돌리기' }).isDisabled())))
+
+    await menu(win.locator('.tree-row', { hasText: /^memo$/ }).first(), '새 트리거…')
+    await win.waitForSelector('.dialog.new-object')
+    check('new trigger: table filled in', (await win.locator('.dialog select[aria-label="표"]').inputValue()) === 'memo')
+    await win.locator('.dialog input[aria-label="이름"]').fill('memo_new')
+    await win.locator('.dialog select[aria-label="언제"]').selectOption('AFTER')
+    check('new trigger: preview follows the fields', await until(async () => /CREATE TRIGGER "memo_new"\s+AFTER INSERT ON "memo"/.test(await win.locator('.dialog .preview-sql .cm-content').innerText())), await win.locator('.dialog .preview-sql .cm-content').innerText())
+    await shot(win, '15c-new-trigger.png')
+    await submit()
+    check('new trigger: opens in the editor', await until(async () => (await win.locator('.tab-pane:visible .cm-content').innerText().catch(() => '')).includes('CREATE TRIGGER')))
+    await win.locator('.tab-pane:visible .cm-content').click()
+    await win.keyboard.press('Alt+x')
+    check('new trigger: runs as it is', await until(() => sql("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'memo_new'").length === 1), await logError(win.locator('.tab-pane:visible')))
+    sql('DROP TRIGGER memo_new')
+    await closeTab(win)
     const memoRow = win.locator('.tree-row', { hasText: /^memo$/ })
     await until(async () => (await memoRow.count()) === 1)
     await menu(memoRow, '이름 바꾸기…')
@@ -1225,6 +1264,18 @@ try {
   await win.keyboard.press('Alt+x')
   check('duckdb: script runs', await until(async () => (await duckEd.locator('.result-view .g-row').count()) === 2, 20000), await logError(duckEd))
   await shot(win, '23-duckdb-editor.png')
+  await duckEd.locator('.cm-content').click()
+  await win.keyboard.press('Control+a')
+  await win.keyboard.insertText('SELECT name, SUM(price) AS total FROM fruit GROUP BY name ORDER BY total DESC')
+  await win.keyboard.press('Alt+e')
+  check('duckdb: actual plan drawn with times', await until(async () => (await duckEd.locator('.plan-graph .plan-node').count()) >= 3 && /ms/.test(await duckEd.locator('.plan-graph').innerText()), 15000), await duckEd.locator('.plan-view').innerText().catch(() => ''))
+  await shot(win, '23b-duckdb-actual-plan.png')
+  await duckEd.locator('.cm-content').click()
+  await win.keyboard.press('Control+a')
+  await win.keyboard.insertText('CREATE MACRO with_tax(p, rate) AS p * (1 + rate)')
+  await win.keyboard.press('Control+Enter')
+  await until(async () => (await duckEd.locator('.plan-view').count()) === 0)
+  await win.waitForTimeout(300)
   await win.keyboard.press('Control+w')
   const duckKey = (k) => `.tree-row[data-key^="${k}"]`
   await win.locator(duckKey('d:'), { hasText: 'e2e' }).click()
@@ -1487,6 +1538,8 @@ try {
   if (e !== DONE) try {
     const w = await app.firstWindow()
     await shot(w, 'zz-failure.png')
+    // A real click or key press in the window can upset a run; it would show up here
+    console.log('last inputs:', JSON.stringify(await w.evaluate(() => window.__inputs?.slice(-12))))
   } catch {}
 } finally {
   await app.close().catch(() => {})
@@ -2004,6 +2057,87 @@ async function servers(win, submit) {
     await closeTab(win)
   }
   if (inPart('sql')) {
+    const pg = win.locator('.tree-row.conn-row', { hasText: 'pg17' })
+    await menu2(win, pg, '새 SQL 편집기')
+    await win.waitForSelector('.tab-pane:visible .cm-content')
+    const ed = win.locator('.tab-pane:visible')
+    const put = async (text) => {
+      await ed.locator('.cm-content').click()
+      await win.keyboard.press('Control+a')
+      await win.keyboard.insertText(text)
+      await win.keyboard.press('Escape')
+    }
+    await put(`DROP SCHEMA IF EXISTS e2e17 CASCADE; CREATE SCHEMA e2e17;
+CREATE TABLE e2e17.buyers (id integer PRIMARY KEY, city text);
+CREATE TABLE e2e17.sales (id integer PRIMARY KEY, buyer_id integer, amount integer CHECK (amount > 0));
+INSERT INTO e2e17.buyers SELECT g, 'c' || g % 7 FROM generate_series(1, 500) g;
+INSERT INTO e2e17.sales SELECT g, g % 500 + 1, g % 90 + 1 FROM generate_series(1, 20000) g;
+CREATE FUNCTION e2e17.sales_of(who integer, at_least integer DEFAULT 80, OUT n bigint, OUT total bigint) LANGUAGE sql AS $$ SELECT count(*), sum(amount) FROM e2e17.sales WHERE buyer_id = who AND amount >= at_least $$;`)
+    await win.keyboard.press('Alt+x')
+    check('[PostgreSQL] 0.17 setup', await until(async () => /6/.test(await ed.locator('.run-log').innerText().catch(() => '')) && (await logError(ed)) === '', 20000), await logError(ed))
+    await put('SELECT b.city, COUNT(*), SUM(s.amount) FROM e2e17.sales s JOIN e2e17.buyers b ON b.id = s.buyer_id WHERE s.amount > 5 GROUP BY b.city ORDER BY 3 DESC')
+    await win.keyboard.press('Control+Shift+e')
+    check('[PostgreSQL] estimated plan first', await until(async () => (await ed.locator('.plan-head .seg button.on').first().innerText().catch(() => '')) === '예상', 15000))
+    await ed.locator('.plan-head .seg button', { hasText: '실제' }).click()
+    check('[PostgreSQL] switch to the actual plan', await until(async () => (await ed.locator('.plan-summary').count()) === 1 && /ms/.test(await ed.locator('.plan-graph').innerText()), 15000), await ed.locator('.plan-view').innerText().catch(() => ''))
+    await shot(win, '28-pg-actual-plan.png')
+    await put('UPDATE e2e17.sales SET amount = amount + 1000')
+    await win.keyboard.press('Alt+e')
+    check('[PostgreSQL] asks before measuring a changing statement', await until(async () => (await win.locator('.dialog', { hasText: '실행하고 되돌리기' }).count()) === 1, 10000))
+    await shot(win, '28b-pg-measure-ask.png')
+    await win.locator('.dialog button', { hasText: '실행하고 되돌리기' }).click()
+    check('[PostgreSQL] changing statement measured', await until(async () => /Update/i.test(await ed.locator('.plan-graph').innerText().catch(() => '')), 15000), await ed.locator('.plan-view').innerText().catch(() => ''))
+    await put('SELECT max(amount) FROM e2e17.sales')
+    await win.keyboard.press('Control+Enter')
+    check('[PostgreSQL] and undone', await until(async () => (await ed.locator('.result-view .g-row .g-cell').first().innerText().catch(() => '')) === '90', 10000))
+    await closeTab(win)
+
+    // Collapsed or not depends on what the steps before did
+    const openRow = async (sel, next) => {
+      const row = win.locator(sel).last()
+      await row.waitFor({ timeout: 15000 })
+      if ((await win.locator(next).count()) === 0) await row.click()
+      await win.locator(next).last().waitFor({ timeout: 15000 })
+    }
+    const id = (await pg.getAttribute('data-key')).slice(2)
+    const S = `.tree-row[data-key="s:${id}:dboard_test:e2e17"]`
+    await menu2(win, pg, '새로고침')
+    await openRow(`.tree-row[data-key="d:${id}:dboard_test"]`, S)
+    const fnFolder = `.tree-row[data-key="x:${id}:dboard_test:e2e17:function"]`
+    await openRow(S, fnFolder)
+    await win.locator(fnFolder).click()
+    const fn = win.locator('.tree-row', { hasText: /^sales_of/ }).last()
+    await fn.waitFor({ timeout: 15000 })
+    await menu2(win, fn, '실행…')
+    await win.waitForSelector('.dialog.routine-dialog .routine-args')
+    const dlg = win.locator('.dialog.routine-dialog')
+    check('[PostgreSQL] routine: optional argument starts as its default', (await dlg.locator('select[aria-label="at_least 넣을 것"]').inputValue()) === 'default' && (await dlg.locator('button[type=submit]').isDisabled()))
+    await dlg.locator('input[aria-label="who 값"]').fill('seven')
+    check('[PostgreSQL] routine: wrong number refused', (await dlg.locator('.error-text').count()) === 1 && (await dlg.locator('button[type=submit]').isDisabled()))
+    await dlg.locator('input[aria-label="who 값"]').fill('7')
+    await shot(win, '29-routine.png')
+    await submit()
+    check('[PostgreSQL] routine: runs and shows the result', await until(async () => (await win.locator('.tab-pane:visible .result-view .g-head').innerText().catch(() => '')).includes('total'), 15000), await logError(win.locator('.tab-pane:visible')))
+    await shot(win, '29b-routine-result.png')
+    await closeTab(win)
+    await menu2(win, win.locator(S), '새 뷰·프로시저')
+    await win.waitForSelector('.dialog.new-object')
+    await win.locator('.dialog select[aria-label="종류"]').selectOption('procedure')
+    await win.locator('.dialog input[aria-label="이름"]').fill('close_month')
+    await shot(win, '29c-new-procedure.png')
+    await submit()
+    await win.waitForSelector('.tab-pane:visible .cm-content')
+    await win.locator('.tab-pane:visible .cm-content').click()
+    await win.keyboard.press('Alt+x')
+    check('[PostgreSQL] new procedure shows up in the tree', await until(async () => (await win.locator(`.tree-row[data-key="x:${id}:dboard_test:e2e17:procedure"]`).count()) === 1, 15000), await logError(win.locator('.tab-pane:visible')))
+    await closeTab(win)
+    await openRow(`.tree-row[data-key$="${id}:dboard_test:e2e17:table"]`, `.tree-row[data-key="t:${id}:dboard_test:e2e17:sales"]`)
+    await menu2(win, win.locator(`.tree-row[data-key="t:${id}:dboard_test:e2e17:sales"]`), '표 설계')
+    const des = win.locator('.tab-pane:visible .design-view')
+    await des.locator('.design-sections .subtab', { hasText: 'CHECK 제약' }).click()
+    check('[PostgreSQL] design shows the CHECK', await until(async () => (await des.locator('.design-table.check-table input[aria-label="조건"]').inputValue().catch(() => '')) === 'amount > 0', 10000))
+    await shot(win, '30-pg-checks.png')
+    await closeTab(win)
     await menu2(win, win.locator('.tree-row.conn-row', { hasText: 'pg17' }), '잠금 대기…')
     check('[PostgreSQL] lock waits tab', await until(async () => (await win.locator('.dialog .locks-table').count()) === 1 && (await win.locator('.dialog .seg button[aria-selected="true"]', { hasText: '잠금 대기' }).count()) === 1))
     await win.keyboard.press('Escape')

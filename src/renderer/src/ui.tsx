@@ -54,6 +54,8 @@ export function UiProvider({ children }: { children: ReactNode }) {
     menuRef.current = null
     setMenu(null)
     m?.onClose?.()
+    // They would cover the buttons of a tall dialog
+    setToasts((t) => t.filter((x) => x.kind === 'error' || x.kind === 'warn'))
     setDialogs((d) => [...d, { id, node: render(close) }])
   }, [])
 

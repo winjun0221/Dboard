@@ -717,7 +717,7 @@ select.cell-input { padding: 0 2px; }
 .design-bar .cell-input { border-color: var(--line); background: var(--surface); }
 .design-table .tag { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 3px; background: var(--surface-2); border: 1px solid var(--line); color: var(--text-2); font-size: 10.5px; white-space: nowrap; }
 .design-table td:has(.tag) { display: flex; align-items: center; }
-.design-table.checks th:first-child { width: 34%; }
+.design-table.check-table th:first-child { width: 34%; }
 .extra-icon { color: var(--i-sql); }
 .extra-icon.trigger { color: var(--warn); }
 .extra-icon.sequence { color: var(--i-view); }
@@ -844,9 +844,10 @@ select.cell-input { padding: 0 2px; }
 .plan-tree ul > li::after { left: 50%; border-left: 1px solid var(--line-strong); }
 .plan-tree ul > li:first-child::before, .plan-tree ul > li:last-child::after { border-top: 0; }
 .plan-tree ul > li:only-child::before { display: none; }
-.plan-tree ul > li:only-child::after { border-top: 0; }
 .plan-tree ul > li:first-child::after { border-radius: 6px 0 0 0; }
 .plan-tree ul > li:last-child::before { border-right: 1px solid var(--line-strong); border-radius: 0 6px 0 0; }
+/* After the rounded corners above: a single child is one straight line */
+.plan-tree ul > li:only-child::after { border-top: 0; border-radius: 0; }
 .plan-tree ul::before { content: ''; position: absolute; top: 0; left: 50%; height: 18px; border-left: 1px solid var(--line-strong); }
 .plan-node { min-width: 150px; max-width: 280px; padding: 7px 9px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); font-size: 12px; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06); }
 .plan-node.heavy { border-color: var(--warn); }

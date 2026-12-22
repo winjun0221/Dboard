@@ -363,7 +363,7 @@ export function DesignView({ tab, conn, active }: { tab: TableTab; conn: Connect
         )}
         {section === 'checks' && (
           draft.checks.length === 0 && !draft.columns.some((c) => c.check !== undefined) ? <p className="pad muted">{t('CHECK 제약이 없어요. 조건을 적어 두면 맞지 않는 값은 저장되지 않아요.')}</p> : (
-            <table className="info-table design-table checks">
+            <table className="info-table design-table check-table">
               <thead>
                 <tr>
                   <th>{t('이름')}</th>
