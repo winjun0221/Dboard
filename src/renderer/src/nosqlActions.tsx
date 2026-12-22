@@ -1,11 +1,15 @@
-// Redis keys and MongoDB collections as a whole: make, rename, empty, delete, expire
-import type { ConnectionInfo, NosqlAction, TableRef } from '../../shared/types'
+// Redis keys and MongoDB collections as a whole: make, rename, empty, delete, expire, files
+import { dialectOf, type ConnectionInfo, type NosqlAction, type SortKey, type TableRef } from '../../shared/types'
 import { api, errorText, useRefreshConn } from './api'
+import { saveTaskFlow } from './components/TasksPanel'
 import { DdlDialog } from './dialogs/DdlDialog'
+import { ExportDialog } from './dialogs/ExportDialog'
 import { ExpiryDialog, NewKeyDialog } from './dialogs/NosqlDialogs'
+import { KeysExportDialog, NosqlImportDialog } from './dialogs/NosqlFileDialogs'
 import { RenameDialog } from './dialogs/RenameDialog'
 import { useWs } from './ws'
 import { useUi } from './ui'
+import { fmtNum } from './format'
 import { t } from './i18n'
 
 export function useNosqlActions() {
@@ -61,7 +65,67 @@ export function useNosqlActions() {
     ws.openTable(c.id, ref, 'table', 'data')
   }
 
+  const exportData = async (c: ConnectionInfo, ref: TableRef, q: { filter: string; order: SortKey[] } = { filter: '', order: [] }) => {
+    if (!(await ws.ensureConnected(c.id))) return
+    const name = t('{name} 내보내기', { name: ref.table })
+    ui.open((close) => (
+      <ExportDialog title={name} rows={null} table={ref.table} dialect={dialectOf(c.driver)} onClose={close}
+        onSubmit={async (o) => {
+          try {
+            const r = await api.exportTableCsv(c.id, ref, q.filter, q.order, o)
+            if (r) ui.notify(t('{n}행을 저장했어요: {path}', { n: fmtNum(r.rows), path: r.path }), 'success')
+            close()
+          } catch (e) {
+            ui.notify(errorText(e), 'error')
+          }
+        }}
+        onSaveTask={(options) => {
+          close()
+          const draft = { kind: 'export' as const, export: { connId: c.id, ref, ...q, options, file: '' } }
+          void saveTaskFlow(ui, draft, name, { ext: options.format, set: (file) => ({ ...draft, export: { ...draft.export, file } }) })
+        }}
+      />
+    ))
+  }
+
+  const exportKeys = async (c: ConnectionInfo, db: string) => {
+    if (!(await ws.ensureConnected(c.id))) return
+    ui.open((close) => (
+      <KeysExportDialog db={db} onClose={close}
+        onSubmit={async (pattern) => {
+          try {
+            const r = await api.exportKeys(c.id, db, pattern)
+            if (r) ui.notify(t('키 {n}개를 썼어요: {file}', { n: fmtNum(r.rows), file: r.path }) + (r.skipped ? ' · ' + t('글로 옮길 수 없는 종류 {n}개는 뺐어요', { n: fmtNum(r.skipped) }) : ''), 'success')
+            close()
+          } catch (e) {
+            ui.notify(errorText(e), 'error')
+          }
+        }}
+        onSaveTask={(pattern) => {
+          close()
+          const draft = { kind: 'keys' as const, keys: { connId: c.id, db, pattern, file: '' } }
+          void saveTaskFlow(ui, draft, t('{name} 내보내기', { name: `${c.name} ${db}` }), { ext: 'json', set: (file) => ({ ...draft, keys: { ...draft.keys, file } }) })
+        }}
+      />
+    ))
+  }
+
+  /** table '' = a new MongoDB collection; Redis loads into the whole DB */
+  const importFile = async (c: ConnectionInfo, db: string, table = '') => {
+    if (!(await ws.ensureConnected(c.id))) return
+    ui.open((close) => (
+      <NosqlImportDialog conn={c} target={{ db, schema: '', table }} onClose={close} onDone={(ref, ok) => {
+        refresh(c.id)
+        for (const tb of ws.tabs) if (tb.kind === 'table' && tb.connId === c.id && tb.ref.db === db && (c.driver === 'redis' || tb.ref.table === ref.table)) ws.updateTab(tb.id, { filterSeq: Date.now() })
+        if (ok && c.driver === 'mongodb') ws.openTable(c.id, ref, 'table', 'data')
+      }} />
+    ))
+  }
+
   return {
+    exportData,
+    exportKeys,
+    importFile,
     create: (c: ConnectionInfo, db: string) => ui.open((close) => c.driver === 'redis'
       ? <NewKeyDialog production={c.production === true} onClose={close} onSubmit={(name, a) => make(c, { db, schema: '', table: name }, a, close)} />
       : <RenameDialog title={t('새 컬렉션')} current="" label={t('이름')} submitLabel={t('만들기')} onClose={close} onSubmit={(name) => void make(c, { db, schema: '', table: name }, { kind: 'create' }, close)} />),

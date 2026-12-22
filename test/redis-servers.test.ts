@@ -1,8 +1,12 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Manager } from '../src/main/conn'
+import { importNosql, previewNosql } from '../src/main/nosqlfile'
 import * as ops from '../src/main/ops'
 import { isReadOnlyQuery, splitSql } from '../src/shared/sql'
-import type { Cell, NosqlAction, NosqlChange } from '../src/shared/types'
+import type { Cell, CsvReadOptions, ExportFormat, NosqlAction, NosqlChange, NosqlImport } from '../src/shared/types'
 import { config, memoryKeys, resolved } from './exercise'
 
 const ON = process.env.DBOARD_TEST_DBS === '1'
@@ -195,6 +199,84 @@ describe.skipIf(!ON)('Redis (server)', () => {
     expect(await type('n:list2')).toBe('none')
     await expect(act('n:list2', { kind: 'drop' })).rejects.toThrow(/n:list2/)
   })
+
+  it('writes keys to files and reads them back', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dboard-redis-'))
+    const read: CsvReadOptions = { delimiter: 'auto', header: true, encoding: 'auto', sheet: 0 }
+    const live = m.get('r')
+    const place = (db: string, table = '') => ({ db, schema: '', table })
+    const o = (p: Partial<NosqlImport> = {}): NosqlImport => ({ read, same: 'skip', skipEmpty: true, fields: [], keys: { as: 'hash', key: 0, value: 1, prefix: '' }, ...p })
+    const keys = async (pattern: string, name: string) => {
+      const file = path.join(dir, name)
+      return { file, ...(await live.mod.nosql!.exportKeys!(await live.metaSession('db5'), pattern, file)) }
+    }
+    const one = async (cmd: string, db = 'db6') => (await run(cmd, db))[0].rows
+    try {
+      await run('FLUSHDB', 'db6')
+      for (const c of ['SET f:s "안녕 \\"x\\""', 'SET f:empty ""', 'SET f:bin "\\x00\\xff"', 'SET "f:\\xff" b', 'HSET f:h a 1 "\\xfe" 2 "한 글" 3', 'RPUSH f:l b a b', 'SADD f:set x y', 'ZADD f:z 1.5 m -inf n', 'XADD f:x 1-1 k v k w', 'XADD f:x 2-0 k z', 'EXPIRE f:s 500']) await run(c)
+      await run(`RPUSH f:big ${Array.from({ length: 12_345 }, (_, i) => i).join(' ')}`)
+      await run(`HSET f:bigh ${Array.from({ length: 6000 }, (_, i) => `k${i} v${i}`).join(' ')}`)
+      const a = await keys('f:*', 'a.json')
+      expect([a.rows, a.skipped]).toEqual([11, 0])
+      const pv = await previewNosql(live, place('db6'), a.file, read)
+      expect([pv.shape, pv.total]).toEqual(['keys', 11])
+      expect(await importNosql(live, place('db6'), a.file, o())).toEqual({ done: 11, skipped: 0 })
+      for (const c of ['GET f:s', 'GET f:bin', 'GET f:empty', 'GET "f:\\xff"', 'LRANGE f:l 0 -1', 'LRANGE f:big 0 -1', 'ZRANGE f:z 0 -1 WITHSCORES', 'XRANGE f:x - +', 'HGET f:h "\\xfe"', 'HGET f:bigh k5999', 'HLEN f:bigh', 'SCARD f:set', 'TYPE f:x']) expect(await one(c), c).toEqual(await one(c, 'db5'))
+      expect(Number((await one('TTL f:s'))[0][0])).toBeGreaterThan(490)
+      expect(await one('TTL f:l')).toEqual([[-1]])
+
+      // Keys that are there: skip, stop, replace (nothing of the old value stays)
+      await run('RPUSH f:l extra', 'db6')
+      await run('DEL f:set', 'db6')
+      expect(await importNosql(live, place('db6'), a.file, o())).toEqual({ done: 1, skipped: 10 })
+      expect(await one('LLEN f:l')).toEqual([[4]])
+      await expect(importNosql(live, place('db6'), a.file, o({ same: 'stop' }))).rejects.toThrow('이미 있는 키예요')
+      expect(await importNosql(live, place('db6'), a.file, o({ same: 'replace' }))).toEqual({ done: 11, skipped: 0 })
+      expect(await one('LLEN f:l')).toEqual([[3]])
+
+      // One key as a table
+      const save = async (key: string, format: ExportFormat) => {
+        const file = path.join(dir, `k.${format}`)
+        const rows = await ops.exportTable(live, place('db5', key), '', [], file, { format, table: key, dialect: 'redis', delimiter: ',', header: true, bom: false, nullText: '' })
+        return { rows, text: format === 'xlsx' ? '' : fs.readFileSync(file, 'utf8') }
+      }
+      expect((await save('f:big', 'csv')).rows).toBe(12_345)
+      const z = await save('f:z', 'json')
+      expect([z.rows, JSON.parse(z.text).length]).toEqual([2, 2])
+      expect((await save('f:l', 'csv')).text.trim().split(/\r?\n/).slice(1)).toEqual(['0,b', '1,a', '2,b'])
+      expect((await save('f:h', 'xlsx')).rows).toBe(3)
+      await expect(save('f:none', 'csv')).rejects.toThrow('f:none')
+
+      // Table files: a hash or a string per row
+      const csv = path.join(dir, 'users.csv')
+      fs.writeFileSync(csv, 'id,name,city\n1,김철수,\n2,이영희,부산\n')
+      const rows = await previewNosql(live, place('db6'), csv, read)
+      expect([rows.shape, rows.total, rows.headers]).toEqual(['rows', 2, ['id', 'name', 'city']])
+      const fields = ['id', 'name', 'city'].map((name) => ({ name, kind: 'string' }))
+      expect(await importNosql(live, place('db6'), csv, o({ fields, keys: { as: 'hash', key: 0, value: 1, prefix: 'u:' } }))).toEqual({ done: 2, skipped: 0 })
+      expect(await one('HKEYS u:1')).toHaveLength(2)
+      expect(await one('HGET u:2 city')).toEqual([['부산']])
+      expect(await importNosql(live, place('db6'), csv, o({ fields, keys: { as: 'string', key: 0, value: 1, prefix: 'n:' } }))).toEqual({ done: 2, skipped: 0 })
+      expect(await one('GET n:2')).toEqual([['이영희']])
+
+      // The same key twice in a file
+      fs.writeFileSync(csv, 'id,name\n1,a\n2,b\n1,c\n')
+      const twice = (same: NosqlImport['same']) => importNosql(live, place('db6'), csv, o({ same, fields, keys: { as: 'string', key: 0, value: 1, prefix: 't:' } }))
+      await expect(twice('stop')).rejects.toThrow(/2개를 넣은 뒤.*\nt:1/)
+      expect(await one('GET t:1')).toEqual([['a']])
+      await run('DEL t:1 t:2', 'db6')
+      expect(await twice('skip')).toEqual({ done: 2, skipped: 1 })
+      expect(await twice('replace')).toEqual({ done: 3, skipped: 0 })
+      expect(await one('GET t:1')).toEqual([['c']])
+
+      // The tree connection stays in its own DB afterwards
+      expect((await live.mod.objects(await live.metaSession('db5'), 'db5', '', { showSystem: false })).some((x) => x.name === 'user:1')).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+      await run('FLUSHDB', 'db6')
+      await run('DEL f:s f:empty f:bin "f:\\xff" f:h f:l f:set f:z f:x f:big f:bigh')
+    }
+  }, 60_000)
 
   it('knows which commands only read', () => {
     expect(isReadOnlyQuery('GET a', 'redis')).toBe(true)

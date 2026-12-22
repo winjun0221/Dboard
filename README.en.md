@@ -27,8 +27,8 @@ No Java or database client (such as Oracle Instant Client) is needed. Only DuckD
 | ClickHouse | over the HTTP port (8123, 8443 for HTTPS). It has no transactions or foreign keys, so rows can't be edited in the table view (import and SQL work) |
 | DuckDB | a single file (`.duckdb`). The engine is downloaded on the first connection (official npm package, checksum verified) |
 | Firebird | Firebird 3.0 or later servers (connect by database file path or alias, no client library needed — embedded mode without a server isn't supported) |
-| Redis | Redis-compatible servers such as Valkey. Keys appear as tables by type (string, hash, list, set, sorted set, stream), and the editor takes commands like redis-cli. Edit values and expiry, add or delete elements, create, rename and delete keys |
-| MongoDB | connects directly to a single server. Collection documents appear as tables (with a find filter), and the editor takes mongosh-style `db.collection.find({ … })`. Edit cells (keeping the value's type), add, edit, duplicate and delete documents, create, rename, empty and drop collections |
+| Redis | Redis-compatible servers such as Valkey. Keys appear as tables by type (string, hash, list, set, sorted set, stream), and the editor takes commands like redis-cli. Edit values and expiry, add or delete elements, create, rename and delete keys, **export keys to a file and load them again** (with types and expiry; CSV and Excel rows become hashes) |
+| MongoDB | connects directly to a single server. Collection documents appear as tables (with a find filter), and the editor takes mongosh-style `db.collection.find({ … })`. Edit cells (keeping the value's type), add, edit, duplicate and delete documents, create, rename, empty and drop collections, **export and import JSON, CSV and Excel** (JSON keeps every value's type) |
 | CSV · Excel files | **Files as a database**: CSV, TSV, Parquet, JSON and Excel (xlsx) files in a folder (or a single file) appear as tables (views). Query and join them with SQL and transfer them to another database (with the DuckDB engine; files are never changed) |
 
 ## Features

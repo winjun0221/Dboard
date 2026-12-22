@@ -63,7 +63,8 @@ export function FormatOptions({ value: o, onChange: set }: Part) {
       {(o.format === 'csv' || o.format === 'xlsx') && <Check checked={o.header} onChange={(v) => set({ header: v })}>{t('첫 줄에 열 이름')}</Check>}
       {o.format === 'csv' && <Check checked={o.bom} onChange={(v) => set({ bom: v })}>{t('엑셀에서 한글이 안 깨지게 (UTF-8 BOM)')}</Check>}
       {o.format === 'xlsx' && <p className="muted small">{t('숫자는 숫자로, 나머지는 글자로 들어가요. 한 시트에 104만 행까지예요.')}</p>}
-      {o.format === 'json' && <p className="muted small">{t('행마다 {열: 값} 객체가 든 배열이에요. 바이너리는 0x… 글자로 들어가요.')}</p>}
+      {o.format === 'json' && o.dialect === 'mongodb' && <p className="muted small">{t('문서를 그대로 한 줄에 하나씩 담은 배열이에요 (Extended JSON). 값의 종류까지 남아서 그대로 다시 가져올 수 있어요.')}</p>}
+      {o.format === 'json' && o.dialect !== 'mongodb' && <p className="muted small">{t('행마다 {열: 값} 객체가 든 배열이에요. 바이너리는 0x… 글자로 들어가요.')}</p>}
     </>
   )
 }

@@ -498,6 +498,43 @@ export interface ImportOptions extends CsvReadOptions {
   emptyAsNull: boolean
 }
 
+/** A file to load into MongoDB or Redis */
+export interface NosqlFile {
+  name: string
+  format: 'csv' | 'xlsx' | 'json'
+  /** docs = documents as they are, keys = written by "export keys", rows = a table */
+  shape: 'docs' | 'keys' | 'rows'
+  total: number
+  /** The first documents or keys */
+  sample: string[]
+  sheets?: string[]
+  encoding: CsvEncoding
+  delimiter: CsvDelimiter
+  headers: string[]
+  /** MongoDB: suggested type per column */
+  kinds: string[]
+  rows: string[][]
+}
+
+/** What to do with an _id or key that is already there */
+export type SameKey = 'stop' | 'skip' | 'replace'
+/** Field per file column, null = leave out */
+export type NosqlFields = ({ name: string; kind: string } | null)[]
+
+export interface NosqlImport {
+  read: CsvReadOptions
+  same: SameKey
+  skipEmpty: boolean
+  fields: NosqlFields
+  /** Redis, table files: key and value columns by position */
+  keys: { as: 'hash' | 'string'; key: number; value: number; prefix: string }
+}
+
+export interface NosqlLoaded {
+  done: number
+  skipped: number
+}
+
 export interface ExportResult {
   path: string
   rows: number
@@ -681,8 +718,8 @@ export interface DataCompareApply {
   delete: boolean
 }
 
-export type TaskKind = 'export' | 'dump' | 'transfer' | 'compare' | 'sql'
-export const TASK_KINDS: readonly TaskKind[] = ['export', 'dump', 'transfer', 'compare', 'sql']
+export type TaskKind = 'export' | 'dump' | 'transfer' | 'compare' | 'sql' | 'keys'
+export const TASK_KINDS: readonly TaskKind[] = ['export', 'dump', 'transfer', 'compare', 'sql', 'keys']
 
 export interface TaskRun {
   at: number
@@ -707,6 +744,8 @@ export interface SavedTask {
   transfer?: { srcConn: string; srcDb: string; srcSchema: string; dstConn: string; dstDb: string; dstSchema: string; tables: string[]; options: TransferOptions }
   compare?: { srcConn: string; src: TableRef; dstConn: string; dst: TableRef; key: string[]; apply: DataCompareApply }
   sql?: SqlTask
+  /** Redis keys matching a pattern ('' = all) to one JSON file */
+  keys?: { connId: string; db: string; pattern: string; file: string }
 }
 
 export interface SqlTask {
@@ -721,7 +760,7 @@ export interface SqlTask {
 }
 
 export function taskConns(x: SavedTask): string[] {
-  const ids = x.export ? [x.export.connId] : x.dump ? [x.dump.connId] : x.transfer ? [x.transfer.srcConn, x.transfer.dstConn] : x.compare ? [x.compare.srcConn, x.compare.dstConn] : x.sql ? [x.sql.connId] : []
+  const ids = x.export ? [x.export.connId] : x.dump ? [x.dump.connId] : x.transfer ? [x.transfer.srcConn, x.transfer.dstConn] : x.compare ? [x.compare.srcConn, x.compare.dstConn] : x.sql ? [x.sql.connId] : x.keys ? [x.keys.connId] : []
   return [...new Set(ids)]
 }
 
@@ -961,6 +1000,11 @@ export interface Api {
   /** Show the file in Windows Explorer (null = open the scripts folder) */
   revealScript(path: string | null): Promise<void>
   importCsv(connId: string, ref: TableRef, path: string, o: ImportOptions): Promise<number>
+  /** ref.table may be empty (a new collection, Redis) */
+  nosqlFile(connId: string, ref: TableRef, path: string, o: CsvReadOptions): Promise<NosqlFile>
+  nosqlImport(connId: string, ref: TableRef, path: string, o: NosqlImport): Promise<NosqlLoaded>
+  /** Redis: keys matching a pattern to one JSON file; skipped = kinds that can't be written */
+  exportKeys(connId: string, db: string, pattern: string): Promise<(ExportResult & { skipped: number }) | null>
 
   settings(): Promise<AppSettings>
   saveSettings(s: AppSettings): Promise<AppSettings>
@@ -986,7 +1030,7 @@ export const API_METHODS = [
   'databases', 'schemas', 'objects', 'columns', 'indexes', 'ddl', 'completion', 'extraObjects', 'objectSource', 'serverSessions', 'killSession', 'lockWaits', 'erModel', 'saveImage', 'saveDoc', 'searchNames', 'searchData', 'serverStats', 'users', 'userGrants', 'runUserAction', 'compareSchemas', 'transferData', 'tableDesign', 'runDdl', 'runMaintenance', 'fakeData', 'listTasks', 'saveTask', 'deleteTask', 'dashboards', 'saveDashboard', 'deleteDashboard', 'dashQuery', 'taskBackground', 'runTask', 'pickTaskFile', 'compareData', 'applyDataCompare', 'dataCompareSql', 'saveDataCompareSql', 'dropDataCompare',
   'runSql', 'resultSource', 'applyResultEdits', 'checkSql', 'cancelSql', 'commitTx', 'rollbackTx', 'explain', 'foreignKeys', 'schemaForeignKeys', 'partitions', 'tablespaces', 'cellValue', 'saveCellValue', 'closeSession', 'history', 'clearHistory',
   'tableData', 'countRows', 'applyChanges', 'nosqlChange', 'nosqlAction', 'nosqlDoc', 'nosqlValue', 'nosqlSaveDoc',
-  'saveCsv', 'exportQueryCsv', 'exportTableCsv', 'pickCsv', 'previewCsv', 'importCsv', 'exportDump', 'pickSqlFile', 'runSqlFile',
+  'saveCsv', 'exportQueryCsv', 'exportTableCsv', 'pickCsv', 'previewCsv', 'importCsv', 'nosqlFile', 'nosqlImport', 'exportKeys', 'exportDump', 'pickSqlFile', 'runSqlFile',
   'openSqlFile', 'readSqlFile', 'saveSqlFile', 'listScripts', 'forgetScript', 'revealScript',
   'settings', 'saveSettings', 'appInfo', 'lockState', 'unlock', 'lockNow', 'setMasterPassword', 'disableMaster', 'resetMaster', 'copyText', 'updateStatus', 'checkForUpdates', 'installUpdate', 'openUrl',
 ] as const satisfies readonly (keyof Api)[]

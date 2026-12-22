@@ -8,7 +8,7 @@ import { t } from '../../shared/i18n'
 import { firstKeyword, mask } from '../../shared/sql'
 import type {
   DbUser, LockWait, TablePartitions, TablespaceInfo,
-  Cell, ColumnInfo, ConnectionConfig, DatabaseList, DataQuery, DbObject, DesignForeignKey, DesignIndex, Dialect, ExtraKind, ExtraObject, FkAction, SearchHit, ServerSession, ServerStats, ForeignKeyInfo, SchemaForeignKey, IndexInfo, NosqlAction, NosqlChange, NosqlDoc, NosqlDone, NosqlPage, ObjectKind, ResultColumn, StatementResult, TableDesign, TableRef,
+  Cell, ColumnInfo, ConnectionConfig, CsvWriteOptions, DatabaseList, DataQuery, DbObject, DesignForeignKey, DesignIndex, Dialect, ExtraKind, ExtraObject, FkAction, SearchHit, ServerSession, ServerStats, ForeignKeyInfo, SchemaForeignKey, IndexInfo, NosqlAction, NosqlChange, NosqlDoc, NosqlDone, NosqlPage, ObjectKind, ResultColumn, SortKey, StatementResult, TableDesign, TableRef,
 } from '../../shared/types'
 
 /** Transaction statements written by the user; passed through unwrapped in manual commit mode */
@@ -454,6 +454,10 @@ export interface DriverModule {
     count(s: Session, ref: TableRef, filter: string): Promise<number>
     change(s: Session, ref: TableRef, changes: NosqlChange[], dry: boolean): Promise<NosqlDone>
     action(s: Session, ref: TableRef, action: NosqlAction, dry: boolean): Promise<string[]>
+    /** Returns the number of rows written */
+    export(s: Session, ref: TableRef, filter: string, order: SortKey[], file: string, o: CsvWriteOptions): Promise<number>
+    /** Redis only: many keys in one file that can be loaded again */
+    exportKeys?(s: Session, pattern: string, file: string, cancelled?: () => boolean): Promise<{ rows: number; skipped: number }>
     /** Document DBs only */
     doc?: {
       read(s: Session, ref: TableRef, id: string): Promise<NosqlDoc>

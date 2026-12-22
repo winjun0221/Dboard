@@ -568,6 +568,7 @@ body.resizing-row, body.resizing-row * { cursor: row-resize !important; user-sel
 .tpl-row textarea { width: 100%; resize: vertical; font-size: 12.5px; }
 .two.fit { grid-template-columns: minmax(0, 1fr) auto; }
 .three { display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 12px; align-items: end; }
+.three.top { align-items: start; }
 .checks { display: grid; gap: 6px; padding-bottom: 4px; }
 .row-input { display: flex; gap: 6px; align-items: center; }
 .row-input input { flex: 1; }
@@ -602,6 +603,8 @@ fieldset.plain:disabled { opacity: 0.55; }
 .import-map td select { width: 100%; }
 .import-map tr.skip td:first-child { color: var(--muted); text-decoration: line-through; }
 .import-map p { padding: 8px 10px; margin: 0; }
+.import-map td input:not([type=checkbox]) { width: 100%; }
+.nosql-sample { margin: 0; padding: 6px 10px; list-style: none; font-size: 12px; line-height: 1.8; }
 .about { display: grid; gap: 14px; }
 .about-head { display: flex; gap: 12px; align-items: center; }
 .about-head p { margin: 2px 0 0; }
@@ -721,6 +724,7 @@ select.cell-input { padding: 0 2px; }
 .sessions-dialog .dialog-body { display: flex; flex-direction: column; gap: 8px; }
 .sessions-bar { padding: 0; gap: 12px; height: auto; }
 .filter-box.small { flex: 0 1 260px; min-width: 180px; }
+.filter-box.find { flex-basis: 170px; min-width: 160px; }
 .sessions-list { max-height: 58vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
 .sessions-list td { vertical-align: middle; }
 .sessions-list .nowrap { white-space: nowrap; }

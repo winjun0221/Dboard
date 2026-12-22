@@ -3,11 +3,12 @@
 import path from 'node:path'
 import { t } from '../shared/i18n'
 import { GEN_KINDS, type ColumnGen, type FakeSpec } from '../shared/fakedata'
+import { IMPORT_KINDS } from '../shared/nosql'
 import type { TaskSchedule } from '../shared/schedule'
 import { GRID_COLS, MAX_TILES, TILE_KINDS, TILE_MAX_H, TILE_MIN, type Dashboard } from '../shared/dashboard'
 import {
   CSV_DELIMITERS, DRIVER_KINDS, EXPORT_FORMATS, type Cell, type ConnectionConfig, type CsvReadOptions, type CsvWriteOptions, type DataQuery, type ImportOptions,
-  type DumpObject, type DumpOptions, type NosqlAction, type NosqlChange, type NosqlValue, REDIS_NEW_TYPES, type ResultChanges, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type CodeTemplate, MAX_TEMPLATE_SQL, MAX_TEMPLATES, TEMPLATE_NAME, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS, MSSQL_AUTHS } from '../shared/types'
+  type DumpObject, type DumpOptions, type NosqlAction, type NosqlChange, type NosqlImport, type NosqlValue, REDIS_NEW_TYPES, type ResultChanges, type RowChange, type SavedTask, type SecretsInput, TASK_KINDS, type SortKey, type TableRef, type CodeTemplate, MAX_TEMPLATE_SQL, MAX_TEMPLATES, TEMPLATE_NAME, type UserAction, isFileDriver, isSecretName, MAX_SSH_JUMPS, MSSQL_AUTHS } from '../shared/types'
 
 export function checkDumpOptions(v: unknown): DumpOptions {
   const o = checkObject(v)
@@ -203,7 +204,7 @@ export function checkCsvWrite(v: unknown): CsvWriteOptions {
   return {
     format: checkOneOf(o.format ?? 'csv', EXPORT_FORMATS),
     table: checkText(o.table ?? '', 512),
-    dialect: checkOneOf(o.dialect ?? 'sqlite', ['sqlite', 'mysql', 'postgres', 'mssql', 'oracle', 'clickhouse', 'duckdb', 'firebird'] as const),
+    dialect: checkOneOf(o.dialect ?? 'sqlite', ['sqlite', 'mysql', 'postgres', 'mssql', 'oracle', 'clickhouse', 'duckdb', 'firebird', 'redis', 'mongodb'] as const),
     delimiter: checkOneOf(o.delimiter ?? ',', CSV_DELIMITERS),
     header: o.header !== false,
     bom: o.bom !== false,
@@ -225,6 +226,29 @@ export function checkImport(v: unknown): ImportOptions {
   const o = checkObject(v)
   if (!Array.isArray(o.mapping) || o.mapping.length > 5000) throw new Error(t('잘못된 요청'))
   return { ...checkCsvRead(o), mapping: o.mapping.map((m) => (m === null ? null : checkName(m) || null)), emptyAsNull: o.emptyAsNull !== false }
+}
+
+export function checkNosqlImport(v: unknown): NosqlImport {
+  const o = checkObject(v)
+  const k = checkObject(o.keys)
+  if (!Array.isArray(o.fields) || o.fields.length > 5000) throw new Error(t('잘못된 요청'))
+  return {
+    read: checkCsvRead(o.read),
+    same: checkOneOf(o.same, ['stop', 'skip', 'replace'] as const),
+    skipEmpty: o.skipEmpty !== false,
+    fields: o.fields.map((x) => {
+      if (x === null) return null
+      const f = checkObject(x)
+      return { name: checkName(f.name), kind: checkOneOf(f.kind, IMPORT_KINDS) }
+    }),
+    keys: { as: checkOneOf(k.as, ['hash', 'string'] as const), key: checkInt(k.key, 0, 5000), value: checkInt(k.value, 0, 5000), prefix: checkText(k.prefix ?? '', 512) },
+  }
+}
+
+/** A place whose table can still be missing */
+export function checkPlace(v: unknown): TableRef {
+  const o = checkObject(v)
+  return { db: checkName(o.db ?? ''), schema: '', table: checkName(o.table ?? '') }
 }
 
 export function checkFakeSpec(v: unknown): FakeSpec {
@@ -308,6 +332,10 @@ export function checkTask(v: unknown): SavedTask {
         result: options && { options, file: checkTaskFile(r!.file, [options.format]) },
       },
     }
+  }
+  if (kind === 'keys') {
+    const e = checkObject(o.keys)
+    return { ...base, keys: { connId: checkId(e.connId), db: checkName(e.db ?? ''), pattern: checkText(e.pattern ?? '', 1000), file: checkTaskFile(e.file, ['json']) } }
   }
   const e = checkObject(o.compare)
   const ap = checkObject(e.apply ?? {})

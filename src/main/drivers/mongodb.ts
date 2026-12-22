@@ -2,10 +2,11 @@
 // Explorer: DB, then collections/views; opening a collection shows a document table (filter is a { ... } object, header click sorts)
 import { BSON, FindCursor, MongoClient, type AggregationCursor, type Collection, type Db, type Document } from 'mongodb'
 import { t } from '../../shared/i18n'
-import type { Cell, ColumnInfo, DataQuery, DbObject, IndexInfo, NosqlPage, ResultColumn, StatementResult, TableRef } from '../../shared/types'
+import type { Cell, ColumnInfo, DataQuery, DbObject, IndexInfo, NosqlPage, ResultColumn, SortKey, StatementResult, TableRef } from '../../shared/types'
 import { elapsed, readSslFiles, Session, tlsServerName, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { changeDocs, collectionAction, docId, EXACT, readDoc, readValue, saveDoc } from './mongo-edit'
 import { parseStatement, parseValue, type Step } from './mongo-shell'
+import { exportCollection } from './mongo-file'
 import { bsonType, docCell } from './mongo-values'
 
 const SYSTEM_DBS = new Set(['admin', 'config', 'local'])
@@ -383,10 +384,12 @@ async function sampleColumns(s: Session, ref: TableRef): Promise<ColumnInfo[]> {
 
 const collOf = (s: Session, ref: TableRef) => M(s).client.db(ref.db).collection(ref.table)
 
+const findFilter = (filter: string) => obj(parseValue(filter), t('찾기 조건'))
+const sortOf = (order: SortKey[]): Document => Object.fromEntries(order.map((k) => [k.column, k.desc ? -1 : 1]))
+
 async function collData(s: Session, ref: TableRef, q: DataQuery) {
-  const sort: Document = {}
-  for (const k of q.order) sort[k.column] = k.desc ? -1 : 1
-  const cur = collOf(s, ref).find(obj(parseValue(q.filter), t('찾기 조건')), EXACT)
+  const sort = sortOf(q.order)
+  const cur = collOf(s, ref).find(findFilter(q.filter), EXACT)
   if (q.order.length) cur.sort(sort)
   const read = await cur.skip(q.offset).limit(q.limit + 1).toArray()
   const docs = read.slice(0, q.limit)
@@ -467,7 +470,8 @@ export const mongodbDriver: DriverModule = {
   },
   nosql: {
     data: collData,
-    count: (s, ref, filter) => collOf(s, ref).countDocuments(obj(parseValue(filter), t('찾기 조건'))),
+    count: (s, ref, filter) => collOf(s, ref).countDocuments(findFilter(filter)),
+    export: (s, ref, filter, order, file, o) => exportCollection(collOf(s, ref), findFilter(filter), sortOf(order), file, o),
     change: (s, ref, changes, dry) => changeDocs(collOf(s, ref), changes, dry),
     action: (s, ref, action, dry) => collectionAction(M(s).client.db(ref.db), ref.table, action, dry),
     doc: {

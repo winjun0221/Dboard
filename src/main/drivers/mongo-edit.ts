@@ -13,7 +13,7 @@ export const EXACT = { promoteValues: false, promoteLongs: false, bsonRegExp: tr
 const MAX_TEXT = 100_000
 const READ_CHUNK = 200
 
-const isPlain = (v: unknown): v is Document => {
+export const isPlain = (v: unknown): v is Document => {
   if (typeof v !== 'object' || v === null) return false
   const p = Object.getPrototypeOf(v) as unknown
   return p === Object.prototype || p === null

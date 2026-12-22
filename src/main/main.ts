@@ -25,7 +25,7 @@ import { forgetEntraLogins, setBrowserOpener, setTokenVault } from './drivers/ms
 import { setSspiBindingPath } from './drivers/sspi'
 import {
   allowFile, checkBool, checkCell, checkChanges, checkResultChanges, checkConfig, checkCsvRead, checkCsvWrite, checkDataQuery, checkDumpObjects, checkDumpOptions, checkId, checkImport, checkInt,
-  checkFakeSpec, checkTask, checkDashboard, checkName, checkNosqlAction, checkNosqlChanges, checkObject, checkOneOf, checkPickedFile, checkRef, checkRowId, checkSecrets, checkSort, checkSql, checkTabKey, checkTemplates, checkText, checkUserAction, validateForConnect,
+  checkFakeSpec, checkTask, checkDashboard, checkName, checkNosqlAction, checkNosqlChanges, checkNosqlImport, checkObject, checkOneOf, checkPickedFile, checkPlace, checkRef, checkRowId, checkSecrets, checkSort, checkSql, checkTabKey, checkTemplates, checkText, checkUserAction, validateForConnect,
 } from './guard'
 import * as dump from './dump'
 import { compareSchemas } from './compare'
@@ -37,6 +37,7 @@ import { userSql } from '../shared/users'
 import { checkStatements, explain } from './explain'
 import { EXTENSIONS } from './export'
 import * as ops from './ops'
+import { importNosql, previewNosql } from './nosqlfile'
 import { replaceFile, runSqlTask } from './sqltask'
 import { applyResultEdits, rerunResult, resultSource } from './resultedit'
 import { Store } from './store'
@@ -1177,6 +1178,30 @@ const handlers: Handlers = {
     return ops.importCsv(manager.get(cid), checkRef(ref), checkPickedFile(file), checkImport(o))
   },
 
+  nosqlFile: async (id, ref, file, o) => {
+    const live = manager.get(checkConnId(id))
+    if (!live.mod.nosql) throw new Error(t('이 DB에서는 쓸 수 없는 기능이에요'))
+    return previewNosql(live, checkPlace(ref), checkPickedFile(file), checkCsvRead(o))
+  },
+  nosqlImport: async (id, ref, file, o) => {
+    const cid = checkConnId(id)
+    checkWritable(cid, t('가져올'))
+    const live = manager.get(cid)
+    if (!live.mod.nosql) throw new Error(t('이 DB에서는 쓸 수 없는 기능이에요'))
+    return importNosql(live, live.mod.dialect === 'mongodb' ? checkRef(ref) : checkPlace(ref), checkPickedFile(file), checkNosqlImport(o))
+  },
+  exportKeys: async (id, db, pattern) => {
+    const live = manager.get(checkConnId(id))
+    const d = checkName(db)
+    const match = checkText(pattern, 1000)
+    const write = live.mod.nosql?.exportKeys
+    if (!write) throw new Error(t('이 DB에서는 쓸 수 없는 기능이에요'))
+    const file = await saveAs(t('키 내보내기'), `${live.config.name}-${d}.json`, EXPORT_FILTERS.json)
+    if (!file) return null
+    const s = await live.metaSession(d)
+    return { path: file, ...(await replaceFile(file, (tmp) => write(s, match, tmp))) }
+  },
+
   settings: async () => readSettings(),
   saveSettings: async (s) => {
     const next = normalizeSettings(s)
@@ -1352,6 +1377,14 @@ async function executeTask(task: SavedTask, key: string): Promise<TaskRun> {
       const parts = r.rows === null ? [t('문장 {n}개를 실행했어요', { n: r.statements })] : [t('{n}행을 썼어요: {file}', { n: r.rows, file })]
       if (r.changed) parts.push(t('{n}행 바뀜', { n: r.changed }))
       message = parts.join(' · ')
+    } else if (task.keys) {
+      const e = task.keys
+      const write = manager.get(e.connId).mod.nosql?.exportKeys
+      if (!write) throw new Error(t('이 DB에서는 쓸 수 없는 기능이에요'))
+      const file = fileOf(e.file)
+      const s = await manager.editorSession(e.connId, key, e.db, '')
+      const r = await replaceFile(file, (tmp) => write(s, e.pattern, tmp, cancelled))
+      message = t('키 {n}개를 썼어요: {file}', { n: r.rows, file }) + (r.skipped ? ' · ' + t('글로 옮길 수 없는 종류 {n}개는 뺐어요', { n: r.skipped }) : '')
     } else if (task.compare) {
       const e = task.compare
       const la = manager.get(e.srcConn)

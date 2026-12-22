@@ -2,7 +2,7 @@
 // Created via "Save as task" in each dialog (saveTaskFlow, SQL: useSqlTask)
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlarmClock, ArrowRightLeft, CircleAlert, CircleCheck, DatabaseBackup, Download, GitCompareArrows, ListChecks, LoaderCircle, PenLine, Play, Plus, Power, Square, SquarePen, SquareTerminal, Trash2, TriangleAlert } from 'lucide-react'
+import { AlarmClock, ArrowRightLeft, CircleAlert, CircleCheck, DatabaseBackup, Download, GitCompareArrows, KeyRound, ListChecks, LoaderCircle, PenLine, Play, Plus, Power, Square, SquarePen, SquareTerminal, Trash2, TriangleAlert } from 'lucide-react'
 import { describeSchedule, nextRun, NO_SCHEDULE, type TaskSchedule } from '../../../shared/schedule'
 import { Dialog } from './Dialog'
 import { dialectOf, taskConns, type SavedTask, type TaskKind } from '../../../shared/types'
@@ -15,8 +15,8 @@ import { ScheduleFields, scheduleOk } from '../dialogs/ScheduleFields'
 import { useSqlTask } from '../dialogs/SqlTaskDialog'
 import { t, tk } from '../i18n'
 
-const ICON = { export: Download, dump: DatabaseBackup, transfer: ArrowRightLeft, compare: GitCompareArrows, sql: SquareTerminal }
-const KIND: Record<TaskKind, string> = { export: tk('내보내기'), dump: tk('SQL 덤프'), transfer: tk('데이터 옮기기'), compare: tk('데이터 비교'), sql: tk('SQL 실행') }
+const ICON = { export: Download, dump: DatabaseBackup, transfer: ArrowRightLeft, compare: GitCompareArrows, sql: SquareTerminal, keys: KeyRound }
+const KIND: Record<TaskKind, string> = { export: tk('내보내기'), dump: tk('SQL 덤프'), transfer: tk('데이터 옮기기'), compare: tk('데이터 비교'), sql: tk('SQL 실행'), keys: tk('키 내보내기') }
 
 export async function saveTaskFlow(ui: Ui, draft: Omit<SavedTask, 'id' | 'name'>, defaultName: string, file?: { ext: string; set: (path: string) => Omit<SavedTask, 'id' | 'name'> }): Promise<void> {
   const name = await new Promise<string | null>((resolve) => {
@@ -118,6 +118,7 @@ export function TasksPanel() {
     if (x.transfer) return `${c(x.transfer.srcConn)} → ${c(x.transfer.dstConn)} · ${t('표 {n}개', { n: x.transfer.tables.length })}`
     if (x.compare) return `${c(x.compare.srcConn)}.${x.compare.src.table} ↔ ${c(x.compare.dstConn)}.${x.compare.dst.table}`
     if (x.sql) return `${c(x.sql.connId)} · ${x.sql.sql.replace(/\s+/g, ' ').slice(0, 80)}${x.sql.result ? ` → ${x.sql.result.options.format.toUpperCase()}` : ''}`
+    if (x.keys) return `${c(x.keys.connId)} · ${x.keys.db} · ${x.keys.pattern || '*'} → JSON`
     return ''
   }
 

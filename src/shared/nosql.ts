@@ -4,6 +4,9 @@ import type { Dialect } from './types'
 
 export const isNosql = (d: Dialect): d is 'redis' | 'mongodb' => d === 'redis' || d === 'mongodb'
 
+/** BSON types a column of a table file can become; json = nested documents and arrays */
+export const IMPORT_KINDS = ['string', 'int', 'long', 'double', 'decimal', 'bool', 'date', 'objectId', 'uuid', 'json'] as const
+
 export interface NosqlStmt {
   from: number
   to: number

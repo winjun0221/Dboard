@@ -118,13 +118,14 @@ export function exportSql(s: Session, sql: string, file: string, o: CsvWriteOpti
 
 export async function exportTable(live: Live, ref: TableRef, filter: string, order: SortKey[], file: string, o: CsvWriteOptions): Promise<number> {
   const s = await live.metaSession(ref.db)
+  if (live.mod.nosql) return live.mod.nosql.export(s, ref, filter, order, file, o)
   return exportSql(s, selectAll(live.mod.dialect, ref, filter, order), file, o)
 }
 
-const MAX_CSV = 512 * 1024 * 1024
+export const MAX_CSV = 512 * 1024 * 1024
 
 /** Reads the import file by extension: Excel (xlsx), JSON or CSV */
-function readCsv(file: string, o: CsvReadOptions) {
+export function readTable(file: string, o: CsvReadOptions) {
   const size = fs.statSync(file).size
   if (size > MAX_CSV) throw new Error(t('CSV 파일이 너무 커요 (512MB까지)'))
   const ext = path.extname(file).toLowerCase()
@@ -144,13 +145,13 @@ function readCsv(file: string, o: CsvReadOptions) {
 }
 
 export function previewCsv(file: string, o: CsvReadOptions, name: string): CsvPreview {
-  const r = readCsv(file, o)
+  const r = readTable(file, o)
   r.rows = r.rows.filter((row) => row.some((v) => v !== ''))
   return { format: r.format, ...(r.sheets ? { sheets: r.sheets } : {}), path: file, name, encoding: r.encoding, delimiter: r.delimiter, headers: r.headers, rows: r.rows.slice(0, 50), total: r.rows.length }
 }
 
 export async function importCsv(live: Live, ref: TableRef, file: string, o: ImportOptions): Promise<number> {
-  const r = readCsv(file, o)
+  const r = readTable(file, o)
   const picks = o.mapping.map((col, i) => ({ col, i })).filter((m): m is { col: string; i: number } => !!m.col)
   if (picks.length === 0) throw new Error(t('넣을 열을 하나 이상 골라 주세요'))
   const seen = new Set<string>()

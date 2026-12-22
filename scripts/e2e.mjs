@@ -1847,6 +1847,69 @@ async function nosqlEditing(win, c, dv) {
   check(`${tag} deleted collection leaves the tree`, await until(async () => (await made.count()) === 0 && (await win.locator('.tab', { hasText: 'e2e_new' }).count()) === 0, 10000), await toast())
 }
 
+/** MongoDB: a collection to JSON and into a new one, CSV rows as documents. Redis: keys to a file and back, CSV rows as hashes */
+async function nosqlFiles(win, c, dv) {
+  const tag = `[${c.kind}]`
+  const dlg = win.locator('.dialog')
+  const toast = () => win.locator('.toast').last().innerText().catch(() => '')
+  const db = win.locator('.tree-row[data-key^="d:"]', { hasText: c.tree }).last()
+  const key = (name) => win.locator(`.tree-row[data-key^="t:"][data-key$=":${name}"]`)
+  const file = path.join(out, `${c.name}-files.json`)
+  const csv = path.join(out, `${c.name}-files.csv`)
+  const submit = async () => {
+    await dlg.last().locator('button[type=submit]').click()
+    await until(async () => (await dlg.count()) === 0, 15000)
+  }
+  await nextDialog('save', file)
+  if (c.kind === 'Redis') {
+    await menu2(win, db, '키 내보내기 (JSON)…')
+    await dlg.locator('input').fill('e2e:*')
+    await submit()
+    const keys = JSON.parse(fs.readFileSync(file, 'utf8'))
+    check(`${tag} keys go to a file`, keys.length === 2 && keys.find((x) => x.key === 'e2e:user').value.name === '김철수' && keys.find((x) => x.key === 'e2e:user').ttl > 7000, JSON.stringify(keys))
+    await menu2(win, key('e2e:queue'), '지우기…')
+    await submit()
+    await until(async () => (await key('e2e:queue').count()) === 0, 10000)
+    await nextDialog('open', file)
+    await menu2(win, db, '키 가져오기 (JSON·CSV·엑셀)…')
+    await dlg.locator('.nosql-sample li').first().waitFor()
+    await shot(win, '29-redis-import.png')
+    await submit()
+    check(`${tag} missing key comes back, the other is skipped`, await until(async () => (await key('e2e:queue').count()) === 1 && /1.*1/s.test(await toast()), 10000), await toast())
+    fs.writeFileSync(csv, 'id,name,city\n7,박민수,서울\n8,최지우,\n')
+    await nextDialog('open', csv)
+    await menu2(win, db, '키 가져오기 (JSON·CSV·엑셀)…')
+    await dlg.locator('.field', { hasText: '키 앞에 붙일 글' }).locator('input').fill('e2e:row:')
+    await shot(win, '29-redis-import-csv.png')
+    await submit()
+    check(`${tag} CSV rows become hashes`, await until(async () => (await key('e2e:row:7').count()) === 1 && (await key('e2e:row:8').count()) === 1, 10000), await toast())
+    return
+  }
+  await dv.locator('.toolbar button', { hasText: '내보내기' }).click()
+  await dlg.locator('.seg button', { hasText: 'JSON' }).click()
+  await submit()
+  const docs = JSON.parse(fs.readFileSync(file, 'utf8'))
+  check(`${tag} collection goes to JSON with its types`, docs.length === 2 && docs.every((x) => x._id.$oid) && docs.some((x) => x.age?.$numberDouble === '40.0') && docs.some((x) => x.age === 32), JSON.stringify(docs))
+  await nextDialog('open', file)
+  await menu2(win, db, '파일에서 새 컬렉션 만들기…')
+  await dlg.locator('.nosql-sample li').first().waitFor()
+  await dlg.locator('.field', { hasText: '컬렉션 이름' }).locator('input').fill('e2e_copy')
+  await shot(win, '29-mongo-import.png')
+  await submit()
+  const copy = win.locator('.tab-pane:visible .data-view')
+  check(`${tag} new collection from the file opens`, await until(async () => (await win.locator('.tab.on', { hasText: 'e2e_copy' }).count()) === 1 && (await copy.locator('.g-row').count()) === 2, 15000), await toast())
+  fs.writeFileSync(csv, 'name,age,phone,address.city\n최지우,41,01012345678,부산\n정하나,29,0212345678,\n')
+  await nextDialog('open', csv)
+  await copy.locator('.toolbar button', { hasText: '가져오기' }).click()
+  await dlg.locator('.import-map tbody tr').first().waitFor()
+  const kinds = await dlg.locator('.import-map tbody select').evaluateAll((l) => l.map((x) => x.value))
+  check(`${tag} types are suggested for the columns`, kinds.join() === 'string,int,string,string' || kinds.join() === 'string,double,string,string', kinds.join())
+  await shot(win, '29-mongo-import-csv.png')
+  await submit()
+  check(`${tag} CSV rows become documents`, await until(async () => (await copy.locator('.g-row').count()) === 4 && (await copy.locator('.g-row', { hasText: '최지우' }).innerText()).includes('{"city":"부산"}'), 15000), await toast())
+  await closeTab(win)
+}
+
 async function servers(win, submit) {
   const conns = [
     { part: 'sql', kind: 'MySQL', name: 'my8', host: '127.0.0.1', port: '33061', user: 'root', pw: 'dboard_test', db: 'dboard_test' },
@@ -1991,8 +2054,9 @@ async function servers(win, submit) {
       await win.locator(`.tree-row[data-key^="t:"][data-key$=":${c.key}"]`).first().dblclick()
       const dv = win.locator('.tab-pane:visible .data-view')
       check(`[${c.kind}] key/collection opens as a table`, await until(async () => (await dv.locator('.g-row').count()) === 2, 15000))
-      check(`[${c.kind}] no SQL import in the data view`, (await dv.locator('button', { hasText: '가져오기' }).count()) === 0)
+      check(`[${c.kind}] file buttons in the data view`, (await dv.locator('button', { hasText: '내보내기' }).count()) === 1 && (await dv.locator('button', { hasText: '가져오기' }).count()) === (c.kind === 'MongoDB' ? 1 : 0))
       await nosqlEditing(win, c, dv)
+      await nosqlFiles(win, c, dv)
       if (c.kind === 'MongoDB') {
         await dv.locator('.filter-box input').fill('{ age: { $gt: 35 } }')
         await dv.locator('.filter-box input').press('Enter')

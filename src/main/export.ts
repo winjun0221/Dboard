@@ -171,6 +171,25 @@ async function writeXlsx(file: string, o: CsvWriteOptions, run: RowSource): Prom
   }
 }
 
+/** A JSON array of values that are JSON text already, one per line */
+export async function writeJsonLines(file: string, run: (onLines: (lines: string[]) => Promise<void>) => Promise<number>): Promise<number> {
+  const out = fileWriter(file)
+  try {
+    let first = true
+    await out.write('[')
+    const n = await run(async (lines) => {
+      await out.write((first ? '\n' : ',\n') + lines.join(',\n'))
+      first = false
+    })
+    await out.write('\n]\n')
+    await out.end()
+    return n
+  } catch (e) {
+    out.destroy()
+    throw e
+  }
+}
+
 /** Format is o.format; returns the number of rows written */
 export async function writeExport(file: string, o: CsvWriteOptions, run: RowSource): Promise<number> {
   if (o.format === 'xlsx') return writeXlsx(file, o, run)

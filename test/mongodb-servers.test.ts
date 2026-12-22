@@ -1,10 +1,14 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { Code } from 'mongodb'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Manager } from '../src/main/conn'
 import type { MongoSession } from '../src/main/drivers/mongodb'
+import { importNosql, previewNosql } from '../src/main/nosqlfile'
 import * as ops from '../src/main/ops'
 import { isDangerous, isReadOnlyQuery, splitSql } from '../src/shared/sql'
-import type { NosqlValue } from '../src/shared/types'
+import type { CsvReadOptions, ExportFormat, NosqlImport, NosqlValue } from '../src/shared/types'
 import { config, memoryKeys, resolved } from './exercise'
 
 const ON = process.env.DBOARD_TEST_DBS === '1'
@@ -216,6 +220,74 @@ describe.skipIf(!ON)('MongoDB (server)', () => {
     expect(await action(s, ref('docs.2'), { kind: 'drop' }, false)).toEqual(['db.getCollection("docs.2").drop()'])
     await expect(action(s, r, { kind: 'expire', seconds: 1 }, false)).rejects.toThrow()
   })
+
+  it('writes a collection to files and reads it back', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dboard-mongo-'))
+    const read: CsvReadOptions = { delimiter: 'auto', header: true, encoding: 'auto', sheet: 0 }
+    const live = m.get('m')
+    const o = (p: Partial<NosqlImport> = {}): NosqlImport => ({ read, same: 'stop', skipEmpty: true, fields: [], keys: { as: 'hash', key: 0, value: 1, prefix: '' }, ...p })
+    const save = async (table: string, format: ExportFormat, filter = '', order: { column: string; desc: boolean }[] = []) => {
+      const file = path.join(dir, `${table}.${format}`)
+      return { file, rows: await ops.exportTable(live, ref(table), filter, order, file, { format, table, dialect: 'mongodb', delimiter: ',', header: true, bom: true, nullText: '' }) }
+    }
+    const docs = async (table: string) => (await ops.tableData(live, ref(table), { filter: '', order: [{ column: '_id', desc: false }], limit: 100, offset: 0 }))
+    try {
+      // Every type survives JSON
+      await run('db.filesrc.insertMany([{ _id: 1, i: 5, d: Double(5), l: NumberLong(7), big: NumberLong("9007199254740993"), dec: NumberDecimal("1.50"), at: ISODate("2026-01-02T03:04:05Z"), bin: BinData(0, "AP8="), n: null, o: { a: [1, { b: "x" }] } }, { _id: 2, s: "a,\\"b\\"\\nc" }, { _id: 3 }])')
+      const json = await save('filesrc', 'json')
+      expect(json.rows).toBe(3)
+      expect(JSON.parse(fs.readFileSync(json.file, 'utf8'))).toHaveLength(3)
+      const about = await previewNosql(live, ref(''), json.file, read)
+      expect([about.shape, about.total, about.sample.length]).toEqual(['docs', 3, 3])
+      expect(await importNosql(live, ref('filedst'), json.file, o())).toEqual({ done: 3, skipped: 0 })
+      const [src, dst] = [await docs('filesrc'), await docs('filedst')]
+      expect(dst.rows).toEqual(src.rows)
+      expect(dst.nosql?.kinds).toEqual(src.nosql?.kinds)
+
+      // The same _id: stop, skip, replace
+      await run('db.filedst.deleteOne({ _id: 3 })')
+      await run('db.filedst.updateOne({ _id: 2 }, { $set: { s: "changed" } })')
+      await expect(importNosql(live, ref('filedst'), json.file, o())).rejects.toThrow(/0개를 넣은 뒤.*\n1번째 문서/)
+      expect(await importNosql(live, ref('filedst'), json.file, o({ same: 'skip' }))).toEqual({ done: 1, skipped: 2 })
+      expect((await run('db.filedst.countDocuments({ s: "changed" })')).rows).toEqual([[1]])
+      expect(await importNosql(live, ref('filedst'), json.file, o({ same: 'replace' }))).toEqual({ done: 3, skipped: 0 })
+      expect((await docs('filedst')).rows).toEqual(src.rows)
+
+      // Another unique index is an error even when skipping
+      await run('db.fileuniq.createIndex({ s: 1 }, { unique: true })')
+      const twice = path.join(dir, 'twice.jsonl')
+      fs.writeFileSync(twice, '{"s":"a"}\n{"s":"a"}\n{"s":"b"}\n')
+      await expect(importNosql(live, ref('fileuniq'), twice, o({ same: 'skip' }))).rejects.toThrow('2번째 문서')
+
+      // Tables: every field of every document, filter and sort
+      const csv = await save('filesrc', 'csv', '{ _id: { $lt: 3 } }', [{ column: '_id', desc: true }])
+      expect(csv.rows).toBe(2)
+      const lines = fs.readFileSync(csv.file, 'utf8').replace(/^\uFEFF/, '')
+      expect(lines.split('\r\n')[0]).toBe('_id,i,d,l,big,dec,at,bin,n,o,s')
+      expect(lines.indexOf('2,')).toBeLessThan(lines.indexOf('1,5,'))
+      for (const f of ['xlsx', 'xml', 'html', 'md', 'txt'] as const) expect((await save('filesrc', f)).rows, f).toBe(3)
+
+      // Table file in: types from existing documents, nested fields, nothing written when one value is wrong
+      const people = path.join(dir, 'people.csv')
+      fs.writeFileSync(people, '_id,i,phone,city,memo\n10,1,01012345678,서울,\n11,2,0212345678,부산,hi\n')
+      const pv = await previewNosql(live, ref('filesrc'), people, read)
+      expect([pv.shape, pv.total, pv.kinds]).toEqual(['rows', 2, ['int', 'int', 'string', 'string', 'string']])
+      const fields = [{ name: '_id', kind: 'int' }, { name: 'i', kind: 'long' }, { name: 'tel', kind: 'string' }, { name: 'addr.city', kind: 'string' }, { name: 'memo', kind: 'string' }]
+      expect(await importNosql(live, ref('filecsv'), people, o({ fields }))).toEqual({ done: 2, skipped: 0 })
+      expect((await run('db.filecsv.countDocuments({ i: { $type: "long" }, "addr.city": "서울", tel: "01012345678", memo: { $exists: false } })')).rows).toEqual([[1]])
+      await expect(importNosql(live, ref('filebad'), people, o({ fields: fields.map((f) => ({ ...f, kind: f.name === 'memo' ? 'int' : f.kind })) }))).rejects.toThrow('2번째 행의 "memo"')
+      expect((await run('db.filebad.countDocuments({})')).rows).toEqual([[0]])
+
+      // More documents than one batch
+      await run('db.filemany.insertMany([' + Array.from({ length: 2500 }, (_, i) => `{ _id: ${i}, v: "${i}" }`).join(',') + '])')
+      const many = await save('filemany', 'json')
+      expect(many.rows).toBe(2500)
+      expect(await importNosql(live, ref('filemany2'), many.file, o())).toEqual({ done: 2500, skipped: 0 })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+      for (const c of ['filesrc', 'filedst', 'fileuniq', 'filecsv', 'filebad', 'filemany', 'filemany2']) await run(`db.${c}.drop()`)
+    }
+  }, 60_000)
 
   it('knows which statements only read or are dangerous', () => {
     const ro = (s: string) => isReadOnlyQuery(s, 'mongodb')

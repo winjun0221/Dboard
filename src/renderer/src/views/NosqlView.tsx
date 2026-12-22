@@ -1,7 +1,7 @@
 // Redis keys and MongoDB collections as an editable table. Main builds the commands: BSON types and raw bytes are only known there
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { BarChart3, ClipboardCopy, CopyPlus, Eraser, FileBraces, Filter, ListPlus, LoaderCircle, Lock, Pencil, Plus, RefreshCw, Save, Sigma, TableProperties, Timer, Trash2, Undo2, X } from 'lucide-react'
+import { BarChart3, ClipboardCopy, CopyPlus, Download, Eraser, FileBraces, Filter, ListPlus, LoaderCircle, Lock, Pencil, Plus, RefreshCw, Save, Sigma, TableProperties, Timer, Trash2, Undo2, Upload, X } from 'lucide-react'
 import { isBin, type Cell, type NosqlChange, type NosqlValue, type ObjectKind, type SortKey, type TableData, type TableRef } from '../../../shared/types'
 import { api, errorText } from '../api'
 import { setDirty, useWs } from '../ws'
@@ -400,7 +400,7 @@ export function NosqlView({ tabId, connId, target, objKind, active, reloadSeq }:
     <div className="data-view">
       <div className="data-bar toolbar">
         {mongo ? (
-          <div className="filter-box">
+          <div className="filter-box find">
             <Filter />
             <span className="kw">find</span>
             <input value={filterInput} onChange={(e) => setFilterInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') applyFilter(filterInput.trim()) }}
@@ -426,6 +426,8 @@ export function NosqlView({ tabId, connId, target, objKind, active, reloadSeq }:
           </>
         )}
         <span className="spacer" />
+        <button className="tbtn" disabled={!data} title={mongo ? t('찾기 조건에 맞는 문서를 모두 파일로') : t('이 키의 원소를 모두 파일로')} onClick={() => void actions.exportData(conn, target, query)}><Download />{t('내보내기')}</button>
+        {mongo && !readOnly && <button className="tbtn" title={t('JSON·CSV·엑셀 파일의 문서 넣기')} onClick={async () => { if (await discardOk()) await actions.importFile(conn, target.db, target.table) }}><Upload />{t('가져오기')}</button>}
         {mongo && <button className="tbtn" disabled={selected === null} onClick={() => selected !== null && openDoc(idOf(selected))}><FileBraces />{readOnly ? t('문서 보기') : t('문서 고치기')}</button>}
         <button className={`tbtn ${show === 'chart' ? 'on' : ''}`} disabled={!data} title={t('가져온 행을 막대·선·원·점 그래프로')} onClick={() => setShow(show === 'chart' ? 'grid' : 'chart')}><BarChart3 />{t('차트')}</button>
         <button className={`tbtn ${show === 'record' ? 'on' : ''}`} disabled={!data} title={t('고른 행을 세로로 보기 (열 이름 · 값)')} onClick={() => {

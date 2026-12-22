@@ -7,6 +7,7 @@ import { redisQuote, redisTokenBytes } from '../../shared/nosql'
 import type { Cell, ColumnInfo, DataQuery, DbObject, NosqlPage, ResultColumn, StatementResult, TableRef } from '../../shared/types'
 import { elapsed, readSslFiles, Session, tlsServerName, type DriverModule, type OnColumns, type OnRows, type OpenOptions, type Rows } from './base'
 import { changeKey, keyAction, rowIds } from './redis-edit'
+import { exportKey, exportKeys } from './redis-file'
 import { cell, plain, quoteValue, text } from './redis-values'
 
 /** Keys shown in the explorer (beyond this only the first ones; use SCAN in the editor for the rest) */
@@ -353,5 +354,7 @@ export const redisDriver: DriverModule = {
     count: (s, ref) => keyCount(s, ref),
     change: (s, ref, changes, dry) => changeKey(R(s), ref.table, changes, dry),
     action: (s, ref, action, dry) => keyAction(R(s), ref.table, action, dry),
+    export: async (s, ref, _filter, _order, file, o) => exportKey(R(s), ref.table, (TYPE_COLUMNS[await keyType(s, ref.table)] ?? []).map((c) => c[0]), file, o),
+    exportKeys: (s, pattern, file, cancelled) => exportKeys(R(s), pattern, file, cancelled),
   },
 }

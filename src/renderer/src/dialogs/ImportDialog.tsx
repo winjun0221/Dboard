@@ -1,5 +1,5 @@
 // Import (CSV, Excel, JSON): pick file -> how to read it (CSV delimiter/encoding, Excel sheet, header) -> map file columns to table columns -> insert in one transaction
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { FileUp, FolderOpen, LoaderCircle } from 'lucide-react'
 import type { CsvDelimiter, CsvEncoding, CsvPreview, CsvReadOptions, TableRef } from '../../../shared/types'
 import { Check, Dialog, Field } from '../components/Dialog'
@@ -8,6 +8,45 @@ import { useUi } from '../ui'
 import { t } from '../i18n'
 import { fmtNum } from '../format'
 import { displayName } from '../../../shared/dialect'
+
+/** How to read a table file: Excel sheet, CSV delimiter and encoding, header line */
+export function ReadOptions({ value: o, onChange: setO, pv, children }: { value: CsvReadOptions; onChange: (o: CsvReadOptions) => void; pv: Pick<CsvPreview, 'format' | 'sheets' | 'delimiter' | 'encoding'> | null; children?: ReactNode }) {
+  return (
+    <div className="three">
+      {pv?.format === 'xlsx' && (
+        <Field label={t('시트')}>
+          <select value={o.sheet ?? 0} onChange={(e) => setO({ ...o, sheet: Number(e.target.value) })}>
+            {(pv.sheets ?? []).map((s, i) => <option key={i} value={i}>{s}</option>)}
+          </select>
+        </Field>
+      )}
+      {pv?.format !== 'xlsx' && pv?.format !== 'json' && (
+      <Field label={t('구분자')}>
+        <select value={o.delimiter} onChange={(e) => setO({ ...o, delimiter: e.target.value as CsvDelimiter | 'auto' })}>
+          <option value="auto">{t('자동{found}', { found: pv && o.delimiter === 'auto' ? ` (${pv.delimiter === '\t' ? t('탭') : pv.delimiter})` : '' })}</option>
+          <option value=",">,</option>
+          <option value={'\t'}>{t('탭')}</option>
+          <option value=";">;</option>
+          <option value="|">|</option>
+        </select>
+      </Field>
+      )}
+      {pv?.format !== 'xlsx' && pv?.format !== 'json' && (
+      <Field label={t('인코딩')}>
+        <select value={o.encoding} onChange={(e) => setO({ ...o, encoding: e.target.value as CsvEncoding | 'auto' })}>
+          <option value="auto">{t('자동{found}', { found: pv && o.encoding === 'auto' ? ` (${pv.encoding === 'utf8' ? 'UTF-8' : 'EUC-KR'})` : '' })}</option>
+          <option value="utf8">UTF-8</option>
+          <option value="euc-kr">{t('EUC-KR (한글 엑셀)')}</option>
+        </select>
+      </Field>
+      )}
+      <div className="checks">
+        <Check checked={o.header} onChange={(v) => setO({ ...o, header: v })}>{t('첫 줄은 열 이름')}</Check>
+        {children}
+      </div>
+    </div>
+  )
+}
 
 export function ImportDialog({ connId, target, onClose, onDone }: { connId: string; target: TableRef; onClose: () => void; onDone: () => void }) {
   const ui = useUi()
@@ -66,39 +105,7 @@ export function ImportDialog({ connId, target, onClose, onDone }: { connId: stri
         <input readOnly value={file ?? ''} placeholder={t('CSV·엑셀(xlsx)·JSON 파일을 고르세요')} className="mono" />
         <button type="button" className="btn" onClick={() => void pick()}><FolderOpen />{t('파일 고르기')}</button>
       </div>
-      <div className="three">
-        {pv?.format === 'xlsx' && (
-          <Field label={t('시트')}>
-            <select value={o.sheet ?? 0} onChange={(e) => setO({ ...o, sheet: Number(e.target.value) })}>
-              {(pv.sheets ?? []).map((s, i) => <option key={i} value={i}>{s}</option>)}
-            </select>
-          </Field>
-        )}
-        {pv?.format !== 'xlsx' && pv?.format !== 'json' && (
-        <Field label={t('구분자')}>
-          <select value={o.delimiter} onChange={(e) => setO({ ...o, delimiter: e.target.value as CsvDelimiter | 'auto' })}>
-            <option value="auto">{t('자동{found}', { found: pv && o.delimiter === 'auto' ? ` (${pv.delimiter === '\t' ? t('탭') : pv.delimiter})` : '' })}</option>
-            <option value=",">,</option>
-            <option value={'\t'}>{t('탭')}</option>
-            <option value=";">;</option>
-            <option value="|">|</option>
-          </select>
-        </Field>
-        )}
-        {pv?.format !== 'xlsx' && pv?.format !== 'json' && (
-        <Field label={t('인코딩')}>
-          <select value={o.encoding} onChange={(e) => setO({ ...o, encoding: e.target.value as CsvEncoding | 'auto' })}>
-            <option value="auto">{t('자동{found}', { found: pv && o.encoding === 'auto' ? ` (${pv.encoding === 'utf8' ? 'UTF-8' : 'EUC-KR'})` : '' })}</option>
-            <option value="utf8">UTF-8</option>
-            <option value="euc-kr">{t('EUC-KR (한글 엑셀)')}</option>
-          </select>
-        </Field>
-        )}
-        <div className="checks">
-          <Check checked={o.header} onChange={(v) => setO({ ...o, header: v })}>{t('첫 줄은 열 이름')}</Check>
-          <Check checked={emptyAsNull} onChange={setEmptyAsNull}>{t('빈칸은 NULL로')}</Check>
-        </div>
-      </div>
+      <ReadOptions value={o} onChange={setO} pv={pv}><Check checked={emptyAsNull} onChange={setEmptyAsNull}>{t('빈칸은 NULL로')}</Check></ReadOptions>
       {busy && <div className="center-fill small"><LoaderCircle className="spin" /></div>}
       {pv && !busy && (
         <div className="import-map">
