@@ -731,8 +731,12 @@ select.cell-input { padding: 0 2px; }
 .routine-dialog .arg-value .small { display: block; margin-top: 2px; }
 .routine-dialog .arg-mode { font-size: 10.5px; padding: 0 5px; border: 1px solid var(--line); border-radius: 3px; color: var(--text-2); white-space: nowrap; }
 .routine-dialog .error-text { color: var(--danger); }
+.new-object .fields { display: grid; grid-template-columns: 170px 1fr; gap: 12px; }
+.new-object .fields.view, .new-object .fields.mview { grid-template-columns: 1fr; }
+.new-object .fields.trigger { grid-template-columns: 1fr 130px 130px; }
+.new-object .preview-sql { height: 250px; }
 .routine-dialog .preview-sql { height: 190px; }
-.routine-dialog .section-label { font-size: 11.5px; font-weight: 700; color: var(--muted); margin: 10px 0 4px; }
+.routine-dialog .section-label, .new-object .section-label { font-size: 11.5px; font-weight: 700; color: var(--muted); margin: 10px 0 4px; }
 .params-grid { display: grid; gap: 8px; margin-top: 10px; }
 .params-row { display: grid; grid-template-columns: minmax(90px, 160px) 1fr; align-items: center; gap: 10px; }
 .params-row .field-label { overflow: hidden; text-overflow: ellipsis; }

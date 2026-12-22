@@ -5,12 +5,13 @@ import { useQueryClient } from '@tanstack/react-query'
 import { dropExtraSql, objectSql, type ObjectAction } from '../../../shared/alter'
 import { quoteIdent, selectTop } from '../../../shared/dialect'
 import { features } from '../../../shared/features'
+import { newKinds, type NewKind } from '../../../shared/newobject'
 import { mongoCollection, redisQuote } from '../../../shared/nosql'
 import { dialectOf, EXTRA_KINDS, type ConnectionInfo, type DbObject, type ExtraKind, type ExtraObject, type ObjectKind, type TableRef } from '../../../shared/types'
 import { api, errorText, useColumns, useDatabases, useExtras, useIndexes, useObjects, usePartitions, useRefreshConn, useSchemas, useTablespaces } from '../api'
 import { defaultContext, useWs } from '../ws'
 import { useUi, type MenuItem } from '../ui'
-import { t } from '../i18n'
+import { t, tk } from '../i18n'
 import { connSummary } from '../format'
 import { useNosqlActions } from '../nosqlActions'
 import { EXTRA_ICON, EXTRA_LABEL } from './objectKinds'
@@ -19,6 +20,7 @@ import { ImportDialog } from '../dialogs/ImportDialog'
 import { DumpDialog } from '../dialogs/DumpDialog'
 import { RunFileDialog } from '../dialogs/RunFileDialog'
 import { DdlDialog } from '../dialogs/DdlDialog'
+import { NewObjectDialog } from '../dialogs/NewObjectDialog'
 import { RoutineDialog } from '../dialogs/RoutineDialog'
 import { RenameDialog } from '../dialogs/RenameDialog'
 import { SessionsDialog } from '../dialogs/SessionsDialog'
@@ -453,11 +455,25 @@ function ConnNode({ c, folders, ctx }: { c: ConnectionInfo; folders: string[]; c
   )
 }
 
+const NEW_ITEM: Record<NewKind, string> = { view: tk('새 뷰…'), mview: tk('새 구체화 뷰…'), procedure: tk('새 프로시저…'), function: tk('새 함수…'), trigger: tk('새 트리거…') }
+
+function useNewObject() {
+  const ws = useWs()
+  const ui = useUi()
+  return async (c: ConnectionInfo, db: string, schema: string, kind?: NewKind, table?: string) => {
+    if (!(await ws.ensureConnected(c.id))) return
+    ui.open((close) => (
+      <NewObjectDialog conn={c} db={db} schema={schema} kind={kind} table={table} onClose={close} onOpen={(text, title) => { close(); ws.openEditor(c.id, { db, schema, text, title }) }} />
+    ))
+  }
+}
+
 function DbNode({ c, db, hasSchemas, ctx }: { c: ConnectionInfo; db: string; hasSchemas: boolean; ctx: TreeCtx }) {
   const ws = useWs()
   const ui = useUi()
   const tools = useServerTools()
   const ct = useCompareTransfer()
+  const newObject = useNewObject()
   const k = `d:${c.id}:${db}`
   const open = ctx.expanded.has(k)
   const schemas = useSchemas(c.id, db, open && hasSchemas)
@@ -475,6 +491,7 @@ function DbNode({ c, db, hasSchemas, ctx }: { c: ConnectionInfo; db: string; has
   ] : [
     { label: t('새 SQL 편집기'), icon: SquareTerminal, onClick: () => ws.openEditor(c.id, { db, schema: hasSchemas ? def.schema : '' }) },
     !hasSchemas && { label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, '') },
+    !hasSchemas && newKinds(c.driver).length > 0 && { label: t('새 뷰·프로시저·트리거…'), icon: FilePlus2, disabled: c.readOnly === true, onClick: () => void newObject(c, db, '') },
     !hasSchemas && { label: t('ER 다이어그램'), icon: Network, onClick: () => ws.openEr(c.id, db, '') },
     !hasSchemas && { label: t('쿼리 빌더'), icon: Blocks, onClick: async () => { if (await ws.ensureConnected(c.id)) ws.openQb(c.id, db, '') } },
     !hasSchemas && { label: t('스키마 문서 만들기…'), icon: BookText, onClick: async () => { if (await ws.ensureConnected(c.id)) ui.open((close) => <SchemaDocDialog conn={c} db={db} schema="" onClose={close} />) } },
@@ -505,11 +522,13 @@ function SchemaNode({ c, db, schema, ctx }: { c: ConnectionInfo; db: string; sch
   const ui = useUi()
   const tools = useServerTools()
   const ct = useCompareTransfer()
+  const newObject = useNewObject()
   const k = `s:${c.id}:${db}:${schema}`
   const open = ctx.expanded.has(k)
   const menu = (e: MouseEvent) => ui.menu(e, [
     { label: t('새 SQL 편집기'), icon: SquareTerminal, onClick: () => ws.openEditor(c.id, { db, schema }) },
     { label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, schema) },
+    newKinds(c.driver).length > 0 && { label: t('새 뷰·프로시저·트리거…'), icon: FilePlus2, disabled: c.readOnly === true, onClick: () => void newObject(c, db, schema) },
     { label: t('ER 다이어그램'), icon: Network, onClick: () => ws.openEr(c.id, db, schema) },
     { label: t('쿼리 빌더'), icon: Blocks, onClick: async () => { if (await ws.ensureConnected(c.id)) ws.openQb(c.id, db, schema) } },
     { label: t('스키마 문서 만들기…'), icon: BookText, onClick: async () => { if (await ws.ensureConnected(c.id)) ui.open((close) => <SchemaDocDialog conn={c} db={db} schema={schema} onClose={close} />) } },
@@ -592,11 +611,15 @@ function ExtraFolders({ c, db, schema, depth, ctx }: { c: ConnectionInfo; db: st
 }
 
 function ExtraFolder({ c, db, schema, kind, items, depth, ctx }: { c: ConnectionInfo; db: string; schema: string; kind: ExtraKind; items: ExtraObject[]; depth: number; ctx: TreeCtx }) {
+  const ui = useUi()
+  const newObject = useNewObject()
   const k = `x:${c.id}:${db}:${schema}:${kind}`
   const open = ctx.expanded.has(k) || !!ctx.filter
+  const make = newKinds(c.driver).find((x) => x === kind)
+  const menu = make && ((e: MouseEvent) => ui.menu(e, [{ label: t(NEW_ITEM[make]), icon: FilePlus2, disabled: c.readOnly === true, onClick: () => void newObject(c, db, schema, make) }]))
   return (
     <>
-      <Row depth={depth} k={k} ctx={ctx} meta={{ connId: c.id, db, schema }} icon={<Folder className="folder-icon" />} label={t(EXTRA_LABEL[kind])} extra={<span className="count">{items.length}</span>} expandable />
+      <Row depth={depth} k={k} ctx={ctx} meta={{ connId: c.id, db, schema }} icon={<Folder className="folder-icon" />} label={t(EXTRA_LABEL[kind])} extra={<span className="count">{items.length}</span>} expandable onMenu={menu} />
       {open && items.map((x) => <ExtraNode key={x.id + ':' + x.args} c={c} db={db} schema={schema} x={x} depth={depth + 1} ctx={ctx} />)}
     </>
   )
@@ -669,7 +692,9 @@ function Folder2({ c, db, schema, kind, materialized, items, depth, ctx }: { c: 
   const ui = useUi()
   const k = `f:${c.id}:${db}:${schema}:${materialized ? 'mview' : kind}`
   const nosql = useNosqlActions()
-  const menu = kind !== 'table' ? undefined : (e: MouseEvent) => ui.menu(e, [features(dialectOf(c.driver)).sql
+  const newObject = useNewObject()
+  const view = materialized ? 'mview' : 'view'
+  const menu = kind !== 'table' ? (newKinds(c.driver).includes(view) ? (e: MouseEvent) => ui.menu(e, [{ label: t(NEW_ITEM[view]), icon: FilePlus2, disabled: c.readOnly === true, onClick: () => void newObject(c, db, schema, view) }]) : undefined) : (e: MouseEvent) => ui.menu(e, [features(dialectOf(c.driver)).sql
     ? { label: t('새 표…'), icon: Plus, disabled: c.readOnly === true, onClick: () => ws.openNewTable(c.id, db, schema) }
     : { label: c.driver === 'redis' ? t('새 키…') : t('새 컬렉션…'), icon: Plus, disabled: c.readOnly === true, onClick: () => nosql.create(c, db) }])
   const open = ctx.expanded.has(k) || (!!ctx.filter && items.length > 0)
@@ -692,6 +717,7 @@ function ObjectNode({ c, ref2, obj, depth, ctx }: { c: ConnectionInfo; ref2: Tab
   const ws = useWs()
   const ui = useUi()
   const ct = useCompareTransfer()
+  const newObject = useNewObject()
   const qc = useQueryClient()
   const objectAction = useObjectAction()
   const nosql = useNosqlActions()
@@ -748,6 +774,7 @@ function ObjectNode({ c, ref2, obj, depth, ctx }: { c: ConnectionInfo; ref2: Tab
           />
         ))
       } },
+      !isView && newKinds(c.driver).includes('trigger') && { label: t('새 트리거…'), icon: FilePlus2, disabled: c.readOnly === true, onClick: () => void newObject(c, ref2.db, ref2.schema, 'trigger', obj.name) },
       !isView && { label: t('표 설계'), icon: PencilRuler, onClick: () => ws.openTable(c.id, ref2, obj.kind, 'design') },
       !isView && { label: t('ER 다이어그램 (관련 표)'), icon: Network, onClick: () => ws.openEr(c.id, ref2.db, ref2.schema, obj.name) },
       { label: t('쿼리 빌더로 열기'), icon: Blocks, onClick: async () => { if (await ws.ensureConnected(c.id)) ws.openQb(c.id, ref2.db, ref2.schema, obj.name) } },
